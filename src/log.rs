@@ -41,8 +41,11 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
     }
 
     // ------------------------------------------------------------
-    // Traverse the complete commit DAG
+    // Traverse the commit DAG (limited to top 5 commits)
     // ------------------------------------------------------------
+
+    const MAX_LOG_COMMITS: usize = 5;
+    let mut displayed = 0usize;
 
     let mut queue = VecDeque::new();
     let mut visited = HashSet::new();
@@ -50,6 +53,10 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
     queue.push_back(start_hash);
 
     while let Some(current_hash) = queue.pop_front() {
+        if displayed >= MAX_LOG_COMMITS {
+            break;
+        }
+
         // Prevent showing the same commit multiple times.
         if !visited.insert(current_hash.clone()) {
             continue;
@@ -81,6 +88,7 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
         }
 
         println!();
+        displayed += 1;
 
         // --------------------------------------------------------
         // Add ALL parents to traversal queue
@@ -91,6 +99,10 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
                 queue.push_back(parent_hash.clone());
             }
         }
+    }
+
+    if displayed == MAX_LOG_COMMITS && !queue.is_empty() {
+        println!("... (showing top {} commits)", MAX_LOG_COMMITS);
     }
 
     Ok(())
