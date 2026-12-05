@@ -1,8 +1,8 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::Path;
 
-use crate::commit::{get_commit, Commit};
+use crate::commit::{Commit, get_commit};
 use crate::repository::get_head_commit;
 
 /// Information about a resolved revision expression.
@@ -105,7 +105,10 @@ fn parse_modifiers(input: &str) -> Result<(String, Vec<Modifier>)> {
 
     let base = input[..base_end].trim().to_string();
     if base.is_empty() {
-        bail!("Revision expression '{}' lacks a base revision before modifiers", input);
+        bail!(
+            "Revision expression '{}' lacks a base revision before modifiers",
+            input
+        );
     }
 
     let mut modifiers = Vec::new();
@@ -127,7 +130,9 @@ fn parse_modifiers(input: &str) -> Result<(String, Vec<Modifier>)> {
             let idx = if num_str.is_empty() {
                 1
             } else {
-                num_str.parse::<usize>().context("Invalid parent index after '^'")?
+                num_str
+                    .parse::<usize>()
+                    .context("Invalid parent index after '^'")?
             };
             modifiers.push(Modifier::Parent(idx));
         } else if ch == '~' {
@@ -143,11 +148,17 @@ fn parse_modifiers(input: &str) -> Result<(String, Vec<Modifier>)> {
             let depth = if num_str.is_empty() {
                 1
             } else {
-                num_str.parse::<usize>().context("Invalid ancestor depth after '~'")?
+                num_str
+                    .parse::<usize>()
+                    .context("Invalid ancestor depth after '~'")?
             };
             modifiers.push(Modifier::Ancestor(depth));
         } else {
-            bail!("Unexpected character '{}' in revision expression '{}'", ch, input);
+            bail!(
+                "Unexpected character '{}' in revision expression '{}'",
+                ch,
+                input
+            );
         }
     }
 
@@ -156,13 +167,17 @@ fn parse_modifiers(input: &str) -> Result<(String, Vec<Modifier>)> {
 
 fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<String>)> {
     if base.eq_ignore_ascii_case("HEAD") {
-        let head_commit = get_head_commit(repo_path)?
-            .ok_or_else(|| anyhow::anyhow!("HEAD does not point to any commit (unborn branch or empty repository)"))?;
+        let head_commit = get_head_commit(repo_path)?.ok_or_else(|| {
+            anyhow::anyhow!("HEAD does not point to any commit (unborn branch or empty repository)")
+        })?;
 
         let head_path = repo_path.join("HEAD");
         let ref_name = if head_path.exists() {
             let content = fs::read_to_string(&head_path)?;
-            content.trim().strip_prefix("ref: ").map(|s| s.trim().to_string())
+            content
+                .trim()
+                .strip_prefix("ref: ")
+                .map(|s| s.trim().to_string())
         } else {
             None
         };
@@ -193,7 +208,11 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<S
     let remote_ref_path = if base.starts_with("refs/remotes/") {
         repo_path.join(base)
     } else if let Some(stripped) = base.strip_prefix("origin/") {
-        repo_path.join("refs").join("remotes").join("origin").join(stripped)
+        repo_path
+            .join("refs")
+            .join("remotes")
+            .join("origin")
+            .join(stripped)
     } else {
         repo_path.join("refs").join("remotes").join(base)
     };
@@ -211,7 +230,10 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<S
         return Ok((commit, None));
     }
 
-    bail!("Revision '{}' not found (not a valid branch name, HEAD, or commit hash)", base);
+    bail!(
+        "Revision '{}' not found (not a valid branch name, HEAD, or commit hash)",
+        base
+    );
 }
 
 fn is_valid_hex(s: &str) -> bool {
@@ -234,7 +256,10 @@ fn find_commit_by_hash_or_prefix(repo_path: &Path, prefix: &str) -> Result<Strin
     }
 
     if prefix.len() < 4 {
-        bail!("Commit hash prefix '{}' is too short (minimum 4 characters required)", prefix);
+        bail!(
+            "Commit hash prefix '{}' is too short (minimum 4 characters required)",
+            prefix
+        );
     }
 
     let mut matches = Vec::new();
@@ -249,7 +274,11 @@ fn find_commit_by_hash_or_prefix(repo_path: &Path, prefix: &str) -> Result<Strin
     match matches.len() {
         0 => bail!("No commit object found matching prefix '{}'", prefix),
         1 => Ok(matches.remove(0)),
-        n => bail!("Ambiguous commit prefix '{}' (matches {} commits)", prefix, n),
+        n => bail!(
+            "Ambiguous commit prefix '{}' (matches {} commits)",
+            prefix,
+            n
+        ),
     }
 }
 

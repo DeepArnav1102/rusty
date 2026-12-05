@@ -3,8 +3,6 @@
 //! Only committed tree blobs are read, never the working tree, so the check
 //! describes exactly what each side of a merge would produce.
 
-#![allow(dead_code)] // used by the merge pre-check added in a later step
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -46,21 +44,30 @@ impl SymbolDelta {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.removed.is_empty() && self.modified.is_empty()
     }
 }
 
 /// Extract non-container definitions from the blobs of one committed tree.
-pub fn symbols_in_tree(
+///
+/// Also returns the supported source files that could not be read, decoded, or
+/// parsed.
+///
+/// Unsupported extensions are expected and are not reported; only files that
+/// looked like source but failed to analyze appear in `skipped`. The merge
+/// pre-check surfaces these so a user knows the symbol rules did not see them.
+pub fn symbols_in_tree_with_skipped(
     repo_path: &Path,
     tree: &str,
     paths: &[String],
     registry: &LanguageRegistry,
     repo_name: &str,
-) -> Result<BTreeMap<String, SymbolInfo>> {
+) -> Result<(BTreeMap<String, SymbolInfo>, Vec<String>)> {
     let files = load_tree_files(repo_path, tree)?;
     let mut symbols = BTreeMap::new();
+    let mut skipped = Vec::new();
 
     for path in paths {
         let Some(blob) = files.get(path) else {
@@ -73,12 +80,15 @@ pub fn symbols_in_tree(
         // A parse or encoding failure skips this file. The file-level overlap
         // rule still applies, and one bad file must not abort the merge check.
         let Ok(bytes) = fs::read(repo_path.join("objects").join("blobs").join(blob)) else {
+            skipped.push(path.clone());
             continue;
         };
         let Ok(source) = String::from_utf8(bytes) else {
+            skipped.push(path.clone());
             continue;
         };
         let Ok(parsed) = adapter.parse_file(repo_name, path, &source) else {
+            skipped.push(path.clone());
             continue;
         };
 
@@ -98,7 +108,9 @@ pub fn symbols_in_tree(
         }
     }
 
-    Ok(symbols)
+    skipped.sort();
+    skipped.dedup();
+    Ok((symbols, skipped))
 }
 
 /// Compare the base and one side for a set of changed paths.
@@ -177,7 +189,9 @@ mod tests {
 
     fn extract(repo_path: &Path, tree: &str) -> BTreeMap<String, SymbolInfo> {
         let registry = LanguageRegistry::new().unwrap();
-        symbols_in_tree(repo_path, tree, &["lib.rs".to_string()], &registry, "repo").unwrap()
+        symbols_in_tree_with_skipped(repo_path, tree, &["lib.rs".to_string()], &registry, "repo")
+            .unwrap()
+            .0
     }
 
     #[test]
@@ -244,7 +258,7 @@ mod tests {
         let tree = tree_with_source(dir.path(), "pub fn save() {}\n");
         let registry = LanguageRegistry::new().unwrap();
 
-        let symbols = symbols_in_tree(
+        let (symbols, skipped) = symbols_in_tree_with_skipped(
             dir.path(),
             &tree,
             &["README.md".to_string(), "missing.rs".to_string()],
@@ -254,5 +268,6 @@ mod tests {
         .unwrap();
 
         assert!(symbols.is_empty());
+        assert!(skipped.is_empty());
     }
 }

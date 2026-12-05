@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -12,14 +12,14 @@ use crate::state::index::{
     checksum_bytes, fsync_dir_best_effort, parse_index_bytes, read_index_bytes, save_index_atomic,
     write_bytes_atomic,
 };
-use crate::state::repository::Repository;
 use crate::state::refs::{
-    ensure_commit_object, recovery_record_path, restore_original_ref, update_ref_to,
-    write_recovery_record, ResetRecoveryRecord, RESET_RECOVERY_SCHEMA_VERSION,
+    RESET_RECOVERY_SCHEMA_VERSION, ResetRecoveryRecord, ensure_commit_object, recovery_record_path,
+    restore_original_ref, update_ref_to, write_recovery_record,
 };
+use crate::state::repository::Repository;
 use crate::state::worktree::{
-    inspect_path, list_files_under, remove_stale_temp_file, remove_worktree_path,
-    restore_empty_directory, restore_file, write_blob_to_worktree, PathState,
+    PathState, inspect_path, list_files_under, remove_stale_temp_file, remove_worktree_path,
+    restore_empty_directory, restore_file, write_blob_to_worktree,
 };
 
 pub const JOURNAL_SCHEMA_VERSION: u32 = 1;
@@ -177,7 +177,8 @@ pub fn write_journal(repo: &Repository, journal: &OperationJournal) -> Result<()
     fsync_dir_best_effort(&ops_dir);
 
     let journal_path = active_journal_path(repo);
-    let data = serde_json::to_vec_pretty(journal).context("Failed to serialize operation journal")?;
+    let data =
+        serde_json::to_vec_pretty(journal).context("Failed to serialize operation journal")?;
     write_bytes_atomic(&journal_path, &data)
 }
 
@@ -188,7 +189,7 @@ pub fn load_active_journal(repo: &Repository) -> Result<Option<OperationJournal>
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(e)
-                .with_context(|| format!("Failed to read operation journal '{}'", path.display()))
+                .with_context(|| format!("Failed to read operation journal '{}'", path.display()));
         }
     };
 
@@ -228,11 +229,7 @@ fn verify_checksum(data: &[u8], expected: Option<&str>, label: &str) -> Result<(
 
 /// Capture the current state of a worktree path into the operation backup
 /// directory.
-pub fn capture_original(
-    repo: &Repository,
-    op_dir: &Path,
-    rel_path: &str,
-) -> Result<BackupEntry> {
+pub fn capture_original(repo: &Repository, op_dir: &Path, rel_path: &str) -> Result<BackupEntry> {
     match inspect_path(&repo.root, rel_path)? {
         PathState::Absent => Ok(BackupEntry {
             path: rel_path.to_string(),
@@ -356,7 +353,10 @@ pub fn restore_index(repo: &Repository, op_dir: &Path, backup: &IndexBackup) -> 
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e).with_context(|| {
-                format!("Failed to remove index '{}' during recovery", index_path.display())
+                format!(
+                    "Failed to remove index '{}' during recovery",
+                    index_path.display()
+                )
             }),
         }
     }
@@ -590,7 +590,10 @@ pub fn finalize_journal(
     // recovery must not add a second, contradictory terminal record.
     let terminal = matches!(status, "completed" | "rolled_back" | "rolled_forward");
     if !terminal || !ledger_has_terminal_status(repo, &journal.operation_id)? {
-        append_ledger(repo, &ledger_record_from_journal(journal, status, recovered))?;
+        append_ledger(
+            repo,
+            &ledger_record_from_journal(journal, status, recovered),
+        )?;
     }
 
     let active = active_journal_path(repo);
@@ -600,7 +603,7 @@ pub fn finalize_journal(
         Err(e) => {
             return Err(e).with_context(|| {
                 format!("Failed to clear operation journal '{}'", active.display())
-            })
+            });
         }
     }
     fsync_dir_best_effort(&operations_dir(repo));
@@ -615,7 +618,7 @@ pub fn finalize_journal(
                     "Operation completed but its backup directory '{}' could not be removed",
                     op_dir.display()
                 )
-            })
+            });
         }
     }
 
@@ -671,7 +674,7 @@ fn clear_current_path(repo: &Repository, rel_path: &str) -> Result<()> {
                              untracked files",
                             path.display()
                         )
-                    })
+                    });
                 }
             }
             crate::state::worktree::prune_empty_parents(&repo.root, rel_path);
@@ -761,9 +764,7 @@ fn roll_forward(repo: &Repository, op_dir: &Path, journal: &OperationJournal) ->
 }
 
 /// Build the recovery pointer for a ref-moving journal.
-pub fn recovery_record_from_journal(
-    journal: &OperationJournal,
-) -> Option<ResetRecoveryRecord> {
+pub fn recovery_record_from_journal(journal: &OperationJournal) -> Option<ResetRecoveryRecord> {
     let update = journal.plan.ref_update.as_ref()?;
     Some(ResetRecoveryRecord {
         schema_version: RESET_RECOVERY_SCHEMA_VERSION,
@@ -786,9 +787,8 @@ pub fn clear_merge_state(repo: &Repository) -> Result<()> {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("Failed to clear merge state '{}'", path.display())
-                })
+                return Err(e)
+                    .with_context(|| format!("Failed to clear merge state '{}'", path.display()));
             }
         }
     }
@@ -847,8 +847,7 @@ fn ledger_records(repo: &Repository) -> Result<Vec<serde_json::Value>> {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("Failed to read ledger '{}'", path.display()))
+            return Err(e).with_context(|| format!("Failed to read ledger '{}'", path.display()));
         }
     };
 
@@ -861,18 +860,14 @@ fn ledger_records(repo: &Repository) -> Result<Vec<serde_json::Value>> {
 
 #[cfg(test)]
 pub fn ledger_contains(repo: &Repository, operation_id: &str) -> Result<bool> {
-    Ok(ledger_records(repo)?.iter().any(|value| {
-        value.get("operation_id").and_then(|v| v.as_str()) == Some(operation_id)
-    }))
+    Ok(ledger_records(repo)?
+        .iter()
+        .any(|value| value.get("operation_id").and_then(|v| v.as_str()) == Some(operation_id)))
 }
 
 /// True when the ledger already contains a record for this operation with the
 /// given status.
-pub fn ledger_contains_status(
-    repo: &Repository,
-    operation_id: &str,
-    status: &str,
-) -> Result<bool> {
+pub fn ledger_contains_status(repo: &Repository, operation_id: &str, status: &str) -> Result<bool> {
     Ok(ledger_records(repo)?.iter().any(|value| {
         value.get("operation_id").and_then(|v| v.as_str()) == Some(operation_id)
             && value.get("status").and_then(|v| v.as_str()) == Some(status)
@@ -914,7 +909,9 @@ pub fn append_ledger(repo: &Repository, record: &LedgerRecord) -> Result<()> {
 
     // A crash can leave a partial final line. Isolate it instead of joining
     // the new record to the truncated JSON.
-    if fs::metadata(&path).map(|meta| meta.len() > 0).unwrap_or(false)
+    if fs::metadata(&path)
+        .map(|meta| meta.len() > 0)
+        .unwrap_or(false)
         && !file_ends_with_newline(&path)?
     {
         file.write_all(b"\n")?;
@@ -935,8 +932,8 @@ pub fn append_ledger(repo: &Repository, record: &LedgerRecord) -> Result<()> {
 fn file_ends_with_newline(path: &Path) -> Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
 
-    let mut file = fs::File::open(path)
-        .with_context(|| format!("Failed to open '{}'", path.display()))?;
+    let mut file =
+        fs::File::open(path).with_context(|| format!("Failed to open '{}'", path.display()))?;
     if file.metadata()?.len() == 0 {
         return Ok(true);
     }
@@ -986,10 +983,7 @@ pub fn cleanup_orphan_operation_dirs(repo: &Repository, keep: Option<&str>) -> R
     let entries = match fs::read_dir(&ops_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("Failed to read '{}'", ops_dir.display()))
-        }
+        Err(e) => return Err(e).with_context(|| format!("Failed to read '{}'", ops_dir.display())),
     };
 
     for entry in entries {
@@ -1003,8 +997,9 @@ pub fn cleanup_orphan_operation_dirs(repo: &Repository, keep: Option<&str>) -> R
         }
         let path = entry.path();
         if path.starts_with(&ops_dir) {
-            fs::remove_dir_all(&path)
-                .with_context(|| format!("Failed to remove orphaned operation '{}'", path.display()))?;
+            fs::remove_dir_all(&path).with_context(|| {
+                format!("Failed to remove orphaned operation '{}'", path.display())
+            })?;
         }
     }
 
@@ -1025,8 +1020,12 @@ pub fn prepare_journal(
         );
     }
 
-    fs::create_dir_all(op_dir.join("backups").join("files"))
-        .with_context(|| format!("Failed to create operation directory '{}'", op_dir.display()))?;
+    fs::create_dir_all(op_dir.join("backups").join("files")).with_context(|| {
+        format!(
+            "Failed to create operation directory '{}'",
+            op_dir.display()
+        )
+    })?;
 
     let index = if plan.destinations.index {
         backup_index(repo, &op_dir)?
@@ -1049,7 +1048,12 @@ pub fn prepare_journal(
     let mut backups = Vec::new();
     if plan.destinations.worktree {
         for change in &plan.worktree_changes {
-            backups.push(capture_original_for_change(repo, &op_dir, plan, &change.path)?);
+            backups.push(capture_original_for_change(
+                repo,
+                &op_dir,
+                plan,
+                &change.path,
+            )?);
         }
     }
 
@@ -1144,7 +1148,11 @@ mod tests {
         );
         let old_commit = write_commit(&rusty_dir, &old_tree, vec![], "old");
         let new_commit = write_commit(&rusty_dir, &new_tree, vec![old_commit.clone()], "new");
-        fs::write(rusty_dir.join("refs").join("heads").join("main"), &new_commit).unwrap();
+        fs::write(
+            rusty_dir.join("refs").join("heads").join("main"),
+            &new_commit,
+        )
+        .unwrap();
 
         let mut index = Index::new();
         index.add("file.txt".to_string(), old_blob.clone());
@@ -1220,7 +1228,10 @@ mod tests {
 
         let outcome = recover_if_needed(&fixture.repo).unwrap().unwrap();
         assert_eq!(outcome, RecoveryOutcome::RolledBack);
-        assert_eq!(fs::read(fixture.repo.root.join("file.txt")).unwrap(), b"old");
+        assert_eq!(
+            fs::read(fixture.repo.root.join("file.txt")).unwrap(),
+            b"old"
+        );
         let restored = Index::load(&fixture.repo.rusty_dir).unwrap();
         assert_eq!(
             restored.entries.get("file.txt").unwrap().blob_hash,
@@ -1240,7 +1251,10 @@ mod tests {
 
         let outcome = recover_if_needed(&fixture.repo).unwrap().unwrap();
         assert_eq!(outcome, RecoveryOutcome::RolledForward);
-        assert_eq!(fs::read(fixture.repo.root.join("file.txt")).unwrap(), b"new");
+        assert_eq!(
+            fs::read(fixture.repo.root.join("file.txt")).unwrap(),
+            b"new"
+        );
         let index = Index::load(&fixture.repo.rusty_dir).unwrap();
         assert_eq!(
             index.entries.get("file.txt").unwrap().blob_hash,
@@ -1399,7 +1413,10 @@ mod tests {
         );
         let record = read_recovery_record(&fixture.repo).unwrap().unwrap();
         assert_eq!(record.operation_id, "op-ref-forward");
-        assert_eq!(record.from_commit.as_deref(), Some(fixture.new_commit.as_str()));
+        assert_eq!(
+            record.from_commit.as_deref(),
+            Some(fixture.new_commit.as_str())
+        );
         assert_eq!(record.to_commit, old_commit);
         assert!(!active_journal_path(&fixture.repo).exists());
     }
@@ -1514,6 +1531,13 @@ mod tests {
         let fixture = fixture();
         let head = fixture.repo.head_commit().unwrap().unwrap();
         assert_eq!(head, fixture.new_commit);
-        assert!(fixture.repo.rusty_dir.join("objects/commits").join(head).exists());
+        assert!(
+            fixture
+                .repo
+                .rusty_dir
+                .join("objects/commits")
+                .join(head)
+                .exists()
+        );
     }
 }

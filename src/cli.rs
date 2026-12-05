@@ -56,6 +56,10 @@ pub enum Commands {
 
         #[arg(long)]
         abort: bool,
+
+        /// Proceed with a strict semantic check even when the graph is unusable
+        #[arg(long)]
+        allow_missing_graph: bool,
     },
     Branch {
         name: Option<String>,

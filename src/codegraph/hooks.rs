@@ -34,7 +34,7 @@ fn handle<T>(label: &str, required: bool, error: anyhow::Error) -> Result<Option
     }
 }
 
-fn open_engine(repo_root: &Path, config: &KgConfig) -> Result<kg::Engine> {
+pub(super) fn open_engine(repo_root: &Path, config: &KgConfig) -> Result<kg::Engine> {
     Ok(kg::Engine::open_with_config(
         repo_root,
         config.engine_config(),

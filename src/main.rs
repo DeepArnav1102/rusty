@@ -171,12 +171,16 @@ fn main() -> Result<()> {
                 anyhow::bail!("only 'rm --cached' is currently supported");
             }
         }
-        Commands::Merge { branch, abort } => {
+        Commands::Merge {
+            branch,
+            abort,
+            allow_missing_graph,
+        } => {
             let repo_path = find_repo_path()?;
             if abort {
                 merge::merge_abort(&repo_path)?;
             } else if let Some(branch_name) = branch {
-                merge::merge(&repo_path, &branch_name)?;
+                merge::merge(&repo_path, &branch_name, allow_missing_graph)?;
             } else {
                 anyhow::bail!("Usage: rusty merge <branch> | rusty merge --abort");
             }

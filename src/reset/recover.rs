@@ -6,17 +6,17 @@
 //! pretending to restore them would be unsafe. The command refuses to run if
 //! the ref has moved since the reset, because that would discard newer history.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::reset::confirm_action;
 use crate::reset::plan::ResetDestinations;
 use crate::state::operation::{
-    append_ledger, cleanup_orphan_operation_dirs, now_unix_ms, recover_if_needed, LedgerRecord,
-    LEDGER_SCHEMA_VERSION,
+    LEDGER_SCHEMA_VERSION, LedgerRecord, append_ledger, cleanup_orphan_operation_dirs, now_unix_ms,
+    recover_if_needed,
 };
 use crate::state::refs::{
-    current_ref_value, read_recovery_record, restore_recovery_record, ResetRecoveryRecord,
+    ResetRecoveryRecord, current_ref_value, read_recovery_record, restore_recovery_record,
 };
 use crate::state::repository::Repository;
 
@@ -145,7 +145,11 @@ pub fn run_recover_reset(repo: &Repository, options: &RecoverOptions) -> Result<
         "recovery restores only the ref; the index and working tree keep their current contents."
             .to_string(),
     ];
-    confirm_action(options.yes, "Restore the ref to its pre-reset value?", &warnings)?;
+    confirm_action(
+        options.yes,
+        "Restore the ref to its pre-reset value?",
+        &warnings,
+    )?;
 
     restore_recovery_record(repo, &record).context("Failed to restore ref")?;
     append_recovery_ledger(repo, &record)?;

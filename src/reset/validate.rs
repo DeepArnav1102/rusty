@@ -1,6 +1,6 @@
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
-use crate::reset::plan::{normalize_filter_paths, ResetPlan, ResetRequest};
+use crate::reset::plan::{ResetPlan, ResetRequest, normalize_filter_paths};
 
 /// Validate the user-supplied request before planning.
 pub fn validate_request(request: &ResetRequest) -> Result<()> {
@@ -36,7 +36,11 @@ pub fn validate_request(request: &ResetRequest) -> Result<()> {
 /// files) are not rejected here. They are shown in the preview and are
 /// explicitly accepted by the confirmation step.
 pub fn validate_plan(plan: &ResetPlan) -> Result<()> {
-    let fatal_conflicts: Vec<_> = plan.conflicts.iter().filter(|conflict| conflict.fatal).collect();
+    let fatal_conflicts: Vec<_> = plan
+        .conflicts
+        .iter()
+        .filter(|conflict| conflict.fatal)
+        .collect();
 
     if fatal_conflicts.is_empty() {
         return Ok(());

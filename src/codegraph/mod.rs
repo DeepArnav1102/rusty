@@ -15,15 +15,46 @@ mod changes;
 #[cfg(feature = "knowledge-graph")]
 mod hooks;
 #[cfg(feature = "knowledge-graph")]
+mod merge;
+#[cfg(feature = "knowledge-graph")]
 mod symbols;
 
 pub use config::KgConfig;
 
 #[cfg(feature = "knowledge-graph")]
 pub use hooks::{on_checkout, on_commit, on_init};
+#[cfg(feature = "knowledge-graph")]
+pub use merge::{merge_precheck, on_merge_abort, on_merge_applied};
 
 use anyhow::Result;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+/// Paths the merge wrote or deleted, for the post-merge hook.
+///
+/// `result_files` are the clean merged paths, `conflict_paths` are the paths
+/// left with conflict markers, and any `ours_files` entry missing from both was
+/// deleted by the merge.
+pub fn changed_paths(
+    ours_files: &BTreeMap<String, String>,
+    result_files: &BTreeMap<String, String>,
+    conflict_paths: &[String],
+) -> Vec<String> {
+    let result: BTreeSet<String> = result_files
+        .keys()
+        .cloned()
+        .chain(conflict_paths.iter().cloned())
+        .collect();
+
+    let mut changed = result.clone();
+    for path in ours_files.keys() {
+        if !result.contains(path) {
+            changed.insert(path.clone());
+        }
+    }
+
+    changed.into_iter().collect()
+}
 
 /// No-op when the `knowledge-graph` feature is compiled out.
 #[cfg(not(feature = "knowledge-graph"))]
@@ -45,6 +76,36 @@ pub fn on_checkout(
     _target_hash: &str,
     _config: &KgConfig,
 ) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
+pub fn merge_precheck(
+    _repo_path: &Path,
+    _base_hash: &str,
+    _ours_hash: &str,
+    _theirs_hash: &str,
+    _config: &KgConfig,
+    _allow_missing_graph: bool,
+) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
+pub fn on_merge_applied(
+    _repo_path: &Path,
+    _commit: Option<&str>,
+    _changed: &[String],
+    _config: &KgConfig,
+) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
+pub fn on_merge_abort(_repo_path: &Path, _head_hash: &str, _config: &KgConfig) -> Result<()> {
     Ok(())
 }
 
@@ -122,4 +183,78 @@ pub fn run_index(_repo_path: &Path) -> Result<()> {
         "knowledge graph is unavailable in this build \
          (compiled without the `knowledge-graph` feature)"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(path, hash)| ((*path).to_string(), (*hash).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn changed_paths_include_clean_conflict_and_deleted() {
+        let ours = files(&[("kept.rs", "1"), ("deleted.rs", "2"), ("conflict.rs", "3")]);
+        let result = files(&[("kept.rs", "1"), ("added.rs", "4")]);
+
+        let changed = changed_paths(&ours, &result, &["conflict.rs".to_string()]);
+
+        assert_eq!(
+            changed,
+            vec![
+                "added.rs".to_string(),
+                "conflict.rs".to_string(),
+                "deleted.rs".to_string(),
+                "kept.rs".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_paths_are_sorted_and_deduplicated() {
+        let ours = files(&[("a.rs", "1")]);
+        let result = files(&[("a.rs", "1"), ("b.rs", "2")]);
+
+        let changed = changed_paths(&ours, &result, &["b.rs".to_string()]);
+
+        assert_eq!(changed, vec!["a.rs".to_string(), "b.rs".to_string()]);
+    }
+
+    #[test]
+    fn precheck_is_skipped_when_disabled() {
+        let config = KgConfig {
+            enabled: false,
+            ..KgConfig::default()
+        };
+        merge_precheck(
+            Path::new("/does/not/exist"),
+            "base",
+            "ours",
+            "theirs",
+            &config,
+            false,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn precheck_is_skipped_when_off() {
+        let config = KgConfig {
+            semantic_check: config::SemanticCheck::Off,
+            ..KgConfig::default()
+        };
+        merge_precheck(
+            Path::new("/does/not/exist"),
+            "base",
+            "ours",
+            "theirs",
+            &config,
+            false,
+        )
+        .unwrap();
+    }
 }

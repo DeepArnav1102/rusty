@@ -737,7 +737,7 @@ impl App {
         }
 
         self.log_cmd(&format!("rusty merge {}", target));
-        let (res, out) = capture_stdout(|| crate::merge::merge(&repo_path, target));
+        let (res, out) = capture_stdout(|| crate::merge::merge(&repo_path, target, false));
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }

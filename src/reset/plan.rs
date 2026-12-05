@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -8,7 +8,7 @@ use crate::path_check::{validate_object_hash, validate_rel_path};
 use crate::state::refs::validate_branch_ref;
 use crate::state::repository::Repository;
 use crate::state::revision::resolve_revision;
-use crate::state::worktree::{inspect_path, list_files_under, PathState};
+use crate::state::worktree::{PathState, inspect_path, list_files_under};
 use crate::tree::load_tree_files;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,8 +97,7 @@ impl ResetPlan {
             .index_update
             .as_ref()
             .map(|update| {
-                !update.entries_to_add_or_update.is_empty()
-                    || !update.entries_to_remove.is_empty()
+                !update.entries_to_add_or_update.is_empty() || !update.entries_to_remove.is_empty()
             })
             .unwrap_or(false)
         {
@@ -161,7 +160,11 @@ impl ResetPlan {
                 idx.entries_to_remove.len()
             ));
             for (path, blob) in &idx.entries_to_add_or_update {
-                out.push_str(&format!("    + {} ({})\n", path, &blob[..blob.len().min(8)]));
+                out.push_str(&format!(
+                    "    + {} ({})\n",
+                    path,
+                    &blob[..blob.len().min(8)]
+                ));
             }
             for path in &idx.entries_to_remove {
                 out.push_str(&format!("    - {}\n", path));
@@ -220,7 +223,10 @@ pub fn normalize_filter_paths(paths: &[String]) -> Result<Vec<String>> {
 
         let replaced = raw.replace('\\', "/");
         if replaced.starts_with('/') {
-            bail!("Path '{}' is absolute; reset paths must be repository-relative", raw);
+            bail!(
+                "Path '{}' is absolute; reset paths must be repository-relative",
+                raw
+            );
         }
 
         let mut parts = Vec::new();
@@ -241,8 +247,7 @@ pub fn normalize_filter_paths(paths: &[String]) -> Result<Vec<String>> {
         }
 
         let path = parts.join("/");
-        validate_rel_path(&path)
-            .with_context(|| format!("Invalid path argument '{}'", raw))?;
+        validate_rel_path(&path).with_context(|| format!("Invalid path argument '{}'", raw))?;
 
         if is_metadata_path(&path) {
             bail!(
@@ -1101,7 +1106,11 @@ mod tests {
         );
         let old_commit = write_commit(&rusty_dir, &old_tree, vec![], "old");
         let new_commit = write_commit(&rusty_dir, &new_tree, vec![old_commit], "new");
-        fs::write(rusty_dir.join("refs").join("heads").join("main"), &new_commit).unwrap();
+        fs::write(
+            rusty_dir.join("refs").join("heads").join("main"),
+            &new_commit,
+        )
+        .unwrap();
 
         let mut index = Index::new();
         index.add("a.txt".to_string(), old_a);
@@ -1125,7 +1134,10 @@ mod tests {
         let plan = create_plan(&repo, &req).unwrap();
         assert!(plan.is_executable());
         let update = plan.index_update.unwrap();
-        assert_eq!(update.entries_to_add_or_update, vec![("a.txt".to_string(), new_a)]);
+        assert_eq!(
+            update.entries_to_add_or_update,
+            vec![("a.txt".to_string(), new_a)]
+        );
         assert!(update.entries_to_remove.is_empty());
     }
 
@@ -1167,8 +1179,11 @@ mod tests {
 
         let plan = create_plan(&repo, &req).unwrap();
         assert!(!plan.is_executable());
-        assert!(plan.conflicts.iter().any(|c| c.fatal
-            && c.message.contains("repository metadata")));
+        assert!(
+            plan.conflicts
+                .iter()
+                .any(|c| c.fatal && c.message.contains("repository metadata"))
+        );
     }
 
     #[test]
@@ -1219,7 +1234,10 @@ mod tests {
 
         let plan = create_plan(&repo, &req).unwrap();
         assert!(!plan.is_executable());
-        assert!(plan.conflicts.iter().any(|c| c.fatal
-            && c.message.contains("did not match any tracked or target file")));
+        assert!(plan.conflicts.iter().any(|c| {
+            c.fatal
+                && c.message
+                    .contains("did not match any tracked or target file")
+        }));
     }
 }

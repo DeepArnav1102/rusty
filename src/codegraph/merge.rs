@@ -1,0 +1,1009 @@
+//! Semantic merge pre-check and post-merge graph synchronization.
+//!
+//! The pre-check is read-only with respect to repository content: it reads the
+//! committed trees of the merge base, `ours`, and `theirs`, compares the
+//! definitions each side touched, and asks the graph for their blast radii. It
+//! may sync the derived graph to the current `HEAD`, but it never writes a
+//! working-tree file or `MERGE_HEAD`.
+//!
+//! The post-merge hook applies the merged path set and records the commit for a
+//! fast-forward. A non-fast-forward merge has no commit yet, so it only updates
+//! the graph and leaves `last_commit` for the later merge commit.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use kg::{
+    BlastRadiusOptions, BlastRadiusReport, HookEvent, HookRequest, QueryError, RiskLevel, VcsKind,
+};
+
+use super::changes;
+use super::config::{KgConfig, RiskThreshold, SemanticCheck};
+use super::hooks::{guarded, open_engine};
+use super::repo_root;
+use super::symbols::{self, SymbolDelta, SymbolInfo};
+
+/// Why two sides are semantically coupled even if their text merges cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConflictKind {
+    /// Both sides added, removed, or changed the same definition.
+    SameSymbol,
+    /// One side changed a symbol; the other changed one of its callers.
+    CallerImpact,
+    /// Both sides changed the same file, which contains at least one symbol.
+    SharedFile,
+    /// One side deleted a symbol that the other side's change depends on.
+    DeletedSymbol,
+}
+
+impl std::fmt::Display for ConflictKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            ConflictKind::SameSymbol => "same-symbol",
+            ConflictKind::CallerImpact => "caller-impact",
+            ConflictKind::SharedFile => "shared-file",
+            ConflictKind::DeletedSymbol => "deleted-symbol",
+        };
+        f.write_str(label)
+    }
+}
+
+/// One semantic overlap found by the pre-check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticConflict {
+    pub kind: ConflictKind,
+    /// Root symbol URI, when the rule is symbol-based.
+    pub symbol: Option<String>,
+    /// Primary file involved in the conflict.
+    pub file: String,
+    /// Maximum risk of every contributing blast radius.
+    pub risk: RiskLevel,
+    /// Human-readable explanations, one per contributing observation.
+    pub reasons: Vec<String>,
+    /// Sorted union of files the contributing blast radii reach.
+    pub impacted_files: Vec<String>,
+}
+
+/// Deterministic summary printed by the pre-check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticReport {
+    pub base: String,
+    pub ours: String,
+    pub theirs: String,
+    pub conflicts: Vec<SemanticConflict>,
+    pub max_risk: RiskLevel,
+    /// True when the graph could not be synced to `HEAD` before the check.
+    pub graph_stale: bool,
+    /// Supported source paths that could not be read, decoded, or parsed.
+    pub skipped_paths: Vec<String>,
+}
+
+/// Run the merge pre-check according to `config.semantic_check`.
+///
+/// In `warn` mode this prints a concise report and always returns `Ok`. In
+/// `strict` mode it returns an error when the report risk meets the configured
+/// threshold, or when the graph is unavailable, unless `allow_missing_graph` is
+/// set. It must be called before any working-tree file or `MERGE_HEAD` write.
+pub fn merge_precheck(
+    repo_path: &Path,
+    base_hash: &str,
+    ours_hash: &str,
+    theirs_hash: &str,
+    config: &KgConfig,
+    allow_missing_graph: bool,
+) -> Result<()> {
+    if !config.enabled || config.semantic_check == SemanticCheck::Off {
+        return Ok(());
+    }
+
+    let strict = config.semantic_check == SemanticCheck::Strict;
+    let required = strict && !allow_missing_graph;
+
+    let report = guarded("merge pre-check", required, || {
+        let root = repo_root(repo_path);
+
+        // A missing store is not the same as an empty one: `Engine::open`
+        // creates `graph.redb`, so without this check strict mode would silently
+        // rebuild instead of reporting that the graph is unavailable.
+        let initialized = matches!(
+            kg::status_kg_repository_with_store(root, Some(&config.store_dir))?,
+            kg::StatusOutcome::Active { .. }
+        );
+        if !initialized {
+            if required {
+                anyhow::bail!("knowledge graph is not initialized (run `rusty graph index`)");
+            }
+            return Ok(empty_report(base_hash, ours_hash, theirs_hash, true));
+        }
+
+        let mut engine = open_engine(root, config)?;
+
+        // The graph reflects `ours` only. Bring it up to HEAD before asking
+        // blast-radius questions, otherwise a stale store can hide callers.
+        let stale = match sync_graph_to_head(repo_path, &mut engine, ours_hash, !required) {
+            Ok(()) => false,
+            Err(error) => {
+                if required {
+                    return Err(
+                        error.context("knowledge graph is too stale for a strict merge pre-check")
+                    );
+                }
+                eprintln!("warning: knowledge graph may be stale: {error:#}");
+                true
+            }
+        };
+
+        run_precheck(
+            repo_path,
+            &engine,
+            base_hash,
+            ours_hash,
+            theirs_hash,
+            config,
+            stale,
+        )
+    })?;
+
+    let Some(report) = report else {
+        return Ok(());
+    };
+
+    print_report(&report);
+
+    if strict {
+        let threshold = risk_threshold(config.semantic_check_threshold);
+        if report.max_risk >= threshold {
+            anyhow::bail!(
+                "merge blocked: semantic pre-check risk '{}' meets the configured '{}' threshold",
+                report.max_risk,
+                threshold
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// Apply the merged path set to the graph.
+///
+/// `commit` is `Some(target)` for a fast-forward, which records `last_commit`.
+/// A non-fast-forward merge passes `None`: the merge commit does not exist yet,
+/// so its post-commit hook records the final tree instead.
+pub fn on_merge_applied(
+    repo_path: &Path,
+    commit: Option<&str>,
+    changed: &[String],
+    config: &KgConfig,
+) -> Result<()> {
+    if !config.enabled {
+        return Ok(());
+    }
+
+    guarded("merge", config.required, || {
+        let mut engine = open_engine(repo_root(repo_path), config)?;
+
+        if changed.is_empty() {
+            // An explicit empty list would make `run_hook` fall back to VCS
+            // discovery and could spawn `rusty`; handle it directly instead.
+            if let Some(commit) = commit {
+                // Equal trees can still be different commits (an empty commit).
+                // Only move the cursor when the graph already contains that
+                // tree; otherwise rebuild before claiming it was indexed.
+                let target = crate::commit::get_commit(repo_path, commit)?;
+                let cursor_tree = engine
+                    .store()
+                    .last_commit()
+                    .ok()
+                    .flatten()
+                    .and_then(|hash| crate::commit::get_commit(repo_path, &hash).ok())
+                    .map(|commit| commit.tree);
+                if cursor_tree.as_deref() != Some(target.tree.as_str()) {
+                    engine.index_repository()?;
+                }
+                engine.store().set_last_commit(commit)?;
+            }
+            return Ok(());
+        }
+
+        let mut request = HookRequest::new(VcsKind::Rusty, HookEvent::PostMerge)
+            .with_files(changed.iter().cloned());
+        if let Some(commit) = commit {
+            request = request.with_commit(commit);
+        }
+
+        let report = engine.run_hook(&request)?;
+        // Conflict-marked files are not valid source in every language. The
+        // engine keeps their previous graph version; that is expected, so this
+        // is a warning rather than a merge failure.
+        if !report.failures.is_empty() {
+            eprintln!(
+                "warning: knowledge graph could not index {} merged path(s)",
+                report.failures.len()
+            );
+        }
+
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
+/// Restore the graph after an aborted merge.
+///
+/// The `last_commit` cursor is not trustworthy here (a non-fast-forward merge
+/// leaves it at `HEAD` while the graph contains the merged tree), so rebuild
+/// from the restored working tree. A graph failure only warns: the working tree
+/// is already restored, and a later commit/checkout catches up.
+pub fn on_merge_abort(repo_path: &Path, head_hash: &str, config: &KgConfig) -> Result<()> {
+    if !config.enabled {
+        return Ok(());
+    }
+
+    guarded("merge abort", false, || {
+        let mut engine = open_engine(repo_root(repo_path), config)?;
+        engine.index_repository()?;
+        engine.store().set_last_commit(head_hash)?;
+        Ok(())
+    })?;
+
+    Ok(())
+}
+
+fn run_precheck(
+    repo_path: &Path,
+    engine: &kg::Engine,
+    base_hash: &str,
+    ours_hash: &str,
+    theirs_hash: &str,
+    config: &KgConfig,
+    graph_stale: bool,
+) -> Result<SemanticReport> {
+    let base = crate::commit::get_commit(repo_path, base_hash)?;
+    let ours = crate::commit::get_commit(repo_path, ours_hash)?;
+    let theirs = crate::commit::get_commit(repo_path, theirs_hash)?;
+
+    let ours_diff = changes::diff_trees(repo_path, Some(&base.tree), &ours.tree)?;
+    let theirs_diff = changes::diff_trees(repo_path, Some(&base.tree), &theirs.tree)?;
+
+    let ours_changed: BTreeSet<String> = ours_diff.touched_paths().into_iter().collect();
+    let theirs_changed: BTreeSet<String> = theirs_diff.touched_paths().into_iter().collect();
+
+    let registry = kg::LanguageRegistry::new()?;
+    let repo_name = engine.repo_name();
+
+    let mut skipped = BTreeSet::new();
+
+    let (base_for_ours, paths) = symbols::symbols_in_tree_with_skipped(
+        repo_path,
+        &base.tree,
+        &to_vec(&ours_changed),
+        &registry,
+        repo_name,
+    )?;
+    skipped.extend(paths);
+
+    let (ours_symbols, paths) = symbols::symbols_in_tree_with_skipped(
+        repo_path,
+        &ours.tree,
+        &to_vec(&ours_changed),
+        &registry,
+        repo_name,
+    )?;
+    skipped.extend(paths);
+
+    let (base_for_theirs, paths) = symbols::symbols_in_tree_with_skipped(
+        repo_path,
+        &base.tree,
+        &to_vec(&theirs_changed),
+        &registry,
+        repo_name,
+    )?;
+    skipped.extend(paths);
+
+    let (theirs_symbols, paths) = symbols::symbols_in_tree_with_skipped(
+        repo_path,
+        &theirs.tree,
+        &to_vec(&theirs_changed),
+        &registry,
+        repo_name,
+    )?;
+    skipped.extend(paths);
+
+    let ours_delta = symbols::delta(&base_for_ours, &ours_symbols);
+    let theirs_delta = symbols::delta(&base_for_theirs, &theirs_symbols);
+
+    // A URI may appear in any of the four maps (for example, a symbol deleted
+    // on both sides only exists in the base maps). Keep the first copy; the
+    // rules only need its file path.
+    let mut all_symbols = base_for_ours;
+    for (uri, info) in base_for_theirs {
+        all_symbols.entry(uri).or_insert(info);
+    }
+    for (uri, info) in ours_symbols {
+        all_symbols.entry(uri).or_insert(info);
+    }
+    for (uri, info) in theirs_symbols {
+        all_symbols.entry(uri).or_insert(info);
+    }
+
+    // A skipped source file may still contain definitions we could not read.
+    // Treat it like a symbol-bearing file so the shared-file rule applies, as
+    // the plan requires for parse/encoding failures.
+    let files_with_symbols: BTreeSet<String> = all_symbols
+        .values()
+        .map(|info| info.file_path.clone())
+        .chain(skipped.iter().cloned())
+        .collect();
+
+    let opts = BlastRadiusOptions {
+        max_depth: config.max_impact_depth,
+        max_nodes: config.max_impact_nodes,
+        include_structural: false,
+    };
+    let query = engine.query();
+    let ours_reports = reports_for(&query, ours_delta.touched(), &opts)?;
+    let theirs_reports = reports_for(&query, theirs_delta.touched(), &opts)?;
+
+    let conflicts = evaluate(
+        &ours_changed,
+        &theirs_changed,
+        &ours_delta,
+        &theirs_delta,
+        &all_symbols,
+        &files_with_symbols,
+        &ours_reports,
+        &theirs_reports,
+    );
+
+    let max_risk = conflicts
+        .iter()
+        .map(|conflict| conflict.risk)
+        .max()
+        .unwrap_or(RiskLevel::Low);
+
+    Ok(SemanticReport {
+        base: base_hash.to_string(),
+        ours: ours_hash.to_string(),
+        theirs: theirs_hash.to_string(),
+        conflicts,
+        max_risk,
+        graph_stale,
+        skipped_paths: skipped.into_iter().collect(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate(
+    ours_changed: &BTreeSet<String>,
+    theirs_changed: &BTreeSet<String>,
+    ours_delta: &SymbolDelta,
+    theirs_delta: &SymbolDelta,
+    all_symbols: &BTreeMap<String, SymbolInfo>,
+    files_with_symbols: &BTreeSet<String>,
+    ours_reports: &BTreeMap<String, BlastRadiusReport>,
+    theirs_reports: &BTreeMap<String, BlastRadiusReport>,
+) -> Vec<SemanticConflict> {
+    let ours_touched = ours_delta.touched();
+    let theirs_touched = theirs_delta.touched();
+    let mut conflicts: BTreeMap<(ConflictKind, Option<String>, String), SemanticConflict> =
+        BTreeMap::new();
+
+    // Rule 1: the same definition changed on both sides.
+    for uri in ours_touched.intersection(&theirs_touched) {
+        let file = symbol_file(all_symbols, uri);
+        let risk = combined_risk(ours_reports.get(uri), theirs_reports.get(uri));
+        add_conflict(
+            &mut conflicts,
+            ConflictKind::SameSymbol,
+            Some(uri),
+            &file,
+            risk,
+            format!("same symbol modified on both sides: {uri}"),
+            std::slice::from_ref(&file),
+        );
+    }
+
+    // Rule 2 (and the explicit rule 4): a change on one side reaches a caller
+    // or dependent touched on the other side.
+    for (uri, report) in ours_reports {
+        for dependent in dependents(report) {
+            let in_theirs = theirs_touched.contains(&dependent.uri)
+                || theirs_changed.contains(&dependent.file_path);
+            if !in_theirs {
+                continue;
+            }
+
+            if theirs_delta.removed.contains(&dependent.uri) {
+                add_conflict(
+                    &mut conflicts,
+                    ConflictKind::DeletedSymbol,
+                    Some(uri),
+                    &dependent.file_path,
+                    report.risk,
+                    format!(
+                        "ours changes {uri}; theirs deletes dependent {}",
+                        dependent.uri
+                    ),
+                    &report.impacted_files,
+                );
+            } else {
+                add_conflict(
+                    &mut conflicts,
+                    ConflictKind::CallerImpact,
+                    Some(uri),
+                    &dependent.file_path,
+                    report.risk,
+                    format!(
+                        "ours changes {uri}; theirs changes a caller in {}",
+                        dependent.file_path
+                    ),
+                    &report.impacted_files,
+                );
+            }
+        }
+    }
+
+    for (uri, report) in theirs_reports {
+        for dependent in dependents(report) {
+            let in_ours = ours_touched.contains(&dependent.uri)
+                || ours_changed.contains(&dependent.file_path);
+            if !in_ours {
+                continue;
+            }
+
+            if ours_delta.removed.contains(&dependent.uri) {
+                add_conflict(
+                    &mut conflicts,
+                    ConflictKind::DeletedSymbol,
+                    Some(uri),
+                    &dependent.file_path,
+                    report.risk,
+                    format!(
+                        "theirs changes {uri}; ours deletes dependent {}",
+                        dependent.uri
+                    ),
+                    &report.impacted_files,
+                );
+            } else {
+                add_conflict(
+                    &mut conflicts,
+                    ConflictKind::CallerImpact,
+                    Some(uri),
+                    &dependent.file_path,
+                    report.risk,
+                    format!(
+                        "theirs changes {uri}; ours changes a caller in {}",
+                        dependent.file_path
+                    ),
+                    &report.impacted_files,
+                );
+            }
+        }
+    }
+
+    // Rule 3: both sides touched a file that defines at least one symbol.
+    for path in ours_changed.intersection(theirs_changed) {
+        if !files_with_symbols.contains(path) {
+            continue;
+        }
+        add_conflict(
+            &mut conflicts,
+            ConflictKind::SharedFile,
+            None,
+            path,
+            RiskLevel::Medium,
+            format!("file changed on both sides: {path}"),
+            std::slice::from_ref(path),
+        );
+    }
+
+    let mut result: Vec<SemanticConflict> = conflicts.into_values().collect();
+    for conflict in &mut result {
+        conflict.impacted_files.sort();
+        conflict.impacted_files.dedup();
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_conflict(
+    conflicts: &mut BTreeMap<(ConflictKind, Option<String>, String), SemanticConflict>,
+    kind: ConflictKind,
+    symbol: Option<&str>,
+    file: &str,
+    risk: RiskLevel,
+    reason: String,
+    impacted_files: &[String],
+) {
+    let key = (kind, symbol.map(str::to_string), file.to_string());
+    let entry = conflicts.entry(key).or_insert_with(|| SemanticConflict {
+        kind,
+        symbol: symbol.map(str::to_string),
+        file: file.to_string(),
+        risk,
+        reasons: Vec::new(),
+        impacted_files: Vec::new(),
+    });
+
+    if risk > entry.risk {
+        entry.risk = risk;
+    }
+    if !entry.reasons.contains(&reason) {
+        entry.reasons.push(reason);
+    }
+    for path in impacted_files {
+        if !entry.impacted_files.contains(path) {
+            entry.impacted_files.push(path.clone());
+        }
+    }
+}
+
+fn dependents(report: &BlastRadiusReport) -> impl Iterator<Item = &kg::SymbolRef> {
+    report
+        .direct_callers
+        .iter()
+        .chain(&report.transitive_dependents)
+}
+
+fn combined_risk(
+    ours: Option<&BlastRadiusReport>,
+    theirs: Option<&BlastRadiusReport>,
+) -> RiskLevel {
+    let mut risk = RiskLevel::Low;
+    for report in [ours, theirs].into_iter().flatten() {
+        if report.risk > risk {
+            risk = report.risk;
+        }
+    }
+    risk
+}
+
+fn symbol_file(symbols: &BTreeMap<String, SymbolInfo>, uri: &str) -> String {
+    symbols
+        .get(uri)
+        .map(|info| info.file_path.clone())
+        .unwrap_or_default()
+}
+
+fn reports_for(
+    query: &kg::QueryEngine<'_>,
+    uris: BTreeSet<String>,
+    opts: &BlastRadiusOptions,
+) -> Result<BTreeMap<String, BlastRadiusReport>> {
+    let mut reports = BTreeMap::new();
+
+    for uri in uris {
+        match query.blast_radius_all(&uri, opts.clone()) {
+            Ok(report) => {
+                reports.insert(uri, report);
+            }
+            // A symbol that exists only on the other side is absent from the
+            // current graph, so it has no callers to warn about yet.
+            Err(QueryError::UnknownSymbol { .. }) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    Ok(reports)
+}
+
+fn sync_graph_to_head(
+    repo_path: &Path,
+    engine: &mut kg::Engine,
+    head_hash: &str,
+    allow_rebuild: bool,
+) -> Result<()> {
+    let head = crate::commit::get_commit(repo_path, head_hash)?;
+
+    let cursor = engine.store().last_commit().ok().flatten();
+    let cursor_is_usable = match cursor.as_deref() {
+        Some(cursor) => crate::merge::is_ancestor(repo_path, cursor, head_hash).unwrap_or(false),
+        None => false,
+    };
+
+    if !cursor_is_usable {
+        if !allow_rebuild {
+            anyhow::bail!("graph cursor is missing or does not describe HEAD");
+        }
+        // The graph state is unknown, so an empty diff would prove nothing.
+        engine.index_repository()?;
+        engine.store().set_last_commit(head_hash)?;
+        return Ok(());
+    }
+
+    let cursor = cursor.context("graph cursor commit is missing")?;
+    let base_tree = crate::commit::get_commit(repo_path, &cursor)
+        .context("graph cursor commit is missing")?
+        .tree;
+
+    let diff = changes::diff_trees(repo_path, Some(&base_tree), &head.tree)?;
+    if diff.is_empty() {
+        engine.store().set_last_commit(head_hash)?;
+    } else {
+        let request = HookRequest::new(VcsKind::Rusty, HookEvent::Manual)
+            .with_commit(head_hash)
+            .with_files(diff.touched_paths());
+        let report = engine.run_hook(&request)?;
+        if !report.failures.is_empty() {
+            anyhow::bail!(
+                "{} path(s) could not be indexed while syncing the graph",
+                report.failures.len()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn empty_report(base: &str, ours: &str, theirs: &str, graph_stale: bool) -> SemanticReport {
+    SemanticReport {
+        base: base.to_string(),
+        ours: ours.to_string(),
+        theirs: theirs.to_string(),
+        conflicts: Vec::new(),
+        max_risk: RiskLevel::Low,
+        graph_stale,
+        skipped_paths: Vec::new(),
+    }
+}
+
+fn print_report(report: &SemanticReport) {
+    if report.graph_stale {
+        eprintln!(
+            "warning: knowledge graph may be missing or stale; \
+             the merge pre-check is advisory only"
+        );
+    }
+
+    if report.conflicts.is_empty() {
+        return;
+    }
+
+    eprintln!(
+        "knowledge graph: {} semantic conflict(s), max risk '{}'",
+        report.conflicts.len(),
+        report.max_risk
+    );
+
+    for conflict in &report.conflicts {
+        eprintln!(
+            "  [{}] {} (risk: {})",
+            conflict.kind, conflict.file, conflict.risk
+        );
+        for reason in &conflict.reasons {
+            eprintln!("    - {reason}");
+        }
+    }
+
+    if !report.skipped_paths.is_empty() {
+        eprintln!(
+            "  note: {} source path(s) could not be parsed and were skipped",
+            report.skipped_paths.len()
+        );
+    }
+
+    eprintln!(
+        "  note: this check is structural, not type-aware; \
+         set semantic_check = \"strict\" to block on risk"
+    );
+}
+
+fn risk_threshold(threshold: RiskThreshold) -> RiskLevel {
+    match threshold {
+        RiskThreshold::Low => RiskLevel::Low,
+        RiskThreshold::Medium => RiskLevel::Medium,
+        RiskThreshold::High => RiskLevel::High,
+        RiskThreshold::Critical => RiskLevel::Critical,
+    }
+}
+
+fn to_vec(paths: &BTreeSet<String>) -> Vec<String> {
+    paths.iter().cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kg::SymbolRef;
+    use tempfile::tempdir;
+
+    fn symbol(uri: &str, file: &str) -> SymbolInfo {
+        SymbolInfo {
+            uri: uri.to_string(),
+            file_path: file.to_string(),
+            name: uri.rsplit('#').next().unwrap_or(uri).to_string(),
+            kind: kg::NodeKind::Function,
+            signature: None,
+            body_hash: "hash".to_string(),
+        }
+    }
+
+    fn symbol_ref(uri: &str, file: &str) -> SymbolRef {
+        SymbolRef {
+            uri: uri.to_string(),
+            repo: "repo".to_string(),
+            name: uri.rsplit('#').next().unwrap_or(uri).to_string(),
+            qualified_name: uri.to_string(),
+            kind: kg::NodeKind::Function,
+            file_path: file.to_string(),
+            language: "rust".to_string(),
+            start_line: 1,
+            end_line: 1,
+            signature: None,
+            docstring: None,
+        }
+    }
+
+    fn report(
+        root: &str,
+        file: &str,
+        callers: Vec<SymbolRef>,
+        risk: RiskLevel,
+    ) -> BlastRadiusReport {
+        BlastRadiusReport {
+            root: symbol_ref(root, file),
+            roots: vec![symbol_ref(root, file)],
+            direct_callers: callers,
+            transitive_dependents: Vec::new(),
+            impacted_files: vec![file.to_string()],
+            risk,
+            risk_reasons: Vec::new(),
+            truncated: false,
+            max_depth: 8,
+        }
+    }
+
+    fn map(entries: &[(&str, &str)]) -> BTreeMap<String, SymbolInfo> {
+        entries
+            .iter()
+            .map(|(uri, file)| ((*uri).to_string(), symbol(uri, file)))
+            .collect()
+    }
+
+    fn set(paths: &[&str]) -> BTreeSet<String> {
+        paths.iter().map(|path| (*path).to_string()).collect()
+    }
+
+    fn delta(added: &[&str], removed: &[&str], modified: &[&str]) -> SymbolDelta {
+        SymbolDelta {
+            added: added.iter().map(|uri| (*uri).to_string()).collect(),
+            removed: removed.iter().map(|uri| (*uri).to_string()).collect(),
+            modified: modified.iter().map(|uri| (*uri).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn same_symbol_on_both_sides_is_reported() {
+        let uri = "sym://repo/src/lib.rs#save:fn";
+        let all = map(&[(uri, "src/lib.rs")]);
+        let conflicts = evaluate(
+            &set(&["src/lib.rs"]),
+            &set(&["src/lib.rs"]),
+            &delta(&[], &[], &[uri]),
+            &delta(&[], &[], &[uri]),
+            &all,
+            &set(&["src/lib.rs"]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+
+        let same = conflicts
+            .iter()
+            .find(|conflict| conflict.kind == ConflictKind::SameSymbol)
+            .expect("same-symbol conflict");
+        assert_eq!(same.file, "src/lib.rs");
+        assert_eq!(same.symbol.as_deref(), Some(uri));
+        // The shared-file rule fires independently for the same path.
+        assert!(
+            conflicts
+                .iter()
+                .any(|conflict| conflict.kind == ConflictKind::SharedFile)
+        );
+    }
+
+    #[test]
+    fn cross_side_caller_impact_is_reported() {
+        let root = "sym://repo/src/lib.rs#save:fn";
+        let caller = "sym://repo/src/main.rs#run:fn";
+        let mut ours_reports = BTreeMap::new();
+        ours_reports.insert(
+            root.to_string(),
+            report(
+                root,
+                "src/lib.rs",
+                vec![symbol_ref(caller, "src/main.rs")],
+                RiskLevel::High,
+            ),
+        );
+
+        let conflicts = evaluate(
+            &set(&["src/lib.rs"]),
+            &set(&["src/main.rs"]),
+            &delta(&[], &[], &[root]),
+            &delta(&[], &[], &[caller]),
+            &map(&[(root, "src/lib.rs"), (caller, "src/main.rs")]),
+            &set(&["src/lib.rs", "src/main.rs"]),
+            &ours_reports,
+            &BTreeMap::new(),
+        );
+
+        assert!(
+            conflicts
+                .iter()
+                .any(|conflict| conflict.kind == ConflictKind::CallerImpact
+                    && conflict.symbol.as_deref() == Some(root)
+                    && conflict.file == "src/main.rs"
+                    && conflict.risk == RiskLevel::High)
+        );
+    }
+
+    #[test]
+    fn deleted_symbol_dependent_is_labelled() {
+        let root = "sym://repo/src/lib.rs#save:fn";
+        let removed = "sym://repo/src/main.rs#run:fn";
+        let mut ours_reports = BTreeMap::new();
+        ours_reports.insert(
+            root.to_string(),
+            report(
+                root,
+                "src/lib.rs",
+                vec![symbol_ref(removed, "src/main.rs")],
+                RiskLevel::Medium,
+            ),
+        );
+
+        let conflicts = evaluate(
+            &set(&["src/lib.rs"]),
+            &set(&["src/main.rs"]),
+            &delta(&[], &[], &[root]),
+            &delta(&[], &[removed], &[]),
+            &map(&[(root, "src/lib.rs"), (removed, "src/main.rs")]),
+            &set(&["src/lib.rs", "src/main.rs"]),
+            &ours_reports,
+            &BTreeMap::new(),
+        );
+
+        assert!(
+            conflicts
+                .iter()
+                .any(|conflict| conflict.kind == ConflictKind::DeletedSymbol
+                    && conflict.symbol.as_deref() == Some(root))
+        );
+        assert!(
+            !conflicts
+                .iter()
+                .any(|conflict| conflict.kind == ConflictKind::CallerImpact)
+        );
+    }
+
+    #[test]
+    fn shared_file_with_symbols_is_at_least_medium() {
+        let uri = "sym://repo/src/lib.rs#save:fn";
+        let conflicts = evaluate(
+            &set(&["src/lib.rs"]),
+            &set(&["src/lib.rs"]),
+            &delta(&[], &[], &[uri]),
+            &delta(&[], &[], &[]),
+            &map(&[(uri, "src/lib.rs")]),
+            &set(&["src/lib.rs"]),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+
+        let shared = conflicts
+            .iter()
+            .find(|conflict| conflict.kind == ConflictKind::SharedFile)
+            .expect("shared-file conflict");
+        assert_eq!(shared.risk, RiskLevel::Medium);
+    }
+
+    #[test]
+    fn shared_file_without_symbols_is_not_reported() {
+        let conflicts = evaluate(
+            &set(&["README.md"]),
+            &set(&["README.md"]),
+            &delta(&[], &[], &[]),
+            &delta(&[], &[], &[]),
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+
+        assert!(conflicts.is_empty());
+    }
+
+    #[test]
+    fn risk_threshold_maps_to_graph_levels() {
+        assert_eq!(risk_threshold(RiskThreshold::Low), RiskLevel::Low);
+        assert_eq!(risk_threshold(RiskThreshold::Medium), RiskLevel::Medium);
+        assert_eq!(risk_threshold(RiskThreshold::High), RiskLevel::High);
+        assert_eq!(risk_threshold(RiskThreshold::Critical), RiskLevel::Critical);
+    }
+
+    fn write_and_stage(dir: &Path, repo_path: &Path, rel: &str, content: &str) {
+        let full = dir.join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&full, content).unwrap();
+
+        let hash = crate::objects::hash_objects(&full, repo_path).unwrap();
+        let mut index = crate::index::Index::load(repo_path).unwrap();
+        index.add(rel.to_string(), hash);
+        index.save(repo_path).unwrap();
+    }
+
+    fn graph_has_signature(root: &Path, file: &str, name: &str, signature: &str) -> bool {
+        let engine =
+            kg::Engine::open_with_config(root, KgConfig::default().engine_config()).unwrap();
+        engine.graph().find_nodes_by_file(file).iter().any(|index| {
+            engine
+                .graph()
+                .get_node(*index)
+                .is_some_and(|node| node.name() == name && node.signature() == Some(signature))
+        })
+    }
+
+    #[test]
+    fn merge_warns_and_syncs_then_abort_rebuilds() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn save() {}\n");
+        write_and_stage(
+            dir.path(),
+            &repo_path,
+            "src/main.rs",
+            "pub fn run() { save(); }\n",
+        );
+        crate::commit::create_commit(&repo_path, "initial".to_string()).unwrap();
+        crate::branch::create_branch(&repo_path, "feature").unwrap();
+
+        write_and_stage(
+            dir.path(),
+            &repo_path,
+            "src/lib.rs",
+            "pub fn save(x: u32) {}\n",
+        );
+        crate::commit::create_commit(&repo_path, "main changes save".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "feature").unwrap();
+        write_and_stage(
+            dir.path(),
+            &repo_path,
+            "src/main.rs",
+            "pub fn run() { save(); extra(); }\n",
+        );
+        crate::commit::create_commit(&repo_path, "feature changes caller".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "main").unwrap();
+
+        // Warn mode (default) proceeds despite the caller-impact warning.
+        crate::merge::merge(&repo_path, "feature", false).unwrap();
+        assert!(repo_path.join("MERGE_HEAD").exists());
+        assert!(graph_has_signature(
+            dir.path(),
+            "src/lib.rs",
+            "save",
+            "pub fn save(x: u32)"
+        ));
+        assert!(graph_has_signature(
+            dir.path(),
+            "src/main.rs",
+            "run",
+            "pub fn run()"
+        ));
+
+        // Abort restores HEAD's tree and rebuilds the graph from it.
+        crate::merge::merge_abort(&repo_path).unwrap();
+        assert!(!repo_path.join("MERGE_HEAD").exists());
+        assert!(graph_has_signature(
+            dir.path(),
+            "src/lib.rs",
+            "save",
+            "pub fn save(x: u32)"
+        ));
+    }
+}

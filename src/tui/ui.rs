@@ -422,14 +422,12 @@ fn draw_welcome_banner(f: &mut Frame, area: Rect) {
 
         // Subtitle pill
         if available_h >= 8 {
-            lines.push(Line::from(vec![
-                Span::styled(
-                    "⚡  V E R S I O N   C O N T R O L   S Y S T E M  ⚡",
-                    Style::default()
-                        .fg(Theme::TEXT_MUTED)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
+            lines.push(Line::from(vec![Span::styled(
+                "⚡  V E R S I O N   C O N T R O L   S Y S T E M  ⚡",
+                Style::default()
+                    .fg(Theme::TEXT_MUTED)
+                    .add_modifier(Modifier::BOLD),
+            )]));
         }
     } else {
         // Compact modern block font for smaller sizes
@@ -461,10 +459,7 @@ fn draw_welcome_banner(f: &mut Frame, area: Rect) {
         )));
     }
 
-    f.render_widget(
-        Paragraph::new(lines).alignment(Alignment::Center),
-        inner,
-    );
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
 }
 
 fn draw_command_output(f: &mut Frame, app: &mut App, area: Rect) {

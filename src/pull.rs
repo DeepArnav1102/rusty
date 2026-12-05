@@ -74,7 +74,7 @@ pub fn pull(repo_path: &Path) -> Result<()> {
 
     let remote_branch = format!("origin/{}", branch);
 
-    do_merge(repo_path, &remote_branch)?;
+    do_merge(repo_path, &remote_branch, false)?;
 
     Ok(())
 }

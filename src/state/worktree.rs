@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -239,7 +239,9 @@ pub fn write_bytes_to_worktree(
             .write(true)
             .create_new(true)
             .open(&temp_path)
-            .with_context(|| format!("Failed to create temporary file '{}'", temp_path.display()))?;
+            .with_context(|| {
+                format!("Failed to create temporary file '{}'", temp_path.display())
+            })?;
         file.write_all(data)
             .with_context(|| format!("Failed to write '{}'", temp_path.display()))?;
         file.sync_all()
@@ -275,8 +277,7 @@ pub fn write_bytes_to_worktree(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             let _ = fs::remove_file(&temp_path);
-            return Err(e)
-                .with_context(|| format!("Failed to inspect '{}'", dest.display()));
+            return Err(e).with_context(|| format!("Failed to inspect '{}'", dest.display()));
         }
     }
 
@@ -315,8 +316,7 @@ pub fn remove_worktree_path(repo_root: &Path, rel_path: &str) -> Result<()> {
         }),
         Ok(_) => {
             crate::state::index::make_writable_best_effort(&path);
-            fs::remove_file(&path)
-                .with_context(|| format!("Failed to delete '{}'", path.display()))
+            fs::remove_file(&path).with_context(|| format!("Failed to delete '{}'", path.display()))
         }
     }
 }
@@ -366,7 +366,12 @@ pub fn remove_stale_temp_file(repo_root: &Path, rel_path: &str, operation_id: &s
 }
 
 /// Restore a file from raw backup bytes and (optionally) its original mode.
-pub fn restore_file(repo_root: &Path, rel_path: &str, data: &[u8], mode: Option<u32>) -> Result<()> {
+pub fn restore_file(
+    repo_root: &Path,
+    rel_path: &str,
+    data: &[u8],
+    mode: Option<u32>,
+) -> Result<()> {
     let dest = safe_join(repo_root, rel_path)?;
     ensure_parent_dirs(repo_root, rel_path)?;
 
@@ -400,10 +405,7 @@ pub fn restore_empty_directory(repo_root: &Path, rel_path: &str) -> Result<()> {
             remove_worktree_path(repo_root, rel_path)?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => {
-            return Err(e)
-                .with_context(|| format!("Failed to inspect '{}'", dest.display()))
-        }
+        Err(e) => return Err(e).with_context(|| format!("Failed to inspect '{}'", dest.display())),
     }
     create_directory(&dest)?;
     Ok(())
@@ -433,8 +435,7 @@ pub fn ensure_parent_dirs(repo_root: &Path, rel_path: &str) -> Result<()> {
                 create_directory(&current)?;
             }
             Err(e) => {
-                return Err(e)
-                    .with_context(|| format!("Failed to inspect '{}'", current.display()))
+                return Err(e).with_context(|| format!("Failed to inspect '{}'", current.display()));
             }
         }
     }
@@ -482,7 +483,13 @@ fn file_mode(meta: &fs::Metadata) -> Option<u32> {
 fn sanitize_operation_id(operation_id: &str) -> String {
     operation_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect()
 }
 
@@ -516,7 +523,10 @@ mod tests {
         fs::write(root.join("full/file"), b"x").unwrap();
         fs::write(root.join("file"), b"x").unwrap();
 
-        assert_eq!(inspect_path(root, "empty").unwrap(), PathState::EmptyDirectory);
+        assert_eq!(
+            inspect_path(root, "empty").unwrap(),
+            PathState::EmptyDirectory
+        );
         assert_eq!(
             inspect_path(root, "full").unwrap(),
             PathState::NonEmptyDirectory
@@ -541,7 +551,11 @@ mod tests {
         write_bytes_to_worktree(root, "file", b"new", "op-2", Some(0o444)).unwrap();
 
         assert_eq!(fs::read(root.join("file")).unwrap(), b"new");
-        let mode = fs::metadata(root.join("file")).unwrap().permissions().mode() & 0o777;
+        let mode = fs::metadata(root.join("file"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(mode, 0o444);
     }
 }
