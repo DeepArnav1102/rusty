@@ -4,6 +4,7 @@ mod branch;
 mod checkout;
 mod cli;
 mod clone;
+mod codegraph;
 mod commit;
 mod fetch;
 mod fsck;
@@ -279,6 +280,14 @@ fn main() -> Result<()> {
                         },
                     )?;
                 }
+            }
+        }
+        Commands::Graph { command } => {
+            let repo_path = find_repo_path()?;
+
+            match command {
+                cli::GraphCommands::Status => codegraph::run_status(&repo_path)?,
+                cli::GraphCommands::Index => codegraph::run_index(&repo_path)?,
             }
         }
     }

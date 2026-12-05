@@ -142,6 +142,19 @@ pub enum Commands {
         #[command(subcommand)]
         command: RecoverCommands,
     },
+    /// Inspect or maintain the repository's knowledge graph
+    Graph {
+        #[command(subcommand)]
+        command: GraphCommands,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GraphCommands {
+    /// Report whether the graph store exists and is usable
+    Status,
+    /// Rebuild the graph from the current working tree
+    Index,
 }
 
 #[derive(Subcommand, Debug)]

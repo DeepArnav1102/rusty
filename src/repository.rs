@@ -2,9 +2,26 @@ use anyhow::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::codegraph::{self, KgConfig};
+
 pub fn init() -> Result<()> {
     let current_dir = std::env::current_dir()?;
-    let rusty_dir = current_dir.join(".rusty");
+    init_at(&current_dir)?;
+
+    println!(
+        "Initialized empty Rusty repository in {}",
+        PathBuf::from(".rusty").display()
+    );
+
+    Ok(())
+}
+
+/// Create the `.rusty` layout under `repo_root` and return the `.rusty` path.
+///
+/// Kept separate from [`init`] so the TUI, clone, and tests can initialize an
+/// explicit directory without changing the process working directory.
+pub fn init_at(repo_root: &Path) -> Result<PathBuf> {
+    let rusty_dir = repo_root.join(".rusty");
 
     if rusty_dir.exists() {
         anyhow::bail!("Repository already initialized");
@@ -27,12 +44,13 @@ pub fn init() -> Result<()> {
 
     fs::write(rusty_dir.join("config"), "{\n    \"remotes\": {}\n}\n")?;
 
-    println!(
-        "Initialized empty Rusty repository in {}",
-        PathBuf::from(".rusty").display()
-    );
+    // The VCS layout is complete before the graph is touched, so a graph
+    // failure (warn by default, error when `kg.required`) never leaves a
+    // partial repository.
+    let config = KgConfig::load(&rusty_dir);
+    codegraph::on_init(repo_root, &config)?;
 
-    Ok(())
+    Ok(rusty_dir)
 }
 
 pub fn get_head_commit(repo_path: &Path) -> Result<Option<String>> {

@@ -676,7 +676,11 @@ fn resolve_target(repo_path: &Path, target: &str) -> Result<String> {
 // COMMON ANCESTOR
 // ============================================================================
 
-fn find_common_ancestor(repo_path: &Path, ours: &str, theirs: &str) -> Result<Option<String>> {
+pub(crate) fn find_common_ancestor(
+    repo_path: &Path,
+    ours: &str,
+    theirs: &str,
+) -> Result<Option<String>> {
     let ours_ancestors = collect_ancestors(repo_path, ours)?;
     let theirs_ancestors = collect_ancestors(repo_path, theirs)?;
 
@@ -717,7 +721,7 @@ fn collect_ancestors(repo_path: &Path, start: &str) -> Result<Vec<String>> {
 // ANCESTOR CHECK
 // ============================================================================
 
-fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+pub(crate) fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
     if ancestor == descendant {
         return Ok(true);
     }
