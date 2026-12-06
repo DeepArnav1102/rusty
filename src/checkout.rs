@@ -110,7 +110,7 @@ pub fn checkout(repo_path: &Path, branch: &str) -> Result<()> {
     // The working tree, index, and HEAD are already correct. A graph failure
     // only warns by default; `kg.required` turns it into an error after the
     // checkout has completed.
-    let config = crate::codegraph::KgConfig::load(repo_path);
+    let config = crate::codegraph::requested_config(repo_path);
     crate::codegraph::on_checkout(repo_path, old_head.as_deref(), &commit_hash, &config)?;
 
     println!("Switched to branch '{}'", branch);

@@ -1,9 +1,15 @@
 use clap::{Parser, Subcommand};
 
+use crate::codegraph::SemanticCheck;
+
 #[derive(Parser, Debug)]
 #[command(name = "rusty")]
 #[command(about = "Git like version control")]
 pub struct Cli {
+    /// Disable knowledge-graph updates for this invocation
+    #[arg(long, global = true)]
+    pub no_graph: bool,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -60,6 +66,10 @@ pub enum Commands {
         /// Proceed with a strict semantic check even when the graph is unusable
         #[arg(long)]
         allow_missing_graph: bool,
+
+        /// Override the knowledge-graph merge pre-check policy
+        #[arg(long, value_enum)]
+        semantic_check: Option<SemanticCheck>,
     },
     Branch {
         name: Option<String>,
@@ -146,7 +156,7 @@ pub enum Commands {
         #[command(subcommand)]
         command: RecoverCommands,
     },
-    /// Inspect or maintain the repository's knowledge graph
+    /// Inspect, query, or maintain the repository's knowledge graph
     Graph {
         #[command(subcommand)]
         command: GraphCommands,
@@ -155,10 +165,182 @@ pub enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub enum GraphCommands {
+    /// Create the graph store without touching VCS metadata
+    Init,
     /// Report whether the graph store exists and is usable
-    Status,
+    Status {
+        /// Print node, edge, and file counts by kind
+        #[arg(long)]
+        stats: bool,
+    },
     /// Rebuild the graph from the current working tree
-    Index,
+    Index {
+        /// Do not apply discovery ignore rules (like `kg index --no-ignore`)
+        #[arg(long)]
+        no_ignore: bool,
+    },
+    /// Incrementally update one or more files
+    Update {
+        /// Bypass the content-hash gate
+        #[arg(long)]
+        force: bool,
+        /// Files to update, relative to the current directory or absolute
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+    /// Remove one or more files from the graph
+    Remove {
+        /// Files to remove, relative to the current directory or absolute
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+    /// Apply an incremental hook update manually (default: sync the graph to HEAD)
+    Hook {
+        /// Commit hash to record as the last indexed commit (default: HEAD)
+        #[arg(long)]
+        commit: Option<String>,
+        /// Explicit changed file, repository-relative (repeatable)
+        #[arg(long = "file")]
+        files: Vec<String>,
+        /// Read newline-separated changed paths from standard input
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Query the knowledge graph
+    Query {
+        #[command(subcommand)]
+        command: GraphQueryCommands,
+    },
+    /// Export the whole graph as JSON, DOT, Mermaid, Markdown, or compact text
+    Export {
+        /// Output format (default: json)
+        #[arg(long, value_enum)]
+        format: Option<GraphFormat>,
+        /// Comma-separated edge kinds to include (for example calls,imports)
+        #[arg(long, value_delimiter = ',')]
+        edges: Vec<String>,
+        /// Maximum nodes to emit (default: no limit)
+        #[arg(long)]
+        max_nodes: Option<usize>,
+        /// Maximum edges to emit (default: no limit)
+        #[arg(long)]
+        max_edges: Option<usize>,
+    },
+    /// Run a read-only Model Context Protocol server on stdio
+    Mcp {
+        /// Lower the per-response node cap
+        #[arg(long, default_value_t = 200)]
+        max_nodes: usize,
+        /// Default tool output format
+        #[arg(long, value_enum, default_value_t = GraphMcpFormat::Compact)]
+        format: GraphMcpFormat,
+    },
+}
+
+/// Output formats shared by `rusty graph query` and `rusty graph export`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum GraphFormat {
+    Compact,
+    Json,
+    Mermaid,
+    Dot,
+    Markdown,
+}
+
+/// Formats accepted by `rusty graph mcp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum GraphMcpFormat {
+    Compact,
+    Json,
+}
+
+/// Traversal direction for `rusty graph query neighborhood`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum GraphDirection {
+    Both,
+    Callers,
+    Callees,
+}
+
+/// Read-only query subcommands exposed by `rusty graph query`.
+#[derive(Subcommand, Debug)]
+pub enum GraphQueryCommands {
+    /// Show everything within k hops of a symbol
+    Neighborhood {
+        /// Symbol URI, qualified name, or unique name
+        symbol: String,
+        /// Maximum number of hops (hard cap 5)
+        #[arg(long, default_value_t = 2)]
+        depth: usize,
+        /// Traversal direction
+        #[arg(long, value_enum, default_value_t = GraphDirection::Both)]
+        direction: GraphDirection,
+        /// Comma-separated edge kinds (for example calls,imports,contains)
+        #[arg(long, value_delimiter = ',')]
+        edges: Vec<String>,
+        /// Maximum nodes to include
+        #[arg(long, default_value_t = 200)]
+        max_nodes: usize,
+        /// Output format (default: compact)
+        #[arg(long, value_enum)]
+        format: Option<GraphFormat>,
+        /// Use this exact URI instead of resolving the positional symbol
+        #[arg(long)]
+        pick: Option<String>,
+        /// Expand every match of the symbol and union the results
+        #[arg(long)]
+        all: bool,
+    },
+    /// Reverse dependency report with an explainable risk level
+    Impact {
+        /// Symbol URI, qualified name, or unique name
+        symbol: String,
+        /// Maximum reverse hops (defaults to `kg.max_impact_depth`)
+        #[arg(long)]
+        depth: Option<usize>,
+        /// Maximum dependents (defaults to `kg.max_impact_nodes`)
+        #[arg(long)]
+        max_nodes: Option<usize>,
+        /// Include Contains / MemberOf edges in reverse traversal
+        #[arg(long)]
+        include_structural: bool,
+        /// Output format (default: compact)
+        #[arg(long, value_enum)]
+        format: Option<GraphFormat>,
+        /// Use this exact URI instead of resolving the positional symbol
+        #[arg(long)]
+        pick: Option<String>,
+        /// Expand every match of the symbol and union the results
+        #[arg(long)]
+        all: bool,
+    },
+    /// Summarize languages, modules, core types, and entrypoints
+    Overview {
+        /// Maximum modules to list (hard cap 200)
+        #[arg(long, default_value_t = 20)]
+        max_modules: usize,
+        /// Output format (default: markdown)
+        #[arg(long, value_enum)]
+        format: Option<GraphFormat>,
+    },
+    /// Find the shortest call path between two symbols
+    Callchain {
+        /// Starting symbol
+        #[arg(long)]
+        from: String,
+        /// Target symbol
+        #[arg(long)]
+        to: String,
+        /// Maximum hops (hard cap 32)
+        #[arg(long, default_value_t = 8)]
+        max_depth: usize,
+        /// Maximum shortest paths to return (hard cap 5)
+        #[arg(long, default_value_t = 1)]
+        max_paths: usize,
+        /// Output format (default: compact)
+        #[arg(long, value_enum)]
+        format: Option<GraphFormat>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

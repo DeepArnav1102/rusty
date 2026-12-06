@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
-use crate::codegraph::{self, KgConfig};
+use crate::codegraph;
 use crate::commit::get_commit;
 use crate::index::Index;
 use crate::objects;
@@ -191,7 +191,7 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
 
     ensure_clean_working_tree(repo_path, &current_hash)?;
 
-    let config = KgConfig::load(repo_path);
+    let config = codegraph::requested_config(repo_path);
 
     // ------------------------------------------------------------
     // 5. Load commits
@@ -504,7 +504,7 @@ pub fn merge_abort(repo_path: &Path) -> Result<()> {
 
     let current_hash = get_head_commit(repo_path)?.context("Cannot abort: HEAD has no commits")?;
 
-    let config = KgConfig::load(repo_path);
+    let config = codegraph::requested_config(repo_path);
 
     let current_commit = get_commit(repo_path, &current_hash)?;
 

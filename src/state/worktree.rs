@@ -435,7 +435,8 @@ pub fn ensure_parent_dirs(repo_root: &Path, rel_path: &str) -> Result<()> {
                 create_directory(&current)?;
             }
             Err(e) => {
-                return Err(e).with_context(|| format!("Failed to inspect '{}'", current.display()));
+                return Err(e)
+                    .with_context(|| format!("Failed to inspect '{}'", current.display()));
             }
         }
     }

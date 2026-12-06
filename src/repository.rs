@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::codegraph::{self, KgConfig};
+use crate::codegraph;
 
 pub fn init() -> Result<()> {
     let current_dir = std::env::current_dir()?;
@@ -47,7 +47,7 @@ pub fn init_at(repo_root: &Path) -> Result<PathBuf> {
     // The VCS layout is complete before the graph is touched, so a graph
     // failure (warn by default, error when `kg.required`) never leaves a
     // partial repository.
-    let config = KgConfig::load(&rusty_dir);
+    let config = codegraph::requested_config(&rusty_dir);
     codegraph::on_init(repo_root, &config)?;
 
     Ok(rusty_dir)

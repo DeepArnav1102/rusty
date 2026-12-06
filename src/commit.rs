@@ -171,7 +171,7 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
 
     // The commit is durable at this point. A graph failure may therefore
     // return an error only when `kg.required` is set; the commit is never lost.
-    let config = crate::codegraph::KgConfig::load(repo_path);
+    let config = crate::codegraph::requested_config(repo_path);
     crate::codegraph::on_commit(repo_path, &commit_hash, &config)?;
 
     Ok(commit_hash)

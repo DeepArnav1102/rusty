@@ -12,12 +12,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::Result;
+use clap::ValueEnum;
 use serde::Deserialize;
 
 /// Merge pre-check policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum SemanticCheck {
     Off,
@@ -122,6 +124,89 @@ impl KgConfig {
     }
 }
 
+/// Per-invocation CLI overrides. CLI values win over environment and file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CliOverrides {
+    pub no_graph: bool,
+    pub semantic_check: Option<SemanticCheck>,
+}
+
+/// Environment overrides read from `RUSTY_KG*`. Kept as a value so resolution
+/// can be tested without mutating the process environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvOverrides {
+    pub enabled: Option<bool>,
+    pub required: Option<bool>,
+    pub store_dir: Option<PathBuf>,
+}
+
+impl EnvOverrides {
+    /// Read the supported environment variables once. Invalid booleans are
+    /// ignored rather than failing the VCS command.
+    pub fn from_env() -> Self {
+        Self {
+            enabled: env_bool("RUSTY_KG"),
+            required: env_bool("RUSTY_KG_REQUIRED"),
+            store_dir: std::env::var_os("RUSTY_KG_STORE_DIR").map(PathBuf::from),
+        }
+    }
+}
+
+/// Apply overrides in precedence order: CLI > env > file > default.
+pub fn resolve_config(cli: CliOverrides, env: EnvOverrides, file: KgConfig) -> KgConfig {
+    let mut config = file;
+    if let Some(enabled) = env.enabled {
+        config.enabled = enabled;
+    }
+    if let Some(required) = env.required {
+        config.required = required;
+    }
+    if let Some(store_dir) = env.store_dir {
+        config.store_dir = store_dir;
+    }
+    if cli.no_graph {
+        config.enabled = false;
+    }
+    if let Some(semantic_check) = cli.semantic_check {
+        config.semantic_check = semantic_check;
+    }
+    config
+}
+
+fn env_bool(name: &str) -> Option<bool> {
+    let value = std::env::var_os(name)?;
+    parse_bool(&value.to_string_lossy())
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+static CLI_OVERRIDES: OnceLock<CliOverrides> = OnceLock::new();
+
+/// Record the CLI overrides once at process startup.
+pub fn set_cli_overrides(overrides: CliOverrides) {
+    let _ = CLI_OVERRIDES.set(overrides);
+}
+
+/// CLI overrides for the current process, empty when none were recorded.
+pub fn cli_overrides() -> CliOverrides {
+    CLI_OVERRIDES.get().cloned().unwrap_or_default()
+}
+
+/// Effective settings for a VCS operation: file + environment + CLI.
+pub fn requested_config(repo_path: &Path) -> KgConfig {
+    resolve_config(
+        cli_overrides(),
+        EnvOverrides::from_env(),
+        KgConfig::load(repo_path),
+    )
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct RepoConfig {
     #[serde(default)]
@@ -201,6 +286,73 @@ mod tests {
         .unwrap();
         let config = KgConfig::load(dir.path());
         assert_eq!(config, KgConfig::default());
+    }
+
+    #[test]
+    fn resolve_applies_env_over_file() {
+        let file = KgConfig {
+            enabled: true,
+            required: false,
+            store_dir: PathBuf::from(".rusty/kg"),
+            ..KgConfig::default()
+        };
+        let env = EnvOverrides {
+            enabled: Some(false),
+            required: Some(true),
+            store_dir: Some(PathBuf::from(".other/kg")),
+        };
+
+        let resolved = resolve_config(CliOverrides::default(), env, file);
+
+        assert!(!resolved.enabled);
+        assert!(resolved.required);
+        assert_eq!(resolved.store_dir, PathBuf::from(".other/kg"));
+    }
+
+    #[test]
+    fn resolve_applies_cli_over_env() {
+        let file = KgConfig {
+            enabled: false,
+            semantic_check: SemanticCheck::Off,
+            ..KgConfig::default()
+        };
+        let env = EnvOverrides {
+            enabled: Some(true),
+            ..EnvOverrides::default()
+        };
+        let cli = CliOverrides {
+            no_graph: true,
+            semantic_check: Some(SemanticCheck::Strict),
+        };
+
+        let resolved = resolve_config(cli, env, file);
+
+        assert!(!resolved.enabled, "--no-graph must override RUSTY_KG=1");
+        assert_eq!(resolved.semantic_check, SemanticCheck::Strict);
+    }
+
+    #[test]
+    fn resolve_without_overrides_keeps_file_values() {
+        let file = KgConfig {
+            enabled: false,
+            semantic_check: SemanticCheck::Strict,
+            ..KgConfig::default()
+        };
+
+        let resolved = resolve_config(
+            CliOverrides::default(),
+            EnvOverrides::default(),
+            file.clone(),
+        );
+
+        assert_eq!(resolved, file);
+    }
+
+    #[test]
+    fn invalid_env_booleans_are_ignored() {
+        assert_eq!(parse_bool("0"), Some(false));
+        assert_eq!(parse_bool("on"), Some(true));
+        assert_eq!(parse_bool(" somehow "), None);
     }
 
     #[cfg(feature = "knowledge-graph")]
