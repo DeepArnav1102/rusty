@@ -5,7 +5,7 @@
 //! before they are joined onto `.rusty`, and only `refs/heads/*` may be moved
 //! by reset.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -99,11 +99,7 @@ pub fn read_ref_value(repo: &Repository, ref_name: &str) -> Result<Option<String
 }
 
 /// Write (or delete, when `commit` is `None`) a branch ref atomically.
-pub fn write_ref_value(
-    repo: &Repository,
-    ref_name: &str,
-    commit: Option<&str>,
-) -> Result<()> {
+pub fn write_ref_value(repo: &Repository, ref_name: &str, commit: Option<&str>) -> Result<()> {
     let path = ref_file_path(repo, ref_name)?;
 
     match commit {
@@ -118,7 +114,7 @@ pub fn write_ref_value(
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => {
                     return Err(e)
-                        .with_context(|| format!("Failed to remove ref '{}'", path.display()))
+                        .with_context(|| format!("Failed to remove ref '{}'", path.display()));
                 }
             }
             prune_empty_ref_dirs(repo, &path);
@@ -192,11 +188,7 @@ pub fn current_ref_value(repo: &Repository, ref_name: Option<&str>) -> Result<Op
 /// Refuse to point a ref at a commit object that does not exist.
 pub fn ensure_commit_object(repo: &Repository, commit: &str) -> Result<()> {
     validate_object_hash(commit)?;
-    let path = repo
-        .rusty_dir
-        .join("objects")
-        .join("commits")
-        .join(commit);
+    let path = repo.rusty_dir.join("objects").join("commits").join(commit);
 
     if !path.is_file() {
         bail!(
@@ -224,17 +216,14 @@ pub fn read_recovery_record(repo: &Repository) -> Result<Option<ResetRecoveryRec
         Ok(data) => data,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(e)
-                .with_context(|| format!("Failed to read reset recovery record '{}'", path.display()))
+            return Err(e).with_context(|| {
+                format!("Failed to read reset recovery record '{}'", path.display())
+            });
         }
     };
 
-    let record: ResetRecoveryRecord = serde_json::from_slice(&data).with_context(|| {
-        format!(
-            "Failed to parse reset recovery record '{}'",
-            path.display()
-        )
-    })?;
+    let record: ResetRecoveryRecord = serde_json::from_slice(&data)
+        .with_context(|| format!("Failed to parse reset recovery record '{}'", path.display()))?;
 
     if record.schema_version != RESET_RECOVERY_SCHEMA_VERSION {
         bail!(
@@ -257,9 +246,7 @@ pub fn read_recovery_record(repo: &Repository) -> Result<Option<ResetRecoveryRec
         validate_branch_ref(ref_name)?;
     }
 
-    if record
-        .operation_id
-        .is_empty()
+    if record.operation_id.is_empty()
         || !record
             .operation_id
             .chars()

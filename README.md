@@ -364,6 +364,80 @@ rusty
 
 ---
 
+## Knowledge Graph (optional)
+
+Rusty embeds the [`kg`](https://github.com/rusty-vcs/kg) code-intelligence engine
+behind the default-on `knowledge-graph` feature. The graph is **derived state**:
+it lives in `.rusty/kg/manifest.json` and `.rusty/kg/graph.redb`, is safe to
+delete, and never replaces the commit objects.
+
+```bash
+rusty init                 # creates .rusty/kg as part of repository setup
+rusty commit -m "message"  # indexes the files changed by the commit
+rusty checkout feature     # moves the graph to the target tree
+rusty merge feature        # warns about semantic overlap before merging
+```
+
+`rusty init`, `commit`, `checkout`, and `merge` update the graph in-process.
+A graph failure only prints a warning and never loses a commit, restores a
+working tree incorrectly, or blocks a checkout; the `last_commit` cursor lets
+the next operation recover. One notable exception: a `strict` merge check runs
+**before** any working-tree or `MERGE_HEAD` write by design.
+
+### Configuration
+
+Settings live in the optional `kg` object in `.rusty/config`:
+
+```json
+{
+  "remotes": {},
+  "kg": {
+    "enabled": true,
+    "required": false,
+    "store_dir": ".rusty/kg",
+    "semantic_check": "warn",
+    "semantic_check_threshold": "high",
+    "max_impact_depth": 8,
+    "max_impact_nodes": 500,
+    "ignore_files": [".kgignore", ".rustyignore"]
+  }
+}
+```
+
+- `semantic_check`: `off` skips the merge pre-check, `warn` prints a report and
+  proceeds (default), and `strict` blocks when `max_risk` meets
+  `semantic_check_threshold`.
+- `required`: turns any graph failure into a non-zero exit **after** the VCS
+  write is durable.
+- `ignore_files`: extra ignore filenames honored during full discovery.
+
+Precedence is **CLI flag > environment variable > `.rusty/config` > default**:
+
+| Surface | Example |
+|---|---|
+| CLI | `rusty --no-graph commit -m "temporary"` |
+| CLI | `rusty merge feature --semantic-check=strict` |
+| Env | `RUSTY_KG=0`, `RUSTY_KG_REQUIRED=1`, `RUSTY_KG_STORE_DIR=.rusty/kg` |
+| Config | `"kg": { "enabled": false }` |
+| Build | `cargo build --no-default-features` |
+
+### Diagnostics and recovery
+
+```bash
+rusty graph status   # report whether the store exists and is usable
+rusty graph index    # rebuild the graph from the current working tree
+```
+
+`rusty graph index` is the recovery path after a failed hook, a store copied
+from another checkout, or an ignore-rule change. A `strict` merge refuses to
+run when the graph is missing; run `rusty graph index` first, or pass
+`--allow-missing-graph` when the warning is acceptable.
+
+The interactive code-graph views are deferred; the CLI hooks, configuration,
+and rebuild commands above are fully implemented.
+
+---
+
 ## Remote Sync & Backend Protocol
 
 Rusty communicates with server backends via standard JSON REST endpoints:

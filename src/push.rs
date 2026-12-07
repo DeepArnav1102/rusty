@@ -41,7 +41,13 @@ pub fn push(repo_path: &Path) -> Result<()> {
     // 1. Gather all local objects reachable from the target commit
     let mut reachable = Vec::new();
     let mut visited = HashSet::new();
-    collect_reachable_objects(repo_path, "commit", commit_hash, &mut visited, &mut reachable)?;
+    collect_reachable_objects(
+        repo_path,
+        "commit",
+        commit_hash,
+        &mut visited,
+        &mut reachable,
+    )?;
 
     println!("Total local objects in lineage: {}", reachable.len());
 
@@ -67,8 +73,8 @@ pub fn push(repo_path: &Path) -> Result<()> {
     for (chunk_idx, chunk) in missing_objects.chunks(chunk_size).enumerate() {
         let mut payloads = Vec::new();
         for (hash, obj_type, path) in chunk {
-            let data_bytes = fs::read(path)
-                .with_context(|| format!("Cannot read {} {}", obj_type, hash))?;
+            let data_bytes =
+                fs::read(path).with_context(|| format!("Cannot read {} {}", obj_type, hash))?;
             payloads.push(remote::BatchObjectPayload {
                 object_type: obj_type.to_string(),
                 hash: hash.clone(),

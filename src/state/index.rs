@@ -23,8 +23,9 @@ pub fn read_index_bytes(repo_path: &Path) -> Result<Option<Vec<u8>>> {
     match fs::read(&index_path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e)
-            .with_context(|| format!("Failed to read index at '{}'", index_path.display())),
+        Err(e) => {
+            Err(e).with_context(|| format!("Failed to read index at '{}'", index_path.display()))
+        }
     }
 }
 
@@ -74,7 +75,9 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
             .write(true)
             .create_new(true)
             .open(&temp_path)
-            .with_context(|| format!("Failed to create temporary file '{}'", temp_path.display()))?;
+            .with_context(|| {
+                format!("Failed to create temporary file '{}'", temp_path.display())
+            })?;
         file.write_all(bytes)
             .with_context(|| format!("Failed to write temporary file '{}'", temp_path.display()))?;
         file.sync_all()

@@ -65,7 +65,10 @@ impl Repository {
 
     /// Check whether crash recovery is active (an unfinished operation journal exists).
     pub fn is_recovery_active(&self) -> bool {
-        self.rusty_dir.join("operations").join("active.json").exists()
+        self.rusty_dir
+            .join("operations")
+            .join("active.json")
+            .exists()
     }
 
     /// Resolve HEAD commit hash, if any.
@@ -113,10 +116,19 @@ mod tests {
         fs::write(rusty_dir.join("HEAD"), "ref: refs/heads/feature-x\n").unwrap();
 
         let repo = Repository::from_path(&rusty_dir).unwrap();
-        assert_eq!(repo.current_branch_name().unwrap(), Some("feature-x".to_string()));
-        assert_eq!(repo.current_symbolic_ref().unwrap(), Some("refs/heads/feature-x".to_string()));
+        assert_eq!(
+            repo.current_branch_name().unwrap(),
+            Some("feature-x".to_string())
+        );
+        assert_eq!(
+            repo.current_symbolic_ref().unwrap(),
+            Some("refs/heads/feature-x".to_string())
+        );
         assert!(!repo.is_recovery_active());
-        assert_eq!(repo.lock_path, rusty_dir.canonicalize().unwrap().join("lock"));
+        assert_eq!(
+            repo.lock_path,
+            rusty_dir.canonicalize().unwrap().join("lock")
+        );
         let lock = repo.lock().unwrap();
         drop(lock);
     }
@@ -126,7 +138,11 @@ mod tests {
         let tmp = tempdir().unwrap();
         let rusty_dir = tmp.path().join(".rusty");
         fs::create_dir_all(&rusty_dir).unwrap();
-        fs::write(rusty_dir.join("HEAD"), "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890\n").unwrap();
+        fs::write(
+            rusty_dir.join("HEAD"),
+            "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890\n",
+        )
+        .unwrap();
 
         let repo = Repository::from_path(&rusty_dir).unwrap();
         assert_eq!(repo.current_branch_name().unwrap(), None);

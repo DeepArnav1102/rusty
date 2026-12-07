@@ -6,8 +6,10 @@ use crate::objects;
 use crate::repository::get_head_commit;
 use crate::tree::load_tree_files;
 use anyhow::{Context, Result};
+use crossterm::style::Stylize;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::Path;
 use walkdir::WalkDir;
 
@@ -140,19 +142,29 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
     }
 
     // 5. Output
+    let use_color = std::io::stdout().is_terminal();
     let mut has_changes = false;
 
     if !staged_new.is_empty() || !staged_modified.is_empty() || !staged_deleted.is_empty() {
         has_changes = true;
         println!("Changes to be committed:");
         for path in &staged_new {
-            println!("  New file: {} (staged new file)", path);
+            println!(
+                "  {}",
+                format_green(&format!("A  {} (staged new file)", path), use_color)
+            );
         }
         for path in &staged_modified {
-            println!("  Modified: {} (staged modification)", path);
+            println!(
+                "  {}",
+                format_green(&format!("M  {} (staged modification)", path), use_color)
+            );
         }
         for path in &staged_deleted {
-            println!("  Deleted: {} (staged deletion)", path);
+            println!(
+                "  {}",
+                format_green(&format!("D  {} (staged deletion)", path), use_color)
+            );
         }
         println!();
     }
@@ -161,10 +173,16 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
         has_changes = true;
         println!("Changes not staged for commit:");
         for path in &unstaged_modified {
-            println!("  Modified: {} (unstaged modification)", path);
+            println!(
+                "  {}",
+                format_red(&format!("M  {} (unstaged modification)", path), use_color)
+            );
         }
         for path in &unstaged_deleted {
-            println!("  Deleted: {} (unstaged deletion)", path);
+            println!(
+                "  {}",
+                format_red(&format!("D  {} (unstaged deletion)", path), use_color)
+            );
         }
         println!();
     }
@@ -173,7 +191,7 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
         has_changes = true;
         println!("Untracked files:");
         for path in &untracked_files {
-            println!("  Untracked: {}", path);
+            println!("  {}", format_green(&format!("U  {}", path), use_color));
         }
         println!();
     }
@@ -183,6 +201,22 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn format_green(text: &str, use_color: bool) -> String {
+    if use_color {
+        text.green().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn format_red(text: &str, use_color: bool) -> String {
+    if use_color {
+        text.red().to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 fn short_hash(hash: &str) -> &str {

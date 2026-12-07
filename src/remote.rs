@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use reqwest::blocking::Client;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -623,11 +623,7 @@ mod tests {
     #[test]
     fn decodes_base64_marked_binary_objects() {
         let hash = sha256_hex(PNG_START_BYTES);
-        let obj = fetched_object(
-            hash,
-            BASE64.encode(PNG_START_BYTES),
-            Some(WIRE_ENCODING),
-        );
+        let obj = fetched_object(hash, BASE64.encode(PNG_START_BYTES), Some(WIRE_ENCODING));
 
         assert_eq!(obj.bytes().unwrap(), PNG_START_BYTES);
     }

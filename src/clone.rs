@@ -29,7 +29,7 @@ pub fn clone(url: &str, directory: Option<String>) -> Result<()> {
     // 2. Create the target directory and switch to it
     fs::create_dir_all(&target_path)
         .with_context(|| format!("Failed to create directory '{}'", target_dir_name))?;
-    
+
     env::set_current_dir(&target_path)
         .with_context(|| format!("Failed to change directory to '{}'", target_dir_name))?;
 
@@ -47,7 +47,7 @@ pub fn clone(url: &str, directory: Option<String>) -> Result<()> {
 
     // 6. Checkout the default branch
     let remote_refs_dir = repo_path.join("refs").join("remotes").join("origin");
-    
+
     let default_branch = if remote_refs_dir.join("main").exists() {
         "main".to_string()
     } else if remote_refs_dir.join("master").exists() {
@@ -67,7 +67,7 @@ pub fn clone(url: &str, directory: Option<String>) -> Result<()> {
                 }
             }
         }
-        
+
         if !first_branch.is_empty() {
             first_branch
         } else {

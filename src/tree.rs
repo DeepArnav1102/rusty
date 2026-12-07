@@ -212,8 +212,7 @@ mod tests {
 
         let hash = hex::encode(hasher.finalize());
 
-        fs::write(repo_path.join("objects").join("trees").join(&hash), data)
-            .unwrap();
+        fs::write(repo_path.join("objects").join("trees").join(&hash), data).unwrap();
 
         (dir, hash, repo_path)
     }

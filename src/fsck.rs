@@ -123,7 +123,8 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
     let disk_objects = scan_disk_objects(repo_path, &mut problems);
 
     // Build fast lookup table of disk objects
-    let mut disk_map: HashMap<String, (ObjectType, PathBuf)> = HashMap::with_capacity(disk_objects.len());
+    let mut disk_map: HashMap<String, (ObjectType, PathBuf)> =
+        HashMap::with_capacity(disk_objects.len());
     for (hash, obj_type, path) in &disk_objects {
         disk_map.insert(hash.clone(), (*obj_type, path.clone()));
     }
@@ -472,14 +473,24 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                 let dest_path = dest_dir.join(&obj.hash);
                 if !dest_path.exists() {
                     fs::copy(src_path, &dest_path)?;
-                    lost_found_written.push(format!("{}: {}", obj.object_type, dest_path.display()));
+                    lost_found_written.push(format!(
+                        "{}: {}",
+                        obj.object_type,
+                        dest_path.display()
+                    ));
                 }
             }
         }
     }
 
-    let errors_count = problems.iter().filter(|p| p.severity == ProblemSeverity::Error).count();
-    let warnings_count = problems.iter().filter(|p| p.severity == ProblemSeverity::Warning).count();
+    let errors_count = problems
+        .iter()
+        .filter(|p| p.severity == ProblemSeverity::Error)
+        .count();
+    let warnings_count = problems
+        .iter()
+        .filter(|p| p.severity == ProblemSeverity::Warning)
+        .count();
 
     let stats = FsckStats {
         total_objects_scanned: total_scanned,
@@ -511,7 +522,10 @@ fn is_valid_hex_hash(s: &str) -> bool {
 
 /// Discover all root reference targets:
 /// (Target Hash, Description/RefName, Expected Target Object Type)
-fn discover_roots(repo_path: &Path, problems: &mut Vec<Problem>) -> Vec<(String, String, ObjectType)> {
+fn discover_roots(
+    repo_path: &Path,
+    problems: &mut Vec<Problem>,
+) -> Vec<(String, String, ObjectType)> {
     let mut roots = Vec::new();
 
     // 1. HEAD
@@ -527,20 +541,32 @@ fn discover_roots(repo_path: &Path, problems: &mut Vec<Problem>) -> Vec<(String,
                             Ok(hash) => {
                                 let h = hash.trim();
                                 if !h.is_empty() {
-                                    roots.push((h.to_string(), format!("HEAD -> {}", target_ref.trim()), ObjectType::Commit));
+                                    roots.push((
+                                        h.to_string(),
+                                        format!("HEAD -> {}", target_ref.trim()),
+                                        ObjectType::Commit,
+                                    ));
                                 }
                             }
                             Err(e) => problems.push(Problem {
                                 severity: ProblemSeverity::Error,
                                 code: "REF_READ_ERROR",
-                                message: format!("Failed to read ref {}: {}", ref_path.display(), e),
+                                message: format!(
+                                    "Failed to read ref {}: {}",
+                                    ref_path.display(),
+                                    e
+                                ),
                                 target: target_ref.trim().to_string(),
                             }),
                         }
                     }
                 } else if !trimmed.is_empty() {
                     // Detached HEAD
-                    roots.push((trimmed.to_string(), "HEAD (detached)".to_string(), ObjectType::Commit));
+                    roots.push((
+                        trimmed.to_string(),
+                        "HEAD (detached)".to_string(),
+                        ObjectType::Commit,
+                    ));
                 }
             }
             Err(e) => problems.push(Problem {
@@ -695,10 +721,16 @@ pub fn print_fsck_report(report: &FsckReport, options: &FsckOptions) {
     for problem in &report.problems {
         match problem.severity {
             ProblemSeverity::Error => {
-                eprintln!("error [{}]: {} ({})", problem.code, problem.message, problem.target);
+                eprintln!(
+                    "error [{}]: {} ({})",
+                    problem.code, problem.message, problem.target
+                );
             }
             ProblemSeverity::Warning => {
-                eprintln!("warning [{}]: {} ({})", problem.code, problem.message, problem.target);
+                eprintln!(
+                    "warning [{}]: {} ({})",
+                    problem.code, problem.message, problem.target
+                );
             }
         }
     }
@@ -734,7 +766,10 @@ pub fn print_fsck_report(report: &FsckReport, options: &FsckOptions) {
     );
 
     if report.is_clean {
-        println!("Repository integrity verified: clean (0 errors, {} warnings).", report.stats.warnings_count);
+        println!(
+            "Repository integrity verified: clean (0 errors, {} warnings).",
+            report.stats.warnings_count
+        );
     } else {
         println!(
             "Repository integrity check FAILED: {} error(s), {} warning(s).",
@@ -818,7 +853,11 @@ mod tests {
         let commit_hash = write_commit(&repo_path, &tree_hash, &[], "initial commit");
 
         // Point refs/heads/main to commit_hash
-        fs::write(repo_path.join("refs").join("heads").join("main"), &commit_hash).unwrap();
+        fs::write(
+            repo_path.join("refs").join("heads").join("main"),
+            &commit_hash,
+        )
+        .unwrap();
 
         let opts = FsckOptions::default();
         let report = run_fsck(&repo_path, &opts).unwrap();
@@ -838,7 +877,11 @@ mod tests {
         let blob_hash = write_blob(&repo_path, b"genuine content");
         let tree_hash = write_tree(&repo_path, &[("file.txt", "blob", &blob_hash)]);
         let commit_hash = write_commit(&repo_path, &tree_hash, &[], "c1");
-        fs::write(repo_path.join("refs").join("heads").join("main"), &commit_hash).unwrap();
+        fs::write(
+            repo_path.join("refs").join("heads").join("main"),
+            &commit_hash,
+        )
+        .unwrap();
 
         // Intentionally tamper with the blob file
         let blob_path = repo_path.join("objects").join("blobs").join(&blob_hash);
@@ -848,7 +891,12 @@ mod tests {
         let report = run_fsck(&repo_path, &opts).unwrap();
 
         assert!(!report.is_clean);
-        assert!(report.problems.iter().any(|p| p.code == "CORRUPT_OBJECT_HASH_MISMATCH"));
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.code == "CORRUPT_OBJECT_HASH_MISMATCH")
+        );
     }
 
     #[test]
@@ -858,13 +906,22 @@ mod tests {
         let fake_blob = "1111111111111111111111111111111111111111111111111111111111111111";
         let tree_hash = write_tree(&repo_path, &[("ghost.txt", "blob", fake_blob)]);
         let commit_hash = write_commit(&repo_path, &tree_hash, &[], "missing blob commit");
-        fs::write(repo_path.join("refs").join("heads").join("main"), &commit_hash).unwrap();
+        fs::write(
+            repo_path.join("refs").join("heads").join("main"),
+            &commit_hash,
+        )
+        .unwrap();
 
         let opts = FsckOptions::default();
         let report = run_fsck(&repo_path, &opts).unwrap();
 
         assert!(!report.is_clean);
-        assert!(report.problems.iter().any(|p| p.code == "MISSING_OBJECT" && p.target == fake_blob));
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.code == "MISSING_OBJECT" && p.target == fake_blob)
+        );
     }
 
     #[test]
@@ -872,13 +929,22 @@ mod tests {
         let (_temp, repo_path) = setup_test_repo();
 
         let ghost_commit = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
-        fs::write(repo_path.join("refs").join("heads").join("main"), ghost_commit).unwrap();
+        fs::write(
+            repo_path.join("refs").join("heads").join("main"),
+            ghost_commit,
+        )
+        .unwrap();
 
         let opts = FsckOptions::default();
         let report = run_fsck(&repo_path, &opts).unwrap();
 
         assert!(!report.is_clean);
-        assert!(report.problems.iter().any(|p| p.code == "BROKEN_REF" && p.target == ghost_commit));
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.code == "BROKEN_REF" && p.target == ghost_commit)
+        );
     }
 
     #[test]
@@ -927,7 +993,10 @@ mod tests {
 
         let recovered_path = repo_path.join("lost-found").join("other").join(&b_orphan);
         assert!(recovered_path.exists());
-        assert_eq!(fs::read(&recovered_path).unwrap(), b"standalone dangling blob");
+        assert_eq!(
+            fs::read(&recovered_path).unwrap(),
+            b"standalone dangling blob"
+        );
     }
 
     #[test]
@@ -959,6 +1028,11 @@ mod tests {
         let report = run_fsck(&repo_path, &opts).unwrap();
 
         assert!(!report.is_clean);
-        assert!(report.problems.iter().any(|p| p.code == "TREE_INVALID_ENTRY_NAME"));
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|p| p.code == "TREE_INVALID_ENTRY_NAME")
+        );
     }
 }

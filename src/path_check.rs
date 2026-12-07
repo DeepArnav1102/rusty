@@ -23,7 +23,7 @@
 //! data: the user already controls their own machine. Keeping the trust
 //! boundary explicit is the point of this module.
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -114,9 +114,9 @@ pub fn validate_rel_path(path: &str) -> Result<()> {
 /// it must be exactly 64 hex characters (SHA-256).
 pub fn validate_object_hash(hash: &str) -> Result<()> {
     let is_valid = hash.len() == 64
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || (b'A'..=b'F').contains(&b));
+        && hash.bytes().all(|b| {
+            b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || (b'A'..=b'F').contains(&b)
+        });
 
     if !is_valid {
         bail!("unsafe object hash \"{}\": not a 64-char SHA-256", hash);
@@ -180,10 +180,7 @@ pub fn safe_join(repo_root: &Path, rel: &str) -> Result<PathBuf> {
 
         if let Ok(meta) = fs::symlink_metadata(&current) {
             if meta.file_type().is_symlink() {
-                bail!(
-                    "unsafe path \"{}\": traverses a symlink",
-                    joined.display()
-                );
+                bail!("unsafe path \"{}\": traverses a symlink", joined.display());
             }
         }
     }

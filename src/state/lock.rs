@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -83,14 +83,20 @@ impl RepoLock {
                 }
                 Err(e) => {
                     return Err(e).with_context(|| {
-                        format!("Failed to create repository lock at '{}'", lock_path.display())
+                        format!(
+                            "Failed to create repository lock at '{}'",
+                            lock_path.display()
+                        )
                     });
                 }
             }
         }
 
         // The loop always returns or bails; this is only a compiler aid.
-        bail!("Failed to acquire repository lock at '{}'", lock_path.display())
+        bail!(
+            "Failed to acquire repository lock at '{}'",
+            lock_path.display()
+        )
     }
 }
 
@@ -189,11 +195,7 @@ mod tests {
         // PID 0 is never a normal user process; kill(0, 0) checks the process
         // group, so use a very large PID that cannot exist in the test
         // environment instead.
-        fs::write(
-            rusty_dir.join("lock"),
-            "pid: 2147483647\ntimestamp: 0\n",
-        )
-        .unwrap();
+        fs::write(rusty_dir.join("lock"), "pid: 2147483647\ntimestamp: 0\n").unwrap();
 
         let lock = RepoLock::acquire(&rusty_dir).unwrap();
         assert!(rusty_dir.join("lock").exists());

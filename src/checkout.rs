@@ -16,6 +16,10 @@ pub fn checkout(repo_path: &Path, branch: &str) -> Result<()> {
         );
     }
 
+    // Capture the current commit before HEAD is rewritten. The graph hook uses
+    // it only as the fallback base when no `last_commit` cursor exists.
+    let old_head = crate::repository::get_head_commit(repo_path)?;
+
     let local_branch_path = repo_path.join("refs").join("heads").join(branch);
 
     let remote_branch_path = repo_path
@@ -102,6 +106,12 @@ pub fn checkout(repo_path: &Path, branch: &str) -> Result<()> {
         repo_path.join("HEAD"),
         format!("ref: refs/heads/{}\n", branch),
     )?;
+
+    // The working tree, index, and HEAD are already correct. A graph failure
+    // only warns by default; `kg.required` turns it into an error after the
+    // checkout has completed.
+    let config = crate::codegraph::requested_config(repo_path);
+    crate::codegraph::on_checkout(repo_path, old_head.as_deref(), &commit_hash, &config)?;
 
     println!("Switched to branch '{}'", branch);
 

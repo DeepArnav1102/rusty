@@ -4,6 +4,7 @@ mod branch;
 mod checkout;
 mod cli;
 mod clone;
+mod codegraph;
 mod commit;
 mod fetch;
 mod fsck;
@@ -50,6 +51,15 @@ fn find_repo_path() -> Result<PathBuf> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    let semantic_check = match &cli.command {
+        Some(Commands::Merge { semantic_check, .. }) => *semantic_check,
+        _ => None,
+    };
+    codegraph::set_cli_overrides(codegraph::CliOverrides {
+        no_graph: cli.no_graph,
+        semantic_check,
+    });
 
     let cmd = match cli.command {
         Some(cmd) => cmd,
@@ -170,12 +180,17 @@ fn main() -> Result<()> {
                 anyhow::bail!("only 'rm --cached' is currently supported");
             }
         }
-        Commands::Merge { branch, abort } => {
+        Commands::Merge {
+            branch,
+            abort,
+            allow_missing_graph,
+            semantic_check: _,
+        } => {
             let repo_path = find_repo_path()?;
             if abort {
                 merge::merge_abort(&repo_path)?;
             } else if let Some(branch_name) = branch {
-                merge::merge(&repo_path, &branch_name)?;
+                merge::merge(&repo_path, &branch_name, allow_missing_graph)?;
             } else {
                 anyhow::bail!("Usage: rusty merge <branch> | rusty merge --abort");
             }
@@ -272,12 +287,38 @@ fn main() -> Result<()> {
                 cli::RecoverCommands::Reset { dry_run, json, yes } => {
                     reset::recover::run_recover_reset(
                         &repo,
-                        &reset::recover::RecoverOptions {
-                            dry_run,
-                            json,
-                            yes,
-                        },
+                        &reset::recover::RecoverOptions { dry_run, json, yes },
                     )?;
+                }
+            }
+        }
+        Commands::Graph { command } => {
+            let repo_path = find_repo_path()?;
+
+            match command {
+                cli::GraphCommands::Init => codegraph::run_graph_init(&repo_path)?,
+                cli::GraphCommands::Status { stats } => codegraph::run_status(&repo_path, stats)?,
+                cli::GraphCommands::Index { no_ignore } => {
+                    codegraph::run_index(&repo_path, no_ignore)?
+                }
+                cli::GraphCommands::Update { force, files } => {
+                    codegraph::run_update(&repo_path, &files, force)?
+                }
+                cli::GraphCommands::Remove { files } => codegraph::run_remove(&repo_path, &files)?,
+                cli::GraphCommands::Hook {
+                    commit,
+                    files,
+                    stdin,
+                } => codegraph::run_hook(&repo_path, commit.as_deref(), &files, stdin)?,
+                cli::GraphCommands::Query { command } => codegraph::run_query(&repo_path, command)?,
+                cli::GraphCommands::Export {
+                    format,
+                    edges,
+                    max_nodes,
+                    max_edges,
+                } => codegraph::run_export(&repo_path, format, &edges, max_nodes, max_edges)?,
+                cli::GraphCommands::Mcp { max_nodes, format } => {
+                    codegraph::run_mcp(&repo_path, max_nodes, format)?
                 }
             }
         }

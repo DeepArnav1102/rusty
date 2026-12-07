@@ -1,15 +1,15 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::reset::plan::{ChangeKind, ResetPlan};
 use crate::state::index::save_index_atomic;
 use crate::state::operation::{
-    abort_journal, append_ledger, build_planned_index, cleanup_orphan_operation_dirs,
-    clear_merge_state, finalize_journal, ledger_record_from_journal, prepare_journal,
-    recovery_record_from_journal, write_journal, OperationJournal, OperationPhase,
+    OperationJournal, OperationPhase, abort_journal, append_ledger, build_planned_index,
+    cleanup_orphan_operation_dirs, clear_merge_state, finalize_journal, ledger_record_from_journal,
+    prepare_journal, recovery_record_from_journal, write_journal,
 };
 use crate::state::refs::{ensure_commit_object, update_ref_to, write_recovery_record};
 use crate::state::repository::Repository;
-use crate::state::worktree::{blob_path, inspect_path, list_files_under, PathState};
+use crate::state::worktree::{PathState, blob_path, inspect_path, list_files_under};
 
 /// Execute a validated reset plan.
 ///
@@ -85,7 +85,11 @@ pub fn apply_plan(repo: &Repository, plan: &ResetPlan, command_args: Vec<String>
     // recovery rolls forward instead of rolling back.
     journal.phase = OperationPhase::Committed;
     if let Err(e) = write_journal(repo, &journal) {
-        return fail_with_rollback(repo, &journal, e.context("Failed to mark operation committed"));
+        return fail_with_rollback(
+            repo,
+            &journal,
+            e.context("Failed to mark operation committed"),
+        );
     }
 
     // Aborting an in-progress merge is only legal for a full reset. This runs
@@ -298,11 +302,7 @@ fn preflight_ref(repo: &Repository, plan: &ResetPlan) -> Result<()> {
 
 /// True when every file currently beneath `dir_path` is scheduled for deletion
 /// by this plan. Used for safe file/directory transitions.
-fn plan_deletes_all_contents(
-    repo: &Repository,
-    plan: &ResetPlan,
-    dir_path: &str,
-) -> Result<bool> {
+fn plan_deletes_all_contents(repo: &Repository, plan: &ResetPlan, dir_path: &str) -> Result<bool> {
     let files = match list_files_under(&repo.root, dir_path) {
         Ok(files) => files,
         Err(_) => return Ok(false),
@@ -338,10 +338,7 @@ fn print_summary(plan: &ResetPlan) {
     }
 
     if plan.destinations.worktree {
-        println!(
-            "Worktree updated: {} file(s).",
-            plan.worktree_changes.len()
-        );
+        println!("Worktree updated: {} file(s).", plan.worktree_changes.len());
     }
 
     println!(
@@ -355,10 +352,10 @@ mod tests {
     use super::*;
     use crate::commit::Commit;
     use crate::index::Index;
-    use crate::reset::plan::{
-        ChangeKind, IndexUpdatePlan, ResetDestinations, RefUpdatePlan, WorktreeChange,
-    };
     use crate::repository::get_head_commit;
+    use crate::reset::plan::{
+        ChangeKind, IndexUpdatePlan, RefUpdatePlan, ResetDestinations, WorktreeChange,
+    };
     use crate::state::operation::{active_journal_path, ledger_path};
     use crate::state::refs::{
         read_recovery_record, read_ref_value, write_detached_head, write_recovery_record,
@@ -436,7 +433,11 @@ mod tests {
         );
         let old_commit = write_commit(&rusty_dir, &old_tree, vec![], "old");
         let new_commit = write_commit(&rusty_dir, &new_tree, vec![old_commit.clone()], "new");
-        fs::write(rusty_dir.join("refs").join("heads").join("main"), &new_commit).unwrap();
+        fs::write(
+            rusty_dir.join("refs").join("heads").join("main"),
+            &new_commit,
+        )
+        .unwrap();
 
         let mut index = Index::new();
         index.add("file.txt".to_string(), old_blob.clone());
@@ -465,10 +466,7 @@ mod tests {
             filtered_paths: None,
             ref_update: None::<RefUpdatePlan>,
             index_update: with_index.then(|| IndexUpdatePlan {
-                entries_to_add_or_update: vec![(
-                    "file.txt".to_string(),
-                    fixture.new_blob.clone(),
-                )],
+                entries_to_add_or_update: vec![("file.txt".to_string(), fixture.new_blob.clone())],
                 entries_to_remove: Vec::new(),
             }),
             worktree_changes: if with_worktree {
@@ -735,10 +733,7 @@ mod tests {
 
         apply_plan(&fixture.repo, &plan, vec![]).unwrap();
 
-        assert_eq!(
-            read_recovery_record(&fixture.repo).unwrap(),
-            Some(previous)
-        );
+        assert_eq!(read_recovery_record(&fixture.repo).unwrap(), Some(previous));
         assert_eq!(
             read_ref_value(&fixture.repo, "refs/heads/main").unwrap(),
             Some(fixture.new_commit.clone())
@@ -760,10 +755,7 @@ mod tests {
             filtered_paths: None,
             ref_update: None,
             index_update: Some(IndexUpdatePlan {
-                entries_to_add_or_update: vec![(
-                    "file.txt/child".to_string(),
-                    nested_blob.clone(),
-                )],
+                entries_to_add_or_update: vec![("file.txt/child".to_string(), nested_blob.clone())],
                 entries_to_remove: vec!["file.txt".to_string()],
             }),
             worktree_changes: vec![
@@ -865,6 +857,9 @@ mod tests {
 
         apply_plan(&fixture.repo, &plan, vec![]).unwrap();
 
-        assert_eq!(fs::read(fixture.repo.root.join("file.txt")).unwrap(), binary);
+        assert_eq!(
+            fs::read(fixture.repo.root.join("file.txt")).unwrap(),
+            binary
+        );
     }
 }

@@ -3,14 +3,14 @@ pub mod plan;
 pub mod recover;
 pub mod validate;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use std::io::{self, IsTerminal, Write};
 
 pub use plan::{ResetDestinations, ResetRequest};
 pub use validate::{plan_has_destructive_warnings, validate_plan, validate_request};
 
-use crate::state::operation::{cleanup_orphan_operation_dirs, recover_if_needed};
 use crate::state::Repository;
+use crate::state::operation::{cleanup_orphan_operation_dirs, recover_if_needed};
 
 /// A Git-compatible reset alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,11 +91,13 @@ pub fn resolve_destinations(
         None
     };
 
-    let destinations = alias.map(ResetAlias::destinations).unwrap_or(ResetDestinations {
-        move_ref,
-        index,
-        worktree,
-    });
+    let destinations = alias
+        .map(ResetAlias::destinations)
+        .unwrap_or(ResetDestinations {
+            move_ref,
+            index,
+            worktree,
+        });
 
     Ok((destinations, alias))
 }
@@ -211,8 +213,8 @@ pub(crate) fn confirm_action(yes: bool, prompt: &str, warnings: &[String]) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reset::plan::{ResetDestinations, SafetyConflict};
     use crate::reset::plan::IndexUpdatePlan;
+    use crate::reset::plan::{ResetDestinations, SafetyConflict};
 
     fn plan_with(conflicts: Vec<SafetyConflict>) -> plan::ResetPlan {
         plan::ResetPlan {

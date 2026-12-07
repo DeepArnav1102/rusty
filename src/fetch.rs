@@ -45,13 +45,7 @@ pub fn fetch(repo_path: &Path) -> Result<()> {
     for (branch, commit_hash) in &remote_refs {
         println!("\nFetching origin/{}...", branch);
 
-        fetch_branch_objects_batch(
-            repo_path,
-            &origin,
-            commit_hash,
-            &mut fetched,
-            &creds,
-        )?;
+        fetch_branch_objects_batch(repo_path, &origin, commit_hash, &mut fetched, &creds)?;
     }
 
     // ------------------------------------------------------------
@@ -244,13 +238,21 @@ fn fetch_branch_objects_batch(
                         for entry in tree.entries {
                             if entry.object_type == "tree" {
                                 if !fetched.contains(&entry.object_hash)
-                                    && !object_exists_locally(repo_path, "trees", &entry.object_hash)
+                                    && !object_exists_locally(
+                                        repo_path,
+                                        "trees",
+                                        &entry.object_hash,
+                                    )
                                 {
                                     pending_trees.push(entry.object_hash);
                                 }
                             } else if entry.object_type == "blob" {
                                 if !fetched.contains(&entry.object_hash)
-                                    && !object_exists_locally(repo_path, "blobs", &entry.object_hash)
+                                    && !object_exists_locally(
+                                        repo_path,
+                                        "blobs",
+                                        &entry.object_hash,
+                                    )
                                 {
                                     pending_blobs.push(entry.object_hash);
                                 }
