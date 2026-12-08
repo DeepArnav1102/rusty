@@ -1226,31 +1226,7 @@ Rusty's trust boundary is the repository and the remote server. The codebase app
 - **Recovery refuses to overwrite** files it cannot prove it owns.
 - **MCP is read-only** and never returns source code.
 
-### Known hardening gaps
-
-- Base64-marked downloads are decoded without re-checking the decoded bytes against the expected hash.
-- The reset/recovery lock is repository-global, not per-path.
-- There is no commit signing, tag signing, or author identity verification.
-
 ---
-
-## Troubleshooting
-
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| `Not a rusty repository` | No `.rusty` in the current directory or its ancestors. | `rusty init`, or `cd` into the repository. |
-| `Repository is locked by another process` | A live reset or recovery process holds `.rusty/lock`. | Wait; stale locks are reclaimed by PID check. Inspect the lock file if unsure. |
-| `Repository recovery required` | `operations/active.json` exists from an interrupted reset. | Run `rusty recover reset --dry-run` to trigger recovery, or inspect the journal before removing it manually. |
-| `Authentication required` | No stored credentials. | `rusty login`. |
-| `Updates were rejected` on push | The remote has newer work. | `rusty pull`, resolve any merge, then push. |
-| `Cannot commit: unresolved merge conflicts` | `MERGE_STATE` still lists conflicts. | Resolve files, `rusty add <path>`, then commit. |
-| `local changes would be overwritten` on checkout/merge | Dirty tracked files or untracked collisions. | Commit or move the files; there is no stash command. |
-| `fsck` reports `MISSING_OBJECT` | History references an object not on disk. | Fetch or restore from a complete copy; do not delete objects. |
-| `fsck` reports a hash mismatch | An object file is corrupted. | Restore from another clone or the remote. |
-| `knowledge graph: disabled` | Config, environment, or `--no-graph` disabled it. | Remove the opt-out or set `kg.enabled` to `true`. |
-| `knowledge graph is not initialized` | No `.rusty/kg` store. | `rusty graph index` or `rusty graph init`. |
-| `knowledge graph is unavailable in this build` | Built with `--no-default-features`. | Rebuild with the default `knowledge-graph` feature. |
-| Ambiguous symbol in a query | Multiple definitions share a name. | Use a qualified name, `--pick <uri>`, or `--all`. |
 
 **Useful inspection commands**
 
@@ -1282,31 +1258,6 @@ rusty graph status --stats
 | **Bounded traversals** | Responses stay prompt-sized and predictable. |
 | **No packfiles or delta compression** | Simplicity and transparency over storage density. |
 | **Panic boundary on graph hooks** | A graph bug cannot corrupt or abort a VCS operation by default. |
-
-### Current limitations
-
-- **No commit metadata:** no author, email, or timestamp. `rusty log` cannot show dates.
-- **No tags, hooks, submodules, or signing.**
-- **No packfiles, delta compression, or garbage collection.** `fsck` reports unreachable objects; there is no `gc`/prune command.
-- **No rename detection.** A rename appears as a delete plus an add.
-- **No line-level diff command.** `status` compares hashes.
-- **Checkout is branch-only.** No detached `checkout <commit>`.
-- **`rm` is `--cached` only.** No working-tree removal.
-- **No branch delete/rename, no remote remove, no multi-remote support.** Most commands assume `origin`.
-- **Push pushes only the current branch.** No `--all`, no force push.
-- **Fetch fetches all branches.** No single-branch fetch.
-- **No `.gitignore` compatibility.** `.rustyignore` has a limited pattern language.
-- **No file modes or symlinks in the object model.** Blobs are bytes; symlinks are refused during restore.
-- **No index conflict stages.** Conflicts live in `MERGE_STATE`, not stage-1/2/3 index entries.
-- **Merge base is a BFS common ancestor,** not a full criss-cross merge-base algorithm.
-- **Binary conflicts keep “ours.”** No binary merge or conflict artifact.
-- **Base64-marked downloads skip the hash check.** Documented hardening gap.
-- **Global reset/recovery lock, not per-path locking.** Concurrent resets serialize even on disjoint paths.
-- **TUI stdout capture is Unix-specific.** Non-Unix platforms run backend commands without capture.
-- **Knowledge-graph TUI views are deferred.** CLI hooks and queries are implemented; dedicated graph screens are not.
-- **Two benchmark budgets are missed:** incremental update latency and peak heap.
-
-These are real, documented gaps — not surprises. The code and the guides in `md/` are the source of truth.
 
 ---
 
@@ -1422,7 +1373,6 @@ Bug reports should include:
 
 Rusty is released under the **MIT License**. See [`LICENSE`](./LICENSE).
 
-The embedded `kg` engine is licensed under **MIT OR Apache-2.0**; see [`kg/Cargo.toml`](./kg/Cargo.toml) and the `kg` crate documentation for details.
 
 ---
 
