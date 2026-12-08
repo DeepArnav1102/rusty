@@ -88,6 +88,57 @@ pub fn graph_base_tree(
     fallback.map(str::to_string)
 }
 
+/// Convert a `TreeDiff` into structured `kg::FileChange` items backed by
+/// committed blob contents from `new_tree` (never reading the working tree).
+#[cfg(feature = "knowledge-graph")]
+pub fn build_hook_changes(
+    engine: &kg::Engine,
+    repo_path: &Path,
+    diff: &TreeDiff,
+    new_tree: &str,
+) -> Result<Vec<kg::FileChange>> {
+    let new_files = load_tree_files(repo_path, new_tree)?;
+    let mut changes = Vec::with_capacity(
+        diff.added.len() + diff.modified.len() + diff.deleted.len(),
+    );
+
+    for path in &diff.deleted {
+        changes.push(kg::FileChange::deleted(path));
+    }
+
+    for path in &diff.added {
+        if !engine.supports_path(path) {
+            changes.push(kg::FileChange::added_with_content(path, ""));
+            continue;
+        }
+        let blob_hash = new_files
+            .get(path)
+            .ok_or_else(|| anyhow::anyhow!("missing blob for added path '{path}' in tree {new_tree}"))?;
+        let bytes = crate::state::worktree::read_blob(repo_path, blob_hash)?;
+        let Ok(content) = String::from_utf8(bytes) else {
+            continue;
+        };
+        changes.push(kg::FileChange::added_with_content(path, content));
+    }
+
+    for path in &diff.modified {
+        if !engine.supports_path(path) {
+            changes.push(kg::FileChange::modified(path));
+            continue;
+        }
+        let blob_hash = new_files
+            .get(path)
+            .ok_or_else(|| anyhow::anyhow!("missing blob for modified path '{path}' in tree {new_tree}"))?;
+        let bytes = crate::state::worktree::read_blob(repo_path, blob_hash)?;
+        let Ok(content) = String::from_utf8(bytes) else {
+            continue;
+        };
+        changes.push(kg::FileChange::modified_with_content(path, content));
+    }
+
+    Ok(changes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

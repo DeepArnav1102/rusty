@@ -164,8 +164,23 @@ pub fn resolve_config(cli: CliOverrides, env: EnvOverrides, file: KgConfig) -> K
     if let Some(store_dir) = env.store_dir {
         config.store_dir = store_dir;
     }
+    if config
+        .store_dir
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        eprintln!(
+            "warning: ignoring unsafe kg.store_dir '{}' (parent traversal not allowed); using .rusty/kg",
+            config.store_dir.display()
+        );
+        config.store_dir = PathBuf::from(".rusty/kg");
+    }
     if cli.no_graph {
         config.enabled = false;
+    } else if config.required {
+        // `required = true` in repo config implies graph checks are enabled
+        // unless explicitly bypassed locally via `--no-graph`.
+        config.enabled = true;
     }
     if let Some(semantic_check) = cli.semantic_check {
         config.semantic_check = semantic_check;

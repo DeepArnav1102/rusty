@@ -453,6 +453,19 @@ impl GraphStore {
         self.get_meta(META_LAST_COMMIT)
     }
 
+    /// Record whether the graph is known to be stale after a failed hook.
+    pub fn set_stale(&self, stale: bool) -> Result<(), StorageError> {
+        self.set_meta(
+            super::schema::META_GRAPH_STALE,
+            if stale { "true" } else { "false" },
+        )
+    }
+
+    /// Check whether the graph is marked stale.
+    pub fn is_stale(&self) -> Result<bool, StorageError> {
+        Ok(self.get_meta(super::schema::META_GRAPH_STALE)?.as_deref() == Some("true"))
+    }
+
     /// Record the repository name associated with this store.
     pub fn set_repo_name(&self, name: &str) -> Result<(), StorageError> {
         self.set_meta(META_REPO_NAME, name)

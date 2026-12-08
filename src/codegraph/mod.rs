@@ -22,7 +22,7 @@ mod symbols;
 pub use config::{CliOverrides, SemanticCheck, requested_config, set_cli_overrides};
 
 #[cfg(feature = "knowledge-graph")]
-pub use hooks::{on_checkout, on_commit, on_init};
+pub use hooks::{on_checkout, on_commit, on_init, on_reset};
 #[cfg(feature = "knowledge-graph")]
 pub use merge::{merge_precheck, on_merge_abort, on_merge_applied};
 
@@ -140,7 +140,7 @@ pub fn run_status(repo_path: &Path, stats: bool) -> Result<()> {
                 );
                 if stats {
                     let engine =
-                        kg::Engine::open_with_config(repo_root(repo_path), config.engine_config())?;
+                        kg::Engine::open_readonly(repo_root(repo_path), config.engine_config())?;
                     print_graph_stats(&engine);
                 }
             }
@@ -572,12 +572,16 @@ fn open_existing_engine(repo_path: &Path, config: &config::KgConfig) -> Result<k
 #[cfg(feature = "knowledge-graph")]
 fn print_graph_stats(engine: &kg::Engine) {
     let stats = engine.graph().stats();
+    let stale = engine.store().is_stale().unwrap_or(false);
+    let last_commit = engine.store().last_commit().ok().flatten();
     println!(
-        "Graph at {}: {} nodes, {} edges, {} files",
+        "Graph at {}: {} nodes, {} edges, {} files (status: {}, last_commit: {})",
         engine.store_path().display(),
         stats.total_nodes,
         stats.total_edges,
-        stats.total_files
+        stats.total_files,
+        if stale { "stale" } else { "synced" },
+        last_commit.as_deref().unwrap_or("<none>")
     );
     let mut node_kinds: Vec<_> = stats.nodes_by_kind.iter().collect();
     node_kinds.sort_by(|left, right| left.0.cmp(right.0));

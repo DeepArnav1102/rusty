@@ -851,4 +851,251 @@ mod graph_tests {
         );
         assert!(graph_has_symbol(repo.path(), "src/lib.rs", "extra"));
     }
+
+    #[test]
+    fn p0_commit_indexes_staged_blob_not_uncommitted_worktree() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        write_file(repo.path(), "src/lib.rs", "pub fn committed_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+
+        // Overwrite on disk after staging, without re-adding.
+        write_file(repo.path(), "src/lib.rs", "pub fn uncommitted_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit");
+
+        assert!(
+            graph_has_symbol(repo.path(), "src/lib.rs", "committed_fn"),
+            "graph must index the committed blob"
+        );
+        assert!(
+            !graph_has_symbol(repo.path(), "src/lib.rs", "uncommitted_fn"),
+            "graph must not index uncommitted worktree edits"
+        );
+    }
+
+    #[test]
+    fn p0_commit_deletes_removed_file_even_if_present_on_disk() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        write_file(repo.path(), "src/a.rs", "pub fn a_fn() {}\n");
+        write_file(repo.path(), "src/b.rs", "pub fn b_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/a.rs"], "rusty add a");
+        assert_rusty_ok(repo.path(), &["add", "src/b.rs"], "rusty add b");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit c1");
+        assert!(graph_has_symbol(repo.path(), "src/b.rs", "b_fn"));
+
+        // Stage deletion of src/b.rs, then recreate it on disk before committing.
+        fs::remove_file(repo.path().join("src/b.rs")).unwrap();
+        assert_rusty_ok(repo.path(), &["add", "src/b.rs"], "rusty add deletion");
+        write_file(repo.path(), "src/b.rs", "pub fn b_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c2"], "rusty commit c2");
+
+        assert!(graph_has_symbol(repo.path(), "src/a.rs", "a_fn"));
+        assert!(
+            !graph_has_symbol(repo.path(), "src/b.rs", "b_fn"),
+            "deleted file must be removed from graph even if present on disk"
+        );
+    }
+
+    #[test]
+    fn p0_reset_reconciles_graph_with_target_commit() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        write_file(repo.path(), "src/a.rs", "pub fn a_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/a.rs"], "rusty add a");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit c1");
+
+        write_file(repo.path(), "src/b.rs", "pub fn b_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/b.rs"], "rusty add b");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c2"], "rusty commit c2");
+        assert!(graph_has_symbol(repo.path(), "src/b.rs", "b_fn"));
+
+        assert_rusty_ok(
+            repo.path(),
+            &["reset", "--hard", "HEAD~1", "--yes"],
+            "rusty reset --hard HEAD~1",
+        );
+
+        assert!(graph_has_symbol(repo.path(), "src/a.rs", "a_fn"));
+        assert!(
+            !graph_has_symbol(repo.path(), "src/b.rs", "b_fn"),
+            "reset-away file must be removed from graph"
+        );
+    }
+
+    #[test]
+    fn p0_hook_does_not_advance_cursor_past_missing_added_file() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        let config = kg::EngineConfig {
+            store_dir: std::path::PathBuf::from(STORE_DIR),
+            ..kg::EngineConfig::default()
+        };
+        let mut engine = kg::Engine::open_with_config(repo.path(), config).unwrap();
+        let request = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::PostCommit)
+            .with_commit("deadbeef")
+            .with_files(["src/missing.rs"]);
+
+        let report = engine.run_hook(&request).unwrap();
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(engine.store().last_commit().unwrap(), None);
+    }
+
+    #[test]
+    fn p1_required_implies_enabled_over_file_false() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        fs::write(
+            repo.path().join(".rusty").join("config"),
+            r#"{"kg": {"enabled": false, "required": true}}"#,
+        )
+        .unwrap();
+
+        write_file(repo.path(), "src/lib.rs", "pub fn req_fn() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit");
+
+        assert!(
+            graph_has_symbol(repo.path(), "src/lib.rs", "req_fn"),
+            "required=true must imply enabled=true"
+        );
+    }
+
+    #[test]
+    fn p1_non_utf8_file_does_not_wedge_cursor() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        let bad_path = repo.path().join("src").join("bad.rs");
+        fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+        fs::write(&bad_path, [0xff, 0xfe, 0xfd]).unwrap();
+        write_file(repo.path(), "src/good.rs", "pub fn good_fn() {}\n");
+
+        assert_rusty_ok(repo.path(), &["add", "src/bad.rs"], "rusty add bad");
+        assert_rusty_ok(repo.path(), &["add", "src/good.rs"], "rusty add good");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit");
+
+        assert!(graph_has_symbol(repo.path(), "src/good.rs", "good_fn"));
+        let config = kg::EngineConfig {
+            store_dir: std::path::PathBuf::from(STORE_DIR),
+            ..kg::EngineConfig::default()
+        };
+        let engine = kg::Engine::open_with_config(repo.path(), config).unwrap();
+        assert!(
+            engine.store().last_commit().unwrap().is_some(),
+            "cursor must advance past non-UTF-8 file"
+        );
+    }
+
+    #[test]
+    fn p1_strict_merge_blocks_same_symbol_even_with_low_fanout() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        write_file(repo.path(), "src/lib.rs", "pub fn shared() -> i32 { 1 }\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "base"], "rusty commit base");
+
+        assert_rusty_ok(repo.path(), &["branch", "feature"], "rusty branch feature");
+        assert_rusty_ok(repo.path(), &["checkout", "feature"], "rusty checkout feature");
+        write_file(repo.path(), "src/lib.rs", "pub fn shared() -> i32 { 2 }\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add feature");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "feature"], "rusty commit feature");
+
+        assert_rusty_ok(repo.path(), &["checkout", "main"], "rusty checkout main");
+        write_file(repo.path(), "src/lib.rs", "pub fn shared() -> i32 { 3 }\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add master");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "master"], "rusty commit master");
+
+        let out = run_rusty_output(
+            repo.path(),
+            &["merge", "feature", "--semantic-check", "strict"],
+        );
+        assert_rusty_err_output(&out, "strict merge with SameSymbol conflict");
+    }
+
+    #[test]
+    fn arch_readonly_allows_concurrent_readers() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+        write_file(repo.path(), "src/lib.rs", "pub fn alpha() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit");
+
+        let config = kg::EngineConfig {
+            store_dir: std::path::PathBuf::from(STORE_DIR),
+            ..kg::EngineConfig::default()
+        };
+        let reader1 = kg::Engine::open_readonly(repo.path(), config.clone()).unwrap();
+        let files1 = reader1.graph().stats().total_files;
+        drop(reader1);
+        let reader2 = kg::Engine::open_readonly(repo.path(), config).unwrap();
+        assert_eq!(files1, reader2.graph().stats().total_files);
+    }
+
+    #[test]
+    fn arch_merge_precheck_catches_theirs_new_caller() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+
+        write_file(repo.path(), "src/target.rs", "pub fn save() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/target.rs"], "rusty add target");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "base"], "rusty commit base");
+
+        assert_rusty_ok(repo.path(), &["branch", "feature"], "rusty branch feature");
+        assert_rusty_ok(repo.path(), &["checkout", "feature"], "rusty checkout feature");
+        write_file(
+            repo.path(),
+            "src/z_caller.rs",
+            "pub fn run_on_theirs() { save(); }\n",
+        );
+        assert_rusty_ok(repo.path(), &["add", "src/z_caller.rs"], "rusty add caller");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "feature"], "rusty commit feature");
+
+        assert_rusty_ok(repo.path(), &["checkout", "main"], "rusty checkout main");
+        write_file(
+            repo.path(),
+            "src/target.rs",
+            "pub fn save(_x: i32) {}\n",
+        );
+        assert_rusty_ok(repo.path(), &["add", "src/target.rs"], "rusty add main");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "main"], "rusty commit main");
+
+        let out = run_rusty_output(
+            repo.path(),
+            &["merge", "feature", "--semantic-check", "warn"],
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "warn merge failed:\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(
+            stdout.contains("save") || stderr.contains("save"),
+            "expected semantic report to mention 'save':\nstdout: {stdout}\nstderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn arch_graph_status_reports_synced_state() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+        write_file(repo.path(), "src/lib.rs", "pub fn ok() {}\n");
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+        assert_rusty_ok(repo.path(), &["commit", "-m", "c1"], "rusty commit");
+
+        let out = run_rusty_output(repo.path(), &["graph", "status", "--stats"]);
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("status: synced"),
+            "expected 'status: synced' in:\n{stdout}"
+        );
+    }
 }

@@ -112,6 +112,9 @@ pub struct HookRequest {
     pub commit: Option<String>,
     /// Explicit changed paths. When non-empty, VCS discovery is not used.
     pub files: Vec<String>,
+    /// Explicit structured file changes (with status and optional content).
+    /// When non-empty, takes precedence over `files`, `read_stdin`, and VCS discovery.
+    pub changes: Vec<FileChange>,
     /// Read newline-separated paths from standard input instead of asking the VCS.
     pub read_stdin: bool,
 }
@@ -125,6 +128,7 @@ impl HookRequest {
             staged_only: false,
             commit: None,
             files: Vec::new(),
+            changes: Vec::new(),
             read_stdin: false,
         }
     }
@@ -142,6 +146,15 @@ impl HookRequest {
         S: Into<String>,
     {
         self.files = files.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Supply explicit structured file changes (status + optional content).
+    pub fn with_changes<I>(mut self, changes: I) -> Self
+    where
+        I: IntoIterator<Item = FileChange>,
+    {
+        self.changes = changes.into_iter().collect();
         self
     }
 
@@ -195,6 +208,9 @@ pub struct FileChange {
     pub path: String,
     /// Previous path for renames and copies.
     pub old_path: Option<String>,
+    /// Optional inline file content (e.g. from a committed VCS blob).
+    /// When present, the hook indexes this content instead of reading from disk.
+    pub content: Option<String>,
 }
 
 impl FileChange {
@@ -204,6 +220,37 @@ impl FileChange {
             status: ChangeStatus::Modified,
             path: path.into(),
             old_path: None,
+            content: None,
+        }
+    }
+
+    /// Build an added-file change with inline blob content.
+    pub fn added_with_content(path: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            status: ChangeStatus::Added,
+            path: path.into(),
+            old_path: None,
+            content: Some(content.into()),
+        }
+    }
+
+    /// Build a modified-file change with inline blob content.
+    pub fn modified_with_content(path: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            status: ChangeStatus::Modified,
+            path: path.into(),
+            old_path: None,
+            content: Some(content.into()),
+        }
+    }
+
+    /// Build a deleted-file change.
+    pub fn deleted(path: impl Into<String>) -> Self {
+        Self {
+            status: ChangeStatus::Deleted,
+            path: path.into(),
+            old_path: None,
+            content: None,
         }
     }
 }
@@ -276,6 +323,7 @@ pub fn parse_git_status(input: &str) -> Vec<FileChange> {
                     status,
                     path: new_path.to_string(),
                     old_path: Some(old_path.to_string()),
+                    content: None,
                 });
             }
             _ => {
@@ -286,6 +334,7 @@ pub fn parse_git_status(input: &str) -> Vec<FileChange> {
                     status,
                     path: path.to_string(),
                     old_path: None,
+                    content: None,
                 });
             }
         }
@@ -425,7 +474,9 @@ pub fn read_stdin_paths() -> Result<Vec<String>, EngineError> {
 /// configuration, and build output. The commit hash is recorded only when no
 /// file failed, so a partially applied commit can be retried.
 pub fn run_hook(engine: &mut Engine, request: &HookRequest) -> Result<HookReport, EngineError> {
-    let changes: Vec<FileChange> = if !request.files.is_empty() {
+    let changes: Vec<FileChange> = if !request.changes.is_empty() {
+        request.changes.clone()
+    } else if !request.files.is_empty() {
         let unique: BTreeSet<String> = request.files.iter().cloned().collect();
         unique.into_iter().map(FileChange::modified).collect()
     } else if request.read_stdin {
@@ -533,28 +584,49 @@ fn apply_change(engine: &mut Engine, change: &FileChange, report: &mut HookRepor
                 }
             }
             if removed_old {
-                update_path(engine, &change.path, report);
+                update_path(engine, change, report);
             }
         }
         ChangeStatus::Added | ChangeStatus::Modified | ChangeStatus::Copied => {
-            update_path(engine, &change.path, report);
+            update_path(engine, change, report);
         }
     }
 }
 
-fn update_path(engine: &mut Engine, path: &str, report: &mut HookReport) {
+fn update_path(engine: &mut Engine, change: &FileChange, report: &mut HookReport) {
+    let path = change.path.as_str();
     if !engine.supports_path(path) {
         report.skipped += 1;
         return;
     }
 
-    match engine.apply_path(path) {
+    if change.content.is_none()
+        && let Ok(meta) = std::fs::symlink_metadata(engine.repo_root().join(path))
+        && meta.file_type().is_symlink()
+    {
+        report.skipped += 1;
+        return;
+    }
+
+    let result = match change.content.as_deref() {
+        Some(content) => engine.update_file_content(path, content),
+        None => engine.apply_path(path),
+    };
+
+    match result {
         Ok(update) => {
             match update.status {
                 FileStatus::Updated => report.updated += 1,
                 FileStatus::Unchanged => report.unchanged += 1,
                 FileStatus::Removed => report.removed += 1,
-                FileStatus::Missing => report.missing += 1,
+                FileStatus::Missing => {
+                    report.missing += 1;
+                    report.failures.push(HookFailure {
+                        path: path.to_string(),
+                        message: "expected file content for add/modify, but file was missing"
+                            .to_string(),
+                    });
+                }
             }
             report.nodes_written += update.nodes_written;
             report.nodes_removed += update.nodes_removed;
@@ -562,6 +634,9 @@ fn update_path(engine: &mut Engine, path: &str, report: &mut HookReport) {
             report.imports_linked += update.imports_linked;
             report.unresolved_imports += update.unresolved_imports;
             report.returns_linked += update.returns_linked;
+        }
+        Err(EngineError::InvalidUtf8 { .. }) => {
+            report.skipped += 1;
         }
         Err(error) => report.failures.push(HookFailure {
             path: path.to_string(),
@@ -585,6 +660,9 @@ fn remove_path(engine: &mut Engine, path: &str, report: &mut HookReport, count_m
             FileStatus::Missing if count_missing => report.missing += 1,
             _ => {}
         },
+        Err(EngineError::InvalidUtf8 { .. }) => {
+            report.skipped += 1;
+        }
         Err(error) => report.failures.push(HookFailure {
             path: path.to_string(),
             message: error.to_string(),
