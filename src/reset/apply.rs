@@ -113,6 +113,12 @@ pub fn apply_plan(repo: &Repository, plan: &ResetPlan, command_args: Vec<String>
         ));
     }
 
+    if plan.destinations.move_ref {
+        let target_hash = plan.ref_update.as_ref().map(|u| u.to_commit.as_str());
+        let kg_config = crate::codegraph::config::KgConfig::load(&repo.rusty_dir);
+        crate::codegraph::on_reset(&repo.rusty_dir, target_hash, &kg_config)?;
+    }
+
     print_summary(plan);
     Ok(())
 }

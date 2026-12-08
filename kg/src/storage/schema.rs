@@ -39,6 +39,8 @@ pub const META_SCHEMA_VERSION: &str = "schema_version";
 pub const META_REPO_NAME: &str = "repo_name";
 /// Metadata key holding the last indexed VCS commit, maintained by Phase 5.
 pub const META_LAST_COMMIT: &str = "last_commit";
+/// Metadata key recording whether a hook failure left the graph stale.
+pub const META_GRAPH_STALE: &str = "graph_stale";
 
 pub(crate) const TABLE_NODES: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.nodes");
 pub(crate) const TABLE_EDGES: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.edges");

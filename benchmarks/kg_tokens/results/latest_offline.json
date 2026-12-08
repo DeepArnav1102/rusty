@@ -1,0 +1,68 @@
+[
+  {
+    "id": "overview_repo",
+    "mode": "offline",
+    "no_kg_tokens": 18515,
+    "with_kg_tokens": 1157,
+    "savings_pct": 93.8,
+    "no_kg_turns": 7,
+    "with_kg_turns": 1,
+    "kg_elapsed_s": 0.703,
+    "accuracy_pct": 33.3
+  },
+  {
+    "id": "impact_on_commit",
+    "mode": "offline",
+    "no_kg_tokens": 10101,
+    "with_kg_tokens": 64,
+    "savings_pct": 99.4,
+    "no_kg_turns": 3,
+    "with_kg_turns": 1,
+    "kg_elapsed_s": 0.682,
+    "accuracy_pct": 100.0
+  },
+  {
+    "id": "neighborhood_reconcile",
+    "mode": "offline",
+    "no_kg_tokens": 12831,
+    "with_kg_tokens": 7361,
+    "savings_pct": 42.6,
+    "no_kg_turns": 3,
+    "with_kg_turns": 1,
+    "kg_elapsed_s": 0.69,
+    "accuracy_pct": 100.0
+  },
+  {
+    "id": "impact_diff_trees",
+    "mode": "offline",
+    "no_kg_tokens": 12831,
+    "with_kg_tokens": 549,
+    "savings_pct": 95.7,
+    "no_kg_turns": 3,
+    "with_kg_turns": 1,
+    "kg_elapsed_s": 0.681,
+    "accuracy_pct": 100.0
+  },
+  {
+    "id": "feature_commit_dry_run",
+    "mode": "offline",
+    "no_kg_tokens": 8414,
+    "with_kg_tokens": 790,
+    "savings_pct": 90.6,
+    "no_kg_turns": 4,
+    "with_kg_turns": 3,
+    "kg_elapsed_s": 0.709,
+    "accuracy_pct": 100.0
+  },
+  {
+    "id": "feature_status_json",
+    "mode": "offline",
+    "no_kg_tokens": 11488,
+    "with_kg_tokens": 470,
+    "savings_pct": 95.9,
+    "no_kg_turns": 3,
+    "with_kg_turns": 3,
+    "kg_elapsed_s": 0.672,
+    "accuracy_pct": 100.0
+  }
+]

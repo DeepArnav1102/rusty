@@ -1,0 +1,81 @@
+[
+  {
+    "id": "overview_repo",
+    "prompt": "Summarize the top-level modules, core types, and architecture of this repository.",
+    "kg_command": ["query", "overview", "--max-modules", "20", "--format", "compact"],
+    "baseline_files": [
+      "src/main.rs",
+      "src/lib.rs",
+      "src/cli.rs",
+      "src/repository.rs",
+      "src/commit.rs",
+      "src/merge.rs",
+      "src/checkout.rs"
+    ],
+    "expected_terms": ["merge", "commit", "checkout"]
+  },
+  {
+    "id": "impact_on_commit",
+    "prompt": "Find all callers and downstream impact of changing `on_commit` in `src/codegraph/hooks.rs`.",
+    "kg_command": ["query", "impact", "on_commit", "--all", "--format", "compact"],
+    "baseline_files": [
+      "src/codegraph/hooks.rs",
+      "src/codegraph/mod.rs",
+      "src/commit.rs"
+    ],
+    "expected_terms": ["on_commit", "commit"]
+  },
+  {
+    "id": "neighborhood_reconcile",
+    "prompt": "Show the 2-hop neighborhood (callers, callees, and related symbols) around `reconcile_to_commit`.",
+    "kg_command": ["query", "neighborhood", "reconcile_to_commit", "--depth", "2", "--format", "compact"],
+    "baseline_files": [
+      "src/codegraph/hooks.rs",
+      "src/codegraph/changes.rs",
+      "src/codegraph/merge.rs"
+    ],
+    "expected_terms": ["reconcile_to_commit", "diff_trees"]
+  },
+  {
+    "id": "impact_diff_trees",
+    "prompt": "What functions and modules depend on `diff_trees`?",
+    "kg_command": ["query", "impact", "diff_trees", "--format", "compact"],
+    "baseline_files": [
+      "src/codegraph/changes.rs",
+      "src/codegraph/hooks.rs",
+      "src/codegraph/merge.rs"
+    ],
+    "expected_terms": ["diff_trees", "reconcile_to_commit"]
+  },
+  {
+    "id": "feature_commit_dry_run",
+    "prompt": "Implement a --dry-run flag for `rusty commit` (CLI flag, dispatch, and commit handler).",
+    "kg_command": ["query", "impact", "create_commit", "--format", "compact"],
+    "baseline_files": [
+      "src/cli.rs",
+      "src/main.rs",
+      "src/commit.rs",
+      "src/codegraph/hooks.rs"
+    ],
+    "targeted_ranges": [
+      {"path": "src/cli.rs", "start_line": 45, "end_line": 70},
+      {"path": "src/commit.rs", "start_line": 120, "end_line": 180}
+    ],
+    "expected_terms": ["create_commit"]
+  },
+  {
+    "id": "feature_status_json",
+    "prompt": "Implement a --json flag on `rusty graph status` to output machine-readable sync status.",
+    "kg_command": ["query", "impact", "run_status", "--pick", "sym://rusty/src/codegraph/mod.rs#run_status:fn", "--format", "compact"],
+    "baseline_files": [
+      "src/cli.rs",
+      "src/main.rs",
+      "src/codegraph/mod.rs"
+    ],
+    "targeted_ranges": [
+      {"path": "src/cli.rs", "start_line": 168, "end_line": 180},
+      {"path": "src/codegraph/mod.rs", "start_line": 125, "end_line": 162}
+    ],
+    "expected_terms": ["run_status"]
+  }
+]

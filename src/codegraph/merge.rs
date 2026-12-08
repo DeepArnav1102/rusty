@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use kg::{
     BlastRadiusOptions, BlastRadiusReport, HookEvent, HookRequest, QueryError, RiskLevel, VcsKind,
 };
@@ -117,32 +117,45 @@ pub fn merge_precheck(
             return Ok(empty_report(base_hash, ours_hash, theirs_hash, true));
         }
 
-        let mut engine = open_engine(root, config)?;
+        let live_engine = open_engine(root, config)?;
+        let live_matches_ours = live_engine
+            .store()
+            .last_commit()
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(ours_hash);
 
-        // The graph reflects `ours` only. Bring it up to HEAD before asking
-        // blast-radius questions, otherwise a stale store can hide callers.
-        let stale = match sync_graph_to_head(repo_path, &mut engine, ours_hash, !required) {
-            Ok(()) => false,
-            Err(error) => {
-                if required {
-                    return Err(
-                        error.context("knowledge graph is too stale for a strict merge pre-check")
-                    );
-                }
-                eprintln!("warning: knowledge graph may be stale: {error:#}");
-                true
-            }
-        };
+        if live_matches_ours {
+            run_precheck(
+                repo_path,
+                &live_engine,
+                base_hash,
+                ours_hash,
+                theirs_hash,
+                config,
+                false,
+            )
+        } else {
+            // Build a scratch graph from the committed `ours` tree so the
+            // pre-check never mutates the live store or indexes untracked files.
+            drop(live_engine);
+            let (scratch_engine, scratch_dir) =
+                build_scratch_engine_for_commit(root, repo_path, ours_hash, config)?;
 
-        run_precheck(
-            repo_path,
-            &engine,
-            base_hash,
-            ours_hash,
-            theirs_hash,
-            config,
-            stale,
-        )
+            let result = run_precheck(
+                repo_path,
+                &scratch_engine,
+                base_hash,
+                ours_hash,
+                theirs_hash,
+                config,
+                false,
+            );
+            drop(scratch_engine);
+            let _ = std::fs::remove_dir_all(&scratch_dir);
+            result
+        }
     })?;
 
     let Some(report) = report else {
@@ -153,10 +166,21 @@ pub fn merge_precheck(
 
     if strict {
         let threshold = risk_threshold(config.semantic_check_threshold);
-        if report.max_risk >= threshold {
+        let effective_max = report
+            .conflicts
+            .iter()
+            .map(|c| match c.kind {
+                ConflictKind::SameSymbol | ConflictKind::DeletedSymbol => {
+                    c.risk.max(RiskLevel::High)
+                }
+                _ => c.risk,
+            })
+            .max()
+            .unwrap_or(report.max_risk);
+        if effective_max >= threshold {
             anyhow::bail!(
                 "merge blocked: semantic pre-check risk '{}' meets the configured '{}' threshold",
-                report.max_risk,
+                effective_max,
                 threshold
             );
         }
@@ -206,8 +230,26 @@ pub fn on_merge_applied(
             return Ok(());
         }
 
+        let root = repo_root(repo_path);
+        let clean_changed: Vec<String> = if commit.is_none() {
+            changed
+                .iter()
+                .filter(|path| {
+                    !std::fs::read_to_string(root.join(path))
+                        .map(|s| s.contains("<<<<<<<"))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect()
+        } else {
+            changed.to_vec()
+        };
+        if clean_changed.is_empty() {
+            return Ok(());
+        }
+
         let mut request = HookRequest::new(VcsKind::Rusty, HookEvent::PostMerge)
-            .with_files(changed.iter().cloned());
+            .with_files(clean_changed);
         if let Some(commit) = commit {
             request = request.with_commit(commit);
         }
@@ -240,11 +282,13 @@ pub fn on_merge_abort(repo_path: &Path, head_hash: &str, config: &KgConfig) -> R
         return Ok(());
     }
 
-    guarded("merge abort", false, || {
-        let mut engine = open_engine(repo_root(repo_path), config)?;
-        engine.index_repository()?;
-        engine.store().set_last_commit(head_hash)?;
-        Ok(())
+    guarded("merge abort", config.required, || {
+        super::hooks::reconcile_to_commit(
+            repo_path,
+            head_hash,
+            HookEvent::PostCheckout,
+            config,
+        )
     })?;
 
     Ok(())
@@ -342,8 +386,30 @@ fn run_precheck(
         include_structural: false,
     };
     let query = engine.query();
-    let ours_reports = reports_for(&query, ours_delta.touched(), &opts)?;
-    let theirs_reports = reports_for(&query, theirs_delta.touched(), &opts)?;
+    let mut ours_reports = reports_for(&query, ours_delta.touched(), &opts)?;
+
+    // Also build a scratch graph for `theirs` so new callers/symbols introduced
+    // on `theirs` are visible during impact analysis.
+    let (theirs_engine, theirs_scratch_dir) =
+        build_scratch_engine_for_commit(repo_root(repo_path), repo_path, theirs_hash, config)?;
+    let theirs_query = theirs_engine.query();
+    let theirs_reports = reports_for(&theirs_query, theirs_delta.touched(), &opts)?;
+    let theirs_side_on_ours = reports_for(&theirs_query, ours_delta.touched(), &opts)?;
+    for (uri, report) in theirs_side_on_ours {
+        ours_reports
+            .entry(uri)
+            .and_modify(|existing| {
+                if report.risk > existing.risk
+                    || (report.direct_callers.len() + report.transitive_dependents.len())
+                        > (existing.direct_callers.len() + existing.transitive_dependents.len())
+                {
+                    *existing = report.clone();
+                }
+            })
+            .or_insert(report);
+    }
+    drop(theirs_engine);
+    let _ = std::fs::remove_dir_all(&theirs_scratch_dir);
 
     let conflicts = evaluate(
         &ours_changed,
@@ -588,52 +654,30 @@ fn reports_for(
     Ok(reports)
 }
 
-fn sync_graph_to_head(
+fn build_scratch_engine_for_commit(
+    root: &Path,
     repo_path: &Path,
-    engine: &mut kg::Engine,
-    head_hash: &str,
-    allow_rebuild: bool,
-) -> Result<()> {
-    let head = crate::commit::get_commit(repo_path, head_hash)?;
-
-    let cursor = engine.store().last_commit().ok().flatten();
-    let cursor_is_usable = match cursor.as_deref() {
-        Some(cursor) => crate::merge::is_ancestor(repo_path, cursor, head_hash).unwrap_or(false),
-        None => false,
-    };
-
-    if !cursor_is_usable {
-        if !allow_rebuild {
-            anyhow::bail!("graph cursor is missing or does not describe HEAD");
-        }
-        // The graph state is unknown, so an empty diff would prove nothing.
-        engine.index_repository()?;
-        engine.store().set_last_commit(head_hash)?;
-        return Ok(());
-    }
-
-    let cursor = cursor.context("graph cursor commit is missing")?;
-    let base_tree = crate::commit::get_commit(repo_path, &cursor)
-        .context("graph cursor commit is missing")?
-        .tree;
-
-    let diff = changes::diff_trees(repo_path, Some(&base_tree), &head.tree)?;
-    if diff.is_empty() {
-        engine.store().set_last_commit(head_hash)?;
-    } else {
-        let request = HookRequest::new(VcsKind::Rusty, HookEvent::Manual)
-            .with_commit(head_hash)
-            .with_files(diff.touched_paths());
-        let report = engine.run_hook(&request)?;
-        if !report.failures.is_empty() {
-            anyhow::bail!(
-                "{} path(s) could not be indexed while syncing the graph",
-                report.failures.len()
-            );
-        }
-    }
-
-    Ok(())
+    commit_hash: &str,
+    config: &KgConfig,
+) -> Result<(kg::Engine, std::path::PathBuf)> {
+    let scratch_dir = std::env::temp_dir().join(format!(
+        "rusty-kg-precheck-{}-{}",
+        std::process::id(),
+        commit_hash
+    ));
+    let _ = std::fs::remove_dir_all(&scratch_dir);
+    let mut scratch_config = config.engine_config();
+    scratch_config.store_dir = scratch_dir.clone();
+    let mut scratch_engine = kg::Engine::open_with_config(root, scratch_config)?;
+    let commit = crate::commit::get_commit(repo_path, commit_hash)?;
+    let diff = super::changes::diff_trees(repo_path, None, &commit.tree)?;
+    let file_changes =
+        super::changes::build_hook_changes(&scratch_engine, repo_path, &diff, &commit.tree)?;
+    let req = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::PostCheckout)
+        .with_commit(commit_hash)
+        .with_changes(file_changes);
+    scratch_engine.run_hook(&req)?;
+    Ok((scratch_engine, scratch_dir))
 }
 
 fn empty_report(base: &str, ours: &str, theirs: &str, graph_stale: bool) -> SemanticReport {

@@ -64,6 +64,43 @@ pub fn on_init(repo_root: &Path, config: &KgConfig) -> Result<()> {
     .map(|_| ())
 }
 
+/// Single reconcile seam for every operation that moves `HEAD` to `target_hash`.
+///
+/// Always diffs committed trees and feeds committed blob contents to `kg`,
+/// never reading untracked or uncommitted files from the working tree.
+pub(super) fn reconcile_to_commit(
+    repo_path: &Path,
+    target_hash: &str,
+    event: kg::HookEvent,
+    config: &KgConfig,
+) -> Result<()> {
+    let target = crate::commit::get_commit(repo_path, target_hash)?;
+    let mut engine = open_engine(repo_root(repo_path), config)?;
+
+    let cursor_tree = engine
+        .store()
+        .last_commit()
+        .ok()
+        .flatten()
+        .and_then(|hash| crate::commit::get_commit(repo_path, &hash).ok())
+        .map(|commit| commit.tree);
+
+    let diff = changes::diff_trees(repo_path, cursor_tree.as_deref(), &target.tree)?;
+    if diff.is_empty() {
+        engine.store().set_last_commit(target_hash)?;
+        engine.store().set_stale(false)?;
+    } else {
+        let file_changes = changes::build_hook_changes(&engine, repo_path, &diff, &target.tree)?;
+        let request = kg::HookRequest::new(kg::VcsKind::Rusty, event)
+            .with_commit(target_hash)
+            .with_changes(file_changes);
+        let report = engine.run_hook(&request)?;
+        engine.store().set_stale(!report.failures.is_empty())?;
+    }
+
+    Ok(())
+}
+
 /// Apply the files changed by a commit, then advance the `last_commit` cursor.
 pub fn on_commit(repo_path: &Path, commit_hash: &str, config: &KgConfig) -> Result<()> {
     if !config.enabled {
@@ -71,55 +108,7 @@ pub fn on_commit(repo_path: &Path, commit_hash: &str, config: &KgConfig) -> Resu
     }
 
     guarded("commit", config.required, || {
-        let commit = crate::commit::get_commit(repo_path, commit_hash)?;
-
-        // Natural base: the first parent (the branch being committed into).
-        let natural_base = commit
-            .parents
-            .first()
-            .and_then(|parent| crate::commit::get_commit(repo_path, parent).ok())
-            .map(|parent| parent.tree);
-
-        let mut engine = open_engine(repo_root(repo_path), config)?;
-
-        // The cursor is usable only when it is an ancestor of the new commit.
-        // After a history rewrite or a copied store it may point somewhere
-        // unrelated; diffing from it would delete and re-add the whole tree.
-        let cursor = engine.store().last_commit().ok().flatten();
-        let cursor_is_usable = match cursor.as_deref() {
-            Some(cursor) => {
-                crate::merge::is_ancestor(repo_path, cursor, commit_hash).unwrap_or(false)
-            }
-            None => false,
-        };
-
-        let base = if cursor_is_usable {
-            changes::graph_base_tree(&engine, repo_path, natural_base.as_deref())
-        } else {
-            natural_base
-        };
-
-        let diff = changes::diff_trees(repo_path, base.as_deref(), &commit.tree)?;
-        if diff.is_empty() {
-            if cursor_is_usable {
-                // The graph already matches the cursor tree, and the cursor
-                // tree equals the commit tree. Only the cursor needs to move.
-                engine.store().set_last_commit(commit_hash)?;
-            } else {
-                // No usable cursor means the graph state is unknown; an empty
-                // parent diff proves nothing. Rebuild rather than falsely
-                // claiming this commit was indexed.
-                engine.index_repository()?;
-                engine.store().set_last_commit(commit_hash)?;
-            }
-        } else {
-            let request = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::PostCommit)
-                .with_commit(commit_hash)
-                .with_files(diff.touched_paths());
-            engine.run_hook(&request)?;
-        }
-
-        Ok(())
+        reconcile_to_commit(repo_path, commit_hash, kg::HookEvent::PostCommit, config)
     })
     .map(|_| ())
 }
@@ -127,7 +116,7 @@ pub fn on_commit(repo_path: &Path, commit_hash: &str, config: &KgConfig) -> Resu
 /// Apply the tree difference after checkout has restored files and moved HEAD.
 pub fn on_checkout(
     repo_path: &Path,
-    old_head: Option<&str>,
+    _old_head: Option<&str>,
     target_hash: &str,
     config: &KgConfig,
 ) -> Result<()> {
@@ -136,41 +125,23 @@ pub fn on_checkout(
     }
 
     guarded("checkout", config.required, || {
-        let target = crate::commit::get_commit(repo_path, target_hash)?;
-        let old_tree = old_head
-            .and_then(|hash| crate::commit::get_commit(repo_path, hash).ok())
-            .map(|commit| commit.tree);
+        reconcile_to_commit(repo_path, target_hash, kg::HookEvent::PostCheckout, config)
+    })
+    .map(|_| ())
+}
 
-        let mut engine = open_engine(repo_root(repo_path), config)?;
+/// Reconcile the knowledge graph after `reset` or `recover reset` moves HEAD.
+pub fn on_reset(repo_path: &Path, target_hash: Option<&str>, config: &KgConfig) -> Result<()> {
+    if !config.enabled {
+        return Ok(());
+    }
 
-        // A readable cursor names the tree the graph currently contains. Only
-        // then does an empty diff prove the graph already matches the target.
-        let cursor_tree = engine
-            .store()
-            .last_commit()
-            .ok()
-            .flatten()
-            .and_then(|hash| crate::commit::get_commit(repo_path, &hash).ok())
-            .map(|commit| commit.tree);
+    let Some(target_hash) = target_hash else {
+        return Ok(());
+    };
 
-        let base = cursor_tree.as_deref().or(old_tree.as_deref());
-        let diff = changes::diff_trees(repo_path, base, &target.tree)?;
-
-        if diff.is_empty() {
-            if cursor_tree.is_some() {
-                engine.store().set_last_commit(target_hash)?;
-            } else {
-                engine.index_repository()?;
-                engine.store().set_last_commit(target_hash)?;
-            }
-        } else {
-            let request = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::PostCheckout)
-                .with_commit(target_hash)
-                .with_files(diff.touched_paths());
-            engine.run_hook(&request)?;
-        }
-
-        Ok(())
+    guarded("reset", config.required, || {
+        reconcile_to_commit(repo_path, target_hash, kg::HookEvent::PostCheckout, config)
     })
     .map(|_| ())
 }

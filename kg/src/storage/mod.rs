@@ -24,7 +24,8 @@ mod transaction;
 pub use db::{GraphStore, StoreReport, migration_backup_path};
 pub use error::StorageError;
 pub use schema::{
-    FileIndex, META_LAST_COMMIT, META_REPO_NAME, META_SCHEMA_VERSION, STORAGE_SCHEMA_VERSION,
+    FileIndex, META_GRAPH_STALE, META_LAST_COMMIT, META_REPO_NAME, META_SCHEMA_VERSION,
+    STORAGE_SCHEMA_VERSION,
     edge_key,
 };
 pub use transaction::{WriteBatch, WriteReport};

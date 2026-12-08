@@ -91,8 +91,25 @@ impl Engine {
         repo_root: impl AsRef<Path>,
         config: EngineConfig,
     ) -> Result<Self, EngineError> {
+        Self::open_internal(repo_root, config, false)
+    }
+
+    /// Open the graph store with a shared read-only lock for concurrent queries,
+    /// status checks, and exports.
+    pub fn open_readonly(
+        repo_root: impl AsRef<Path>,
+        config: EngineConfig,
+    ) -> Result<Self, EngineError> {
+        Self::open_internal(repo_root, config, true)
+    }
+
+    fn open_internal(
+        repo_root: impl AsRef<Path>,
+        config: EngineConfig,
+        readonly: bool,
+    ) -> Result<Self, EngineError> {
         let input = repo_root.as_ref();
-        let _span = tracing::info_span!("engine.open", repo = %input.display()).entered();
+        let _span = tracing::info_span!("engine.open", repo = %input.display(), readonly).entered();
         let repo_root = input
             .canonicalize()
             .map_err(|source| EngineError::InspectFile {
@@ -119,9 +136,32 @@ impl Engine {
             .map(|path| path.replace('\\', "/"))
             .filter(|path| !path.is_empty());
 
-        let _lock = lock::StoreLock::acquire(&store_dir)?;
+        let _lock = if readonly {
+            lock::StoreLock::acquire_shared(&store_dir)?
+        } else {
+            lock::StoreLock::acquire(&store_dir)?
+        };
         let graph_path = store_dir.join(&config.graph_file);
-        let store = GraphStore::open(&graph_path)?;
+        let store = match GraphStore::open(&graph_path) {
+            Ok(store) => store,
+            Err(
+                crate::storage::StorageError::SchemaTooNew { .. }
+                | crate::storage::StorageError::CorruptMetadata { .. },
+            ) if !readonly => {
+                let backup = graph_path.with_extension("redb.bak");
+                let _ = std::fs::copy(&graph_path, &backup);
+                let _ = std::fs::remove_file(&graph_path);
+                tracing::warn!(
+                    path = %graph_path.display(),
+                    backup = %backup.display(),
+                    "rebuilding incompatible knowledge graph store"
+                );
+                let rebuilt = GraphStore::open(&graph_path)?;
+                rebuilt.set_stale(true)?;
+                rebuilt
+            }
+            Err(error) => return Err(error.into()),
+        };
         let stored_repo_name = store.repo_name()?;
         if let (Some(stored), Some(requested)) = (&stored_repo_name, &config.repo_name)
             && stored != requested
@@ -261,6 +301,28 @@ impl Engine {
                 source,
             }),
         }
+    }
+
+    /// Re-parse one file from caller-provided content without reading the worktree.
+    pub fn update_file_content(
+        &mut self,
+        path: impl AsRef<Path>,
+        source: &str,
+    ) -> Result<FileUpdateReport, EngineError> {
+        let relative = self.normalize_path(path.as_ref())?;
+        let _span = tracing::info_span!("engine.update_content", file = %relative).entered();
+
+        invalidator::update_file(
+            &mut self.graph,
+            &self.store,
+            &self.registry,
+            &self.linker,
+            &mut self.scope_index,
+            &self.repo_name,
+            &relative,
+            source,
+            false,
+        )
     }
 
     /// Re-parse one file and patch its subgraph.
