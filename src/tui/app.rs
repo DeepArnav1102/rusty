@@ -589,7 +589,7 @@ impl App {
             return;
         };
 
-        let (res, out) = capture_stdout(|| crate::status::check_status(&repo_path));
+        let (res, out) = capture_stdout(|| crate::status::check_status(&repo_path, false));
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }
@@ -612,7 +612,8 @@ impl App {
         };
         self.log_cmd(&format!("rusty add {}", target));
 
-        let (res, out) = capture_stdout(|| crate::add::add_file(Path::new(target), &repo_path));
+        let (res, out) =
+            capture_stdout(|| crate::add::add_file(Path::new(target), &repo_path, false));
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }

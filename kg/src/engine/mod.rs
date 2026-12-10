@@ -128,7 +128,8 @@ impl Engine {
             });
         }
 
-        let store_dir = config.resolve_store_dir(&repo_root);
+        let raw_store_dir = config.resolve_store_dir(&repo_root);
+        let store_dir = resolve_existing_prefix(&raw_store_dir).unwrap_or(raw_store_dir);
         let store_dir_relative = store_dir
             .strip_prefix(&repo_root)
             .ok()
@@ -404,13 +405,18 @@ impl Engine {
 
     fn is_metadata_path(&self, relative: &str) -> bool {
         let normalized = relative.replace('\\', "/");
+        #[cfg(windows)]
+        let normalized = normalized.to_ascii_lowercase();
+        let store_match = self.store_dir_relative.as_deref().is_some_and(|store| {
+            #[cfg(windows)]
+            let store = store.to_ascii_lowercase();
+            normalized == store || normalized.starts_with(&format!("{store}/"))
+        });
         normalized == ".git"
             || normalized.starts_with(".git/")
             || normalized == ".rusty"
             || normalized.starts_with(".rusty/")
-            || self.store_dir_relative.as_deref().is_some_and(|store| {
-                normalized == store || normalized.starts_with(&format!("{store}/"))
-            })
+            || store_match
     }
 
     /// Reject symlinks and any path that resolves outside the repository root.
@@ -578,6 +584,32 @@ pub(crate) fn hash_source(source: &str) -> String {
         let _ = write!(hash, "{byte:02x}");
     }
     hash
+}
+
+fn resolve_existing_prefix(path: &Path) -> std::io::Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = path.to_path_buf();
+    while !current.exists() {
+        let Some(name) = current.file_name() else {
+            break;
+        };
+        if name == ".." {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "parent traversal in non-existent path suffix",
+            ));
+        }
+        missing.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent.to_path_buf();
+    }
+    let mut resolved = std::fs::canonicalize(&current)?;
+    for part in missing.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
 }
 
 pub(crate) fn code_edge_from_graph(
@@ -847,5 +879,22 @@ mod tests {
                 .to_string()
                 .contains("outside the repository root")
         );
+    }
+
+    #[test]
+    fn test_is_metadata_path_handles_dot_store_dir_and_windows_case() {
+        let repo = tempdir().unwrap();
+        let config = EngineConfig {
+            store_dir: repo.path().join(".").join(".kg-custom"),
+            ..EngineConfig::default()
+        };
+        let engine = Engine::open_with_config(repo.path(), config).unwrap();
+        assert!(engine.is_metadata_path(".kg-custom/graph.redb"));
+        assert!(engine.is_metadata_path(".rusty/kg/graph.redb"));
+        #[cfg(windows)]
+        {
+            assert!(engine.is_metadata_path(".KG-CUSTOM\\graph.redb"));
+            assert!(engine.is_metadata_path(".RUSTY\\config"));
+        }
     }
 }

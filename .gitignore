@@ -20,3 +20,4 @@ target/
 
 # Local knowledge graph index
 .kg/
+.rusty

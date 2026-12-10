@@ -24,8 +24,25 @@ pub enum Commands {
     },
     Add {
         file: String,
+
+        /// Add ignored files anyway
+        #[arg(short, long)]
+        force: bool,
     },
-    Status,
+    Status {
+        /// Also list ignored paths and tracked files that match ignore rules
+        #[arg(long)]
+        ignored: bool,
+    },
+    /// Show which ignore rule matches a path (exit 0 when any path is ignored)
+    CheckIgnore {
+        /// Show the source file and pattern
+        #[arg(short, long)]
+        verbose: bool,
+
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
     WriteTree,
     Commit {
         #[arg(short, long)]
@@ -44,6 +61,10 @@ pub enum Commands {
     Rm {
         #[arg(long)]
         cached: bool,
+
+        /// Remove matching paths recursively (index only)
+        #[arg(short, long)]
+        recursive: bool,
 
         path: String,
     },
@@ -172,6 +193,9 @@ pub enum GraphCommands {
         /// Print node, edge, and file counts by kind
         #[arg(long)]
         stats: bool,
+        /// Emit machine-readable JSON status
+        #[arg(long)]
+        json: bool,
     },
     /// Rebuild the graph from the current working tree
     Index {

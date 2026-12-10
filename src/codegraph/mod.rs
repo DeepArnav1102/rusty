@@ -81,6 +81,16 @@ pub fn on_checkout(
 
 /// No-op when the `knowledge-graph` feature is compiled out.
 #[cfg(not(feature = "knowledge-graph"))]
+pub fn on_reset(
+    _repo_path: &Path,
+    _target_hash: Option<&str>,
+    _config: &config::KgConfig,
+) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
 pub fn merge_precheck(
     _repo_path: &Path,
     _base_hash: &str,
@@ -118,30 +128,99 @@ fn repo_root(repo_path: &Path) -> &Path {
     repo_path.parent().unwrap_or(repo_path)
 }
 
-/// Print the store state for the current repository.
-pub fn run_status(repo_path: &Path, stats: bool) -> Result<()> {
+#[cfg(feature = "knowledge-graph")]
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct GraphStatusReport {
+    pub active: bool,
+    pub stale: bool,
+    pub last_commit: Option<String>,
+    pub head: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kg_dir: Option<String>,
+}
+
+#[cfg(feature = "knowledge-graph")]
+pub(crate) fn status_report(repo_path: &Path) -> Result<Option<(GraphStatusReport, Option<kg::Engine>)>> {
     let config = requested_config(repo_path);
     if !config.enabled {
-        println!("knowledge graph: disabled (CLI, environment, or .rusty/config)");
-        return Ok(());
+        return Ok(None);
     }
 
+    let root = repo_root(repo_path);
+    let head = crate::repository::get_head_commit(repo_path).ok().flatten();
+    match kg::status_kg_repository_with_store(root, Some(&config.store_dir))? {
+        kg::StatusOutcome::NotInitialized { .. } => Ok(Some((
+            GraphStatusReport {
+                active: false,
+                stale: false,
+                last_commit: None,
+                head,
+                schema_version: None,
+                kg_dir: None,
+            },
+            None,
+        ))),
+        kg::StatusOutcome::Active { kg_dir, manifest } => {
+            let sentinel_stale = hooks::stale_sentinel_path(root, &config).is_file();
+            let engine = kg::Engine::open_readonly(root, config.engine_config())?;
+            let stale = engine.store().is_stale().unwrap_or(false) || sentinel_stale;
+            let last_commit = engine.store().last_commit().ok().flatten();
+            Ok(Some((
+                GraphStatusReport {
+                    active: true,
+                    stale,
+                    last_commit,
+                    head,
+                    schema_version: Some(manifest.schema_version),
+                    kg_dir: Some(kg_dir.display().to_string()),
+                },
+                Some(engine),
+            )))
+        }
+    }
+}
+
+/// Print the store state for the current repository.
+pub fn run_status(repo_path: &Path, stats: bool, json: bool) -> Result<()> {
     #[cfg(feature = "knowledge-graph")]
     {
-        match kg::status_kg_repository_with_store(repo_root(repo_path), Some(&config.store_dir))? {
-            kg::StatusOutcome::NotInitialized { .. } => {
-                println!("knowledge graph: not initialized (run `rusty graph index`)");
+        match status_report(repo_path)? {
+            None => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "active": false,
+                            "enabled": false,
+                        })
+                    );
+                } else {
+                    println!("knowledge graph: disabled (CLI, environment, or .rusty/config)");
+                }
             }
-            kg::StatusOutcome::Active { kg_dir, manifest } => {
-                println!(
-                    "knowledge graph: active at {} (schema version {})",
-                    kg_dir.display(),
-                    manifest.schema_version
-                );
-                if stats {
-                    let engine =
-                        kg::Engine::open_readonly(repo_root(repo_path), config.engine_config())?;
-                    print_graph_stats(&engine);
+            Some((report, None)) => {
+                if json {
+                    println!("{}", serde_json::to_string(&report)?);
+                } else {
+                    println!("knowledge graph: not initialized (run `rusty graph index`)");
+                }
+            }
+            Some((report, Some(engine))) => {
+                if json {
+                    println!("{}", serde_json::to_string(&report)?);
+                } else {
+                    println!(
+                        "knowledge graph: active at {} (schema version {}, status: {}, last_commit: {})",
+                        report.kg_dir.as_deref().unwrap_or("<unknown>"),
+                        report.schema_version.unwrap_or_default(),
+                        if report.stale { "stale" } else { "synced" },
+                        report.last_commit.as_deref().unwrap_or("<none>")
+                    );
+                    if stats {
+                        print_graph_stats(&engine);
+                    }
                 }
             }
         }
@@ -149,7 +228,7 @@ pub fn run_status(repo_path: &Path, stats: bool) -> Result<()> {
 
     #[cfg(not(feature = "knowledge-graph"))]
     {
-        let _ = stats;
+        let _ = (repo_path, stats, json);
         println!(
             "knowledge graph: unavailable in this build \
              (compiled without the `knowledge-graph` feature)"
@@ -824,5 +903,36 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    #[cfg(feature = "knowledge-graph")]
+    #[test]
+    fn status_report_reflects_synced_and_stale_and_serializes_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        std::fs::write(dir.path().join("lib.rs"), "pub fn ok() {}\n").unwrap();
+        let mut index = crate::index::Index::load(&repo_path).unwrap();
+        let hash = crate::objects::hash_objects(&dir.path().join("lib.rs"), &repo_path).unwrap();
+        index.add("lib.rs".to_string(), hash);
+        index.save(&repo_path).unwrap();
+        let c1 = crate::commit::create_commit(&repo_path, "initial".to_string()).unwrap();
+
+        let (report, _) = status_report(&repo_path).unwrap().unwrap();
+        assert!(report.active);
+        assert!(!report.stale);
+        assert_eq!(report.last_commit.as_deref(), Some(c1.as_str()));
+        assert_eq!(report.head.as_deref(), Some(c1.as_str()));
+
+        // Simulate a sentinel-recorded staleness (e.g. StoreBusy during commit).
+        let config = requested_config(&repo_path);
+        std::fs::write(hooks::stale_sentinel_path(dir.path(), &config), b"stale\n").unwrap();
+
+        let (stale_report, _) = status_report(&repo_path).unwrap().unwrap();
+        assert!(stale_report.stale);
+        let json = serde_json::to_value(&stale_report).unwrap();
+        assert_eq!(json["active"], true);
+        assert_eq!(json["stale"], true);
+        assert_eq!(json["last_commit"], c1);
+        assert_eq!(json["head"], c1);
     }
 }

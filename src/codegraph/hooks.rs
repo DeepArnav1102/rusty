@@ -43,11 +43,13 @@ pub(super) fn open_engine(repo_root: &Path, config: &KgConfig) -> Result<kg::Eng
 
 /// Create the graph store after `.rusty` has been written.
 pub fn on_init(repo_root: &Path, config: &KgConfig) -> Result<()> {
-    if !config.enabled {
-        return Ok(());
-    }
+    let policy = config.policy();
 
-    guarded("init", config.required, || {
+    guarded("init", policy.required, || {
+        if !policy.enabled {
+            return Ok(());
+        }
+
         match kg::init_kg_repository_with_store(repo_root, Some(config.store_dir.as_path())) {
             Ok(kg::InitOutcome::Created { kg_dir, .. }) => {
                 println!("Initialized knowledge graph at {}", kg_dir.display());
@@ -64,6 +66,24 @@ pub fn on_init(repo_root: &Path, config: &KgConfig) -> Result<()> {
     .map(|_| ())
 }
 
+pub(super) fn stale_sentinel_path(repo_root: &Path, config: &KgConfig) -> std::path::PathBuf {
+    config.engine_config().resolve_store_dir(repo_root).join("STALE")
+}
+
+fn record_stale_sentinel(repo_root: &Path, config: &KgConfig) {
+    let path = stale_sentinel_path(repo_root, config);
+    if path.parent().is_some_and(|dir| dir.is_dir()) {
+        let _ = std::fs::write(&path, b"stale\n");
+    }
+}
+
+fn clear_stale_sentinel(repo_root: &Path, config: &KgConfig) {
+    let path = stale_sentinel_path(repo_root, config);
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// Single reconcile seam for every operation that moves `HEAD` to `target_hash`.
 ///
 /// Always diffs committed trees and feeds committed blob contents to `kg`,
@@ -74,8 +94,15 @@ pub(super) fn reconcile_to_commit(
     event: kg::HookEvent,
     config: &KgConfig,
 ) -> Result<()> {
+    let root = repo_root(repo_path);
     let target = crate::commit::get_commit(repo_path, target_hash)?;
-    let mut engine = open_engine(repo_root(repo_path), config)?;
+    let mut engine = match open_engine(root, config) {
+        Ok(engine) => engine,
+        Err(error) => {
+            record_stale_sentinel(root, config);
+            return Err(error);
+        }
+    };
 
     let cursor_tree = engine
         .store()
@@ -87,15 +114,39 @@ pub(super) fn reconcile_to_commit(
 
     let diff = changes::diff_trees(repo_path, cursor_tree.as_deref(), &target.tree)?;
     if diff.is_empty() {
+        if !changes::verify_tree_manifest(&engine, repo_path, &target.tree)? {
+            engine.index_repository()?;
+        }
         engine.store().set_last_commit(target_hash)?;
         engine.store().set_stale(false)?;
+        clear_stale_sentinel(root, config);
     } else {
-        let file_changes = changes::build_hook_changes(&engine, repo_path, &diff, &target.tree)?;
-        let request = kg::HookRequest::new(kg::VcsKind::Rusty, event)
-            .with_commit(target_hash)
-            .with_changes(file_changes);
-        let report = engine.run_hook(&request)?;
-        engine.store().set_stale(!report.failures.is_empty())?;
+        let change_set = changes::build_hook_changes(&engine, repo_path, &diff, &target.tree)?;
+        let has_non_utf8 = !change_set.skipped_non_utf8.is_empty();
+        let has_changes = !change_set.changes.is_empty();
+        let mut request =
+            kg::HookRequest::new(kg::VcsKind::Rusty, event).with_changes(change_set.changes);
+        if has_non_utf8 {
+            eprintln!(
+                "warning: knowledge graph skipped {} non-UTF-8 source file(s): {}",
+                change_set.skipped_non_utf8.len(),
+                change_set.skipped_non_utf8.join(", ")
+            );
+        } else {
+            request = request.with_commit(target_hash);
+        }
+        let run_hook_failed = if has_changes {
+            !engine.run_hook(&request)?.failures.is_empty()
+        } else {
+            false
+        };
+        let is_stale = has_non_utf8 || run_hook_failed;
+        engine.store().set_stale(is_stale)?;
+        if is_stale {
+            record_stale_sentinel(root, config);
+        } else {
+            clear_stale_sentinel(root, config);
+        }
     }
 
     Ok(())
@@ -259,5 +310,88 @@ mod tests {
             engine.store().last_commit().unwrap().as_deref(),
             Some(first.as_str())
         );
+    }
+
+    #[test]
+    fn empty_diff_recovers_drifted_manifest_before_stamping() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        write_and_stage(dir.path(), &repo_path, "a.rs", "pub fn alpha() {}\n");
+        let first = crate::commit::create_commit(&repo_path, "first".to_string()).unwrap();
+
+        // Drift the graph store directly while leaving last_commit at `first`.
+        let config = KgConfig::default();
+        {
+            fs::write(dir.path().join("a.rs"), "pub fn drifted() {}\n").unwrap();
+            let mut eng = open_engine(dir.path(), &config).unwrap();
+            eng.update_file("a.rs").unwrap();
+            assert!(has_symbol(&eng, "a.rs", "drifted"));
+            assert!(!has_symbol(&eng, "a.rs", "alpha"));
+        }
+
+        // Restore working tree to `first`'s content and reconcile an empty-diff commit.
+        fs::write(dir.path().join("a.rs"), "pub fn alpha() {}\n").unwrap();
+        let first_commit = crate::commit::get_commit(&repo_path, &first).unwrap();
+        let empty_commit = crate::commit::Commit {
+            tree: first_commit.tree,
+            message: "empty".to_string(),
+            parents: vec![first.clone()],
+        };
+        let data = serde_json::to_vec(&empty_commit).unwrap();
+        let empty_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&data));
+        fs::write(
+            repo_path.join("objects").join("commits").join(&empty_hash),
+            data,
+        )
+        .unwrap();
+
+        reconcile_to_commit(&repo_path, &empty_hash, kg::HookEvent::PostCommit, &config).unwrap();
+
+        let eng = engine(dir.path(), &config);
+        assert!(has_symbol(&eng, "a.rs", "alpha"));
+        assert!(!has_symbol(&eng, "a.rs", "drifted"));
+        assert_eq!(
+            eng.store().last_commit().unwrap().as_deref(),
+            Some(empty_hash.as_str())
+        );
+        assert!(!eng.store().is_stale().unwrap());
+    }
+
+    #[test]
+    fn non_utf8_commit_marks_stale_and_does_not_advance_cursor() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        write_and_stage(dir.path(), &repo_path, "good.rs", "pub fn ok() {}\n");
+        let first = crate::commit::create_commit(&repo_path, "first".to_string()).unwrap();
+
+        let bad = dir.path().join("bad.rs");
+        fs::write(&bad, [0xff, 0xfe, 0xfd]).unwrap();
+        let mut index = Index::load(&repo_path).unwrap();
+        let hash = hash_objects(&bad, &repo_path).unwrap();
+        index.add("bad.rs".to_string(), hash);
+        index.save(&repo_path).unwrap();
+
+        let second = crate::commit::create_commit(&repo_path, "add bad".to_string()).unwrap();
+        assert_ne!(first, second);
+
+        let config = KgConfig::default();
+        let eng = engine(dir.path(), &config);
+        assert_eq!(
+            eng.store().last_commit().unwrap().as_deref(),
+            Some(first.as_str())
+        );
+        assert!(eng.store().is_stale().unwrap());
+    }
+
+    #[test]
+    fn on_init_respects_disabled_policy_inside_guarded() {
+        let dir = tempdir().unwrap();
+        let cfg = KgConfig {
+            enabled: false,
+            required: true,
+            ..KgConfig::default()
+        };
+        on_init(dir.path(), &cfg).unwrap();
+        assert!(!dir.path().join(".rusty").join("kg").exists());
     }
 }
