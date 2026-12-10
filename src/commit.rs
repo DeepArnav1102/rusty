@@ -32,6 +32,7 @@ struct LegacyCommit {
 }
 
 pub fn get_commit(repo_path: &Path, commit_hash: &str) -> Result<Commit> {
+    crate::path_check::validate_object_hash(commit_hash)?;
     let commit_path = repo_path.join("objects").join("commits").join(commit_hash);
 
     if !commit_path.exists() {
@@ -175,4 +176,20 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
     crate::codegraph::on_commit(repo_path, &commit_hash, &config)?;
 
     Ok(commit_hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn get_commit_rejects_unsafe_hashes() {
+        let dir = tempdir().unwrap();
+        let err = get_commit(dir.path(), "../HEAD").unwrap_err();
+        assert!(err.to_string().contains("unsafe object hash"));
+
+        let err = get_commit(dir.path(), "not-a-sha256").unwrap_err();
+        assert!(err.to_string().contains("unsafe object hash"));
+    }
 }

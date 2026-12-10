@@ -153,7 +153,7 @@ pub fn merge_precheck(
                 false,
             );
             drop(scratch_engine);
-            let _ = std::fs::remove_dir_all(&scratch_dir);
+            drop(scratch_dir);
             result
         }
     })?;
@@ -409,7 +409,7 @@ fn run_precheck(
             .or_insert(report);
     }
     drop(theirs_engine);
-    let _ = std::fs::remove_dir_all(&theirs_scratch_dir);
+    drop(theirs_scratch_dir);
 
     let conflicts = evaluate(
         &ours_changed,
@@ -659,23 +659,21 @@ fn build_scratch_engine_for_commit(
     repo_path: &Path,
     commit_hash: &str,
     config: &KgConfig,
-) -> Result<(kg::Engine, std::path::PathBuf)> {
-    let scratch_dir = std::env::temp_dir().join(format!(
-        "rusty-kg-precheck-{}-{}",
-        std::process::id(),
-        commit_hash
-    ));
-    let _ = std::fs::remove_dir_all(&scratch_dir);
-    let mut scratch_config = config.engine_config();
-    scratch_config.store_dir = scratch_dir.clone();
-    let mut scratch_engine = kg::Engine::open_with_config(root, scratch_config)?;
+) -> Result<(kg::Engine, tempfile::TempDir)> {
+    crate::path_check::validate_object_hash(commit_hash)?;
     let commit = crate::commit::get_commit(repo_path, commit_hash)?;
+    let scratch_dir = tempfile::Builder::new()
+        .prefix("rusty-kg-precheck-")
+        .tempdir()?;
+    let mut scratch_config = config.engine_config();
+    scratch_config.store_dir = scratch_dir.path().to_path_buf();
+    let mut scratch_engine = kg::Engine::open_with_config(root, scratch_config)?;
     let diff = super::changes::diff_trees(repo_path, None, &commit.tree)?;
-    let file_changes =
+    let change_set =
         super::changes::build_hook_changes(&scratch_engine, repo_path, &diff, &commit.tree)?;
     let req = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::PostCheckout)
         .with_commit(commit_hash)
-        .with_changes(file_changes);
+        .with_changes(change_set.changes);
     scratch_engine.run_hook(&req)?;
     Ok((scratch_engine, scratch_dir))
 }
@@ -1049,5 +1047,28 @@ mod tests {
             "save",
             "pub fn save(x: u32)"
         ));
+    }
+
+    #[test]
+    fn scratch_engine_rejects_unsafe_hash_and_cleans_up_on_drop() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn ok() {}\n");
+        let commit_hash = crate::commit::create_commit(&repo_path, "initial".to_string()).unwrap();
+
+        let config = KgConfig::default();
+        let err = build_scratch_engine_for_commit(dir.path(), &repo_path, "../escape", &config)
+            .err()
+            .expect("traversal hash must be rejected");
+        assert!(err.to_string().contains("unsafe object hash"));
+
+        let (engine, scratch_dir) =
+            build_scratch_engine_for_commit(dir.path(), &repo_path, &commit_hash, &config)
+                .unwrap();
+        let scratch_path = scratch_dir.path().to_path_buf();
+        assert!(scratch_path.exists());
+        drop(engine);
+        drop(scratch_dir);
+        assert!(!scratch_path.exists());
     }
 }

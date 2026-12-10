@@ -35,9 +35,10 @@ pub fn clone(url: &str, directory: Option<String>) -> Result<()> {
 
     println!("Cloning into '{}'...", target_dir_name);
 
-    // 3. Initialize an empty rusty repository
-    repository::init()?;
-    let repo_path = env::current_dir()?.join(".rusty");
+    // 3. Initialize an empty rusty repository. Use `init_at` so cloning does
+    // not create a starter `.rustyignore` that could collide with one from the
+    // remote tree during checkout.
+    let repo_path = repository::init_at(&env::current_dir()?)?;
 
     // 4. Add the 'origin' remote
     remote::add_remote(&repo_path, "origin", url)?;

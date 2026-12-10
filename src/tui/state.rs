@@ -1,16 +1,10 @@
 use anyhow::Result;
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 use crate::commit::get_commit;
-use crate::ignore::RustyIgnore;
-use crate::index::Index;
 use crate::merge::{self, MergeConflict, MergeState};
-use crate::objects;
-use crate::repository::get_head_commit;
-use crate::tree::load_tree_files;
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkingTreeStatus {
@@ -206,102 +200,17 @@ fn compute_working_tree_status(
         status.conflicts = state.conflicts.clone();
     }
 
-    let repo_root = match repo_path.parent().and_then(|p| p.canonicalize().ok()) {
-        Some(p) => p,
-        None => return status,
+    let report = match crate::status::collect_status(repo_path, false) {
+        Ok(report) => report,
+        Err(_) => return status,
     };
 
-    let index = match Index::load(repo_path) {
-        Ok(idx) => idx,
-        Err(_) => Index::new(),
-    };
-
-    let head_files: BTreeMap<String, String> = match get_head_commit(repo_path) {
-        Ok(Some(commit_hash)) => match get_commit(repo_path, &commit_hash) {
-            Ok(commit) => load_tree_files(repo_path, &commit.tree).unwrap_or_default(),
-            Err(_) => BTreeMap::new(),
-        },
-        _ => BTreeMap::new(),
-    };
-
-    let ignore = RustyIgnore::load(&repo_root);
-
-    let mut disk_files: BTreeMap<String, String> = BTreeMap::new();
-    let mut untracked_files: Vec<String> = Vec::new();
-
-    for entry in WalkDir::new(&repo_root) {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(_) => continue,
-        };
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-
-        let canonical = match path.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let rel_path = match canonical.strip_prefix(&repo_root) {
-            Ok(p) => p.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
-
-        if rel_path
-            .split('/')
-            .any(|c| c == ".rusty" || c == ".git" || c == "target")
-        {
-            continue;
-        }
-
-        let is_tracked = index.contains(&rel_path) || head_files.contains_key(&rel_path);
-
-        if is_tracked {
-            if let Ok(hash) = objects::hash_file(&canonical) {
-                disk_files.insert(rel_path, hash);
-            }
-        } else if !ignore.is_ignored(&rel_path, false) {
-            untracked_files.push(rel_path);
-        }
-    }
-
-    // Staged changes: HEAD vs Index
-    for (path, entry) in &index.entries {
-        match head_files.get(path) {
-            Some(head_hash) => {
-                if &entry.blob_hash != head_hash {
-                    status.staged_modified.push(path.clone());
-                }
-            }
-            None => {
-                status.staged_new.push(path.clone());
-            }
-        }
-    }
-
-    for path in head_files.keys() {
-        if !index.contains(path) {
-            status.staged_deleted.push(path.clone());
-        }
-    }
-
-    // Unstaged changes: Index vs Working Tree
-    for (path, entry) in &index.entries {
-        match disk_files.get(path) {
-            Some(disk_hash) => {
-                if disk_hash != &entry.blob_hash {
-                    status.unstaged_modified.push(path.clone());
-                }
-            }
-            None => {
-                status.unstaged_deleted.push(path.clone());
-            }
-        }
-    }
-
-    status.untracked = untracked_files;
+    status.staged_new = report.staged_new;
+    status.staged_modified = report.staged_modified;
+    status.staged_deleted = report.staged_deleted;
+    status.unstaged_modified = report.unstaged_modified;
+    status.unstaged_deleted = report.unstaged_deleted;
+    status.untracked = report.untracked;
 
     status
 }

@@ -8,6 +8,16 @@ pub fn init() -> Result<()> {
     let current_dir = std::env::current_dir()?;
     init_at(&current_dir)?;
 
+    // Starter rules for directories Rusty should never stage itself. Do not
+    // overwrite a file the user created before running `init`.
+    let ignore_path = current_dir.join(".rustyignore");
+    if !ignore_path.exists() {
+        fs::write(
+            &ignore_path,
+            "# Repository metadata and local tool stores.\n.rusty/\n.git/\n.kg/\n",
+        )?;
+    }
+
     println!(
         "Initialized empty Rusty repository in {}",
         PathBuf::from(".rusty").display()
@@ -18,8 +28,8 @@ pub fn init() -> Result<()> {
 
 /// Create the `.rusty` layout under `repo_root` and return the `.rusty` path.
 ///
-/// Kept separate from [`init`] so the TUI, clone, and tests can initialize an
-/// explicit directory without changing the process working directory.
+/// Kept separate from [`init`] so clone, hooks, and tests can initialize an
+/// explicit directory without the starter `.rustyignore` or init message.
 pub fn init_at(repo_root: &Path) -> Result<PathBuf> {
     let rusty_dir = repo_root.join(".rusty");
 
@@ -37,6 +47,13 @@ pub fn init_at(repo_root: &Path) -> Result<PathBuf> {
     fs::create_dir(rusty_dir.join("refs"))?;
     fs::create_dir(rusty_dir.join("refs").join("heads"))?;
     fs::create_dir(rusty_dir.join("refs").join("remotes"))?;
+
+    // Repository-local ignore rules, equivalent to `.git/info/exclude`.
+    fs::create_dir(rusty_dir.join("info"))?;
+    fs::write(
+        rusty_dir.join("info").join("exclude"),
+        "# Local ignore rules. Not shared with remotes.\n",
+    )?;
 
     fs::write(rusty_dir.join("HEAD"), "ref: refs/heads/main\n")?;
 

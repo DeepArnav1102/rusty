@@ -88,6 +88,14 @@ pub fn graph_base_tree(
     fallback.map(str::to_string)
 }
 
+/// Result of converting a [`TreeDiff`] into [`kg::FileChange`] items.
+#[cfg(feature = "knowledge-graph")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookChangeSet {
+    pub changes: Vec<kg::FileChange>,
+    pub skipped_non_utf8: Vec<String>,
+}
+
 /// Convert a `TreeDiff` into structured `kg::FileChange` items backed by
 /// committed blob contents from `new_tree` (never reading the working tree).
 #[cfg(feature = "knowledge-graph")]
@@ -96,11 +104,12 @@ pub fn build_hook_changes(
     repo_path: &Path,
     diff: &TreeDiff,
     new_tree: &str,
-) -> Result<Vec<kg::FileChange>> {
+) -> Result<HookChangeSet> {
     let new_files = load_tree_files(repo_path, new_tree)?;
     let mut changes = Vec::with_capacity(
         diff.added.len() + diff.modified.len() + diff.deleted.len(),
     );
+    let mut skipped_non_utf8 = Vec::new();
 
     for path in &diff.deleted {
         changes.push(kg::FileChange::deleted(path));
@@ -116,6 +125,7 @@ pub fn build_hook_changes(
             .ok_or_else(|| anyhow::anyhow!("missing blob for added path '{path}' in tree {new_tree}"))?;
         let bytes = crate::state::worktree::read_blob(repo_path, blob_hash)?;
         let Ok(content) = String::from_utf8(bytes) else {
+            skipped_non_utf8.push(path.clone());
             continue;
         };
         changes.push(kg::FileChange::added_with_content(path, content));
@@ -131,12 +141,42 @@ pub fn build_hook_changes(
             .ok_or_else(|| anyhow::anyhow!("missing blob for modified path '{path}' in tree {new_tree}"))?;
         let bytes = crate::state::worktree::read_blob(repo_path, blob_hash)?;
         let Ok(content) = String::from_utf8(bytes) else {
+            skipped_non_utf8.push(path.clone());
             continue;
         };
         changes.push(kg::FileChange::modified_with_content(path, content));
     }
 
-    Ok(changes)
+    Ok(HookChangeSet {
+        changes,
+        skipped_non_utf8,
+    })
+}
+
+/// Compare the engine's stored file hashes with the committed tree.
+///
+/// Only files the engine would index are compared; unsupported files are
+/// ignored. Also verifies that the store does not contain extra indexed files
+/// absent from `tree_hash`.
+#[cfg(feature = "knowledge-graph")]
+pub fn verify_tree_manifest(
+    engine: &kg::Engine,
+    repo_path: &Path,
+    tree_hash: &str,
+) -> Result<bool> {
+    let tree_files = load_tree_files(repo_path, tree_hash)?;
+    let mut supported_count = 0usize;
+    for (path, blob_hash) in tree_files {
+        if !engine.supports_path(&path) {
+            continue;
+        }
+        supported_count += 1;
+        match engine.stored_hash(&path)? {
+            Some(stored) if stored == blob_hash => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(engine.graph().stats().total_files == supported_count)
 }
 
 #[cfg(test)]
@@ -229,5 +269,73 @@ mod tests {
 
         assert_eq!(diff.modified, vec!["a.rs".to_string(), "z.rs".to_string()]);
         assert_eq!(diff.touched_paths(), diff.modified);
+    }
+
+    #[cfg(feature = "knowledge-graph")]
+    #[test]
+    fn verify_tree_manifest_detects_drift_and_matches_when_synced() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        let file = dir.path().join("lib.rs");
+        fs::write(&file, "pub fn one() {}\n").unwrap();
+        let mut index = crate::index::Index::load(&repo_path).unwrap();
+        let hash = crate::objects::hash_objects(&file, &repo_path).unwrap();
+        index.add("lib.rs".to_string(), hash);
+        index.save(&repo_path).unwrap();
+        let commit_hash = crate::commit::create_commit(&repo_path, "initial".to_string()).unwrap();
+        let commit = crate::commit::get_commit(&repo_path, &commit_hash).unwrap();
+
+        let config = super::super::config::KgConfig::default();
+        let mut engine = kg::Engine::open_with_config(dir.path(), config.engine_config()).unwrap();
+        assert!(verify_tree_manifest(&engine, &repo_path, &commit.tree).unwrap());
+
+        // Drift the store content relative to the committed tree.
+        fs::write(&file, "pub fn drifted() {}\n").unwrap();
+        engine.update_file("lib.rs").unwrap();
+        assert!(!verify_tree_manifest(&engine, &repo_path, &commit.tree).unwrap());
+    }
+
+    #[cfg(feature = "knowledge-graph")]
+    #[test]
+    fn build_hook_changes_records_non_utf8_without_dropping_silently() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        let good = dir.path().join("good.rs");
+        let bad = dir.path().join("bad.rs");
+        fs::write(&good, "pub fn good() {}\n").unwrap();
+        fs::write(&bad, [0xff, 0xfe, 0xfd]).unwrap();
+
+        let good_hash = crate::objects::hash_objects(&good, &repo_path).unwrap();
+        let bad_hash = crate::objects::hash_objects(&bad, &repo_path).unwrap();
+        let tree = Tree {
+            entries: vec![
+                TreeEntry {
+                    name: "good.rs".to_string(),
+                    object_hash: good_hash,
+                    object_type: "blob".to_string(),
+                },
+                TreeEntry {
+                    name: "bad.rs".to_string(),
+                    object_hash: bad_hash,
+                    object_type: "blob".to_string(),
+                },
+            ],
+        };
+        let tree_data = serde_json::to_vec(&tree).unwrap();
+        let tree_hash = hex::encode(Sha256::digest(&tree_data));
+        fs::write(
+            repo_path.join("objects").join("trees").join(&tree_hash),
+            tree_data,
+        )
+        .unwrap();
+
+        let diff = diff_trees(&repo_path, None, &tree_hash).unwrap();
+        let config = super::super::config::KgConfig::default();
+        let engine = kg::Engine::open_with_config(dir.path(), config.engine_config()).unwrap();
+        let change_set = build_hook_changes(&engine, &repo_path, &diff, &tree_hash).unwrap();
+
+        assert_eq!(change_set.skipped_non_utf8, vec!["bad.rs".to_string()]);
+        assert_eq!(change_set.changes.len(), 1);
+        assert_eq!(change_set.changes[0].path, "good.rs");
     }
 }

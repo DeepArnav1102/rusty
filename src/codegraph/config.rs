@@ -122,6 +122,23 @@ impl KgConfig {
             ..kg::EngineConfig::default()
         }
     }
+
+    /// Return the resolved enforcement policy for hooks and checks.
+    pub fn policy(&self) -> Policy {
+        Policy {
+            enabled: self.enabled,
+            required: self.required,
+            strict: self.semantic_check == SemanticCheck::Strict,
+        }
+    }
+}
+
+/// Resolved enforcement policy for knowledge-graph hooks and checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    pub enabled: bool,
+    pub required: bool,
+    pub strict: bool,
 }
 
 /// Per-invocation CLI overrides. CLI values win over environment and file.
@@ -137,6 +154,7 @@ pub struct CliOverrides {
 pub struct EnvOverrides {
     pub enabled: Option<bool>,
     pub required: Option<bool>,
+    pub enforce_required: bool,
     pub store_dir: Option<PathBuf>,
 }
 
@@ -147,12 +165,16 @@ impl EnvOverrides {
         Self {
             enabled: env_bool("RUSTY_KG"),
             required: env_bool("RUSTY_KG_REQUIRED"),
+            enforce_required: env_bool("RUSTY_KG_ENFORCE_REQUIRED").unwrap_or(false),
             store_dir: std::env::var_os("RUSTY_KG_STORE_DIR").map(PathBuf::from),
         }
     }
 }
 
 /// Apply overrides in precedence order: CLI > env > file > default.
+///
+/// When `RUSTY_KG_ENFORCE_REQUIRED=1` is set in CI and `required = true`,
+/// `--no-graph` and `RUSTY_KG=0` cannot bypass graph enforcement.
 pub fn resolve_config(cli: CliOverrides, env: EnvOverrides, file: KgConfig) -> KgConfig {
     let mut config = file;
     if let Some(enabled) = env.enabled {
@@ -175,11 +197,14 @@ pub fn resolve_config(cli: CliOverrides, env: EnvOverrides, file: KgConfig) -> K
         );
         config.store_dir = PathBuf::from(".rusty/kg");
     }
-    if cli.no_graph {
+    if env.enforce_required && config.required {
+        // CI enforcement: `required = true` cannot be bypassed by `--no-graph` or `RUSTY_KG=0`.
+        config.enabled = true;
+    } else if cli.no_graph {
         config.enabled = false;
-    } else if config.required {
+    } else if config.required && env.enabled.is_none() {
         // `required = true` in repo config implies graph checks are enabled
-        // unless explicitly bypassed locally via `--no-graph`.
+        // unless explicitly bypassed by `--no-graph` or `RUSTY_KG=0`.
         config.enabled = true;
     }
     if let Some(semantic_check) = cli.semantic_check {
@@ -215,11 +240,128 @@ pub fn cli_overrides() -> CliOverrides {
 
 /// Effective settings for a VCS operation: file + environment + CLI.
 pub fn requested_config(repo_path: &Path) -> KgConfig {
-    resolve_config(
+    let mut config = resolve_config(
         cli_overrides(),
         EnvOverrides::from_env(),
         KgConfig::load(repo_path),
-    )
+    );
+    contain_store_dir(repo_path, &mut config);
+    config
+}
+
+fn resolve_existing_prefix(path: &Path) -> std::io::Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = path.to_path_buf();
+    while !current.exists() {
+        let Some(name) = current.file_name() else {
+            break;
+        };
+        if name == ".." {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "parent traversal in non-existent path suffix",
+            ));
+        }
+        missing.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            break;
+        };
+        current = parent.to_path_buf();
+    }
+    let mut resolved = fs::canonicalize(&current)?;
+    for part in missing.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+fn normalize_slashes_for_overlap(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let trimmed = normalized.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        trimmed.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
+fn paths_overlap(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    a == b
+        || a.starts_with(&format!("{b}/"))
+        || b.starts_with(&format!("{a}/"))
+}
+
+/// Ensure `config.store_dir` stays canonically inside the repository root and
+/// does not overlap any tracked files.
+pub(crate) fn contain_store_dir(repo_path: &Path, config: &mut KgConfig) {
+    let root = repo_path.parent().unwrap_or(repo_path);
+    let Ok(canonical_root) = fs::canonicalize(root) else {
+        if config.store_dir.is_absolute() {
+            eprintln!(
+                "warning: ignoring unsafe absolute kg.store_dir '{}'; using .rusty/kg",
+                config.store_dir.display()
+            );
+            config.store_dir = PathBuf::from(".rusty/kg");
+        }
+        return;
+    };
+
+    let candidate = if config.store_dir.is_absolute() {
+        config.store_dir.clone()
+    } else {
+        canonical_root.join(&config.store_dir)
+    };
+
+    let Ok(resolved) = resolve_existing_prefix(&candidate) else {
+        eprintln!(
+            "warning: ignoring invalid kg.store_dir '{}'; using .rusty/kg",
+            config.store_dir.display()
+        );
+        config.store_dir = PathBuf::from(".rusty/kg");
+        return;
+    };
+
+    let Ok(relative) = resolved.strip_prefix(&canonical_root) else {
+        eprintln!(
+            "warning: ignoring kg.store_dir '{}' outside repository root; using .rusty/kg",
+            config.store_dir.display()
+        );
+        config.store_dir = PathBuf::from(".rusty/kg");
+        return;
+    };
+
+    if relative.as_os_str().is_empty() {
+        eprintln!(
+            "warning: ignoring kg.store_dir '{}' pointing at repository root; using .rusty/kg",
+            config.store_dir.display()
+        );
+        config.store_dir = PathBuf::from(".rusty/kg");
+        return;
+    }
+
+    let store_rel = normalize_slashes_for_overlap(relative);
+    if let Ok(index) = crate::index::Index::load(repo_path) {
+        let overlaps = index.entries.keys().any(|tracked| {
+            let tracked_norm = normalize_slashes_for_overlap(Path::new(tracked));
+            paths_overlap(&tracked_norm, &store_rel)
+        });
+        if overlaps {
+            eprintln!(
+                "warning: ignoring kg.store_dir '{}' overlapping tracked files; using .rusty/kg",
+                config.store_dir.display()
+            );
+            config.store_dir = PathBuf::from(".rusty/kg");
+            return;
+        }
+    }
+
+    config.store_dir = relative.to_path_buf();
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -315,6 +457,7 @@ mod tests {
             enabled: Some(false),
             required: Some(true),
             store_dir: Some(PathBuf::from(".other/kg")),
+            ..EnvOverrides::default()
         };
 
         let resolved = resolve_config(CliOverrides::default(), env, file);
@@ -383,6 +526,166 @@ mod tests {
         assert_eq!(
             engine.ignore_filenames,
             vec![".kgignore".to_string(), ".rustyignore".to_string()]
+        );
+    }
+
+    #[test]
+    fn contain_store_dir_rejects_outside_absolute_and_root_paths() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        let outside = tempdir().unwrap();
+
+        let mut cfg = KgConfig {
+            store_dir: outside.path().join("evil-kg"),
+            ..KgConfig::default()
+        };
+        contain_store_dir(&repo_path, &mut cfg);
+        assert_eq!(cfg.store_dir, PathBuf::from(".rusty/kg"));
+
+        let mut root_cfg = KgConfig {
+            store_dir: PathBuf::from("."),
+            ..KgConfig::default()
+        };
+        contain_store_dir(&repo_path, &mut root_cfg);
+        assert_eq!(root_cfg.store_dir, PathBuf::from(".rusty/kg"));
+    }
+
+    #[test]
+    fn contain_store_dir_normalizes_inside_absolute_path() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+
+        let mut cfg = KgConfig {
+            store_dir: dir.path().join(".").join(".rusty").join("custom-kg"),
+            ..KgConfig::default()
+        };
+        contain_store_dir(&repo_path, &mut cfg);
+        assert_eq!(cfg.store_dir, PathBuf::from(".rusty").join("custom-kg"));
+    }
+
+    #[test]
+    fn contain_store_dir_rejects_tracked_file_overlap() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        let src_file = dir.path().join("src").join("lib.rs");
+        fs::create_dir_all(src_file.parent().unwrap()).unwrap();
+        fs::write(&src_file, "pub fn ok() {}\n").unwrap();
+        let mut index = crate::index::Index::load(&repo_path).unwrap();
+        let hash = crate::objects::hash_objects(&src_file, &repo_path).unwrap();
+        index.add("src/lib.rs".to_string(), hash);
+        index.save(&repo_path).unwrap();
+
+        let mut cfg = KgConfig {
+            store_dir: PathBuf::from("src"),
+            ..KgConfig::default()
+        };
+        contain_store_dir(&repo_path, &mut cfg);
+        assert_eq!(cfg.store_dir, PathBuf::from(".rusty/kg"));
+    }
+
+    #[test]
+    fn contain_store_dir_rejects_symlink_escape_when_supported() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        let outside = tempdir().unwrap();
+        let link_path = dir.path().join("escape_link");
+
+        #[cfg(unix)]
+        let link_res = std::os::unix::fs::symlink(outside.path(), &link_path);
+        #[cfg(windows)]
+        let link_res = std::os::windows::fs::symlink_dir(outside.path(), &link_path);
+
+        if let Err(err) = link_res {
+            if err.kind() == std::io::ErrorKind::PermissionDenied
+                || err.raw_os_error() == Some(1314)
+            {
+                return;
+            }
+            panic!("unexpected symlink error: {err}");
+        }
+
+        let mut cfg = KgConfig {
+            store_dir: PathBuf::from("escape_link/kg"),
+            ..KgConfig::default()
+        };
+        contain_store_dir(&repo_path, &mut cfg);
+        assert_eq!(cfg.store_dir, PathBuf::from(".rusty/kg"));
+    }
+
+    #[test]
+    fn enforce_required_blocks_bypass_when_required_and_preserves_local_escape() {
+        let required_file = KgConfig {
+            required: true,
+            ..KgConfig::default()
+        };
+
+        // Local dev: `--no-graph` bypasses `required` when CI enforcement is off.
+        let local = resolve_config(
+            CliOverrides {
+                no_graph: true,
+                semantic_check: None,
+            },
+            EnvOverrides::default(),
+            required_file.clone(),
+        );
+        assert!(!local.policy().enabled);
+
+        // CI mode: `RUSTY_KG_ENFORCE_REQUIRED=1` blocks `--no-graph` and `RUSTY_KG=0`.
+        let ci_cli = resolve_config(
+            CliOverrides {
+                no_graph: true,
+                semantic_check: None,
+            },
+            EnvOverrides {
+                enforce_required: true,
+                ..EnvOverrides::default()
+            },
+            required_file.clone(),
+        );
+        assert!(ci_cli.policy().enabled);
+        assert!(ci_cli.policy().required);
+
+        let ci_env = resolve_config(
+            CliOverrides::default(),
+            EnvOverrides {
+                enabled: Some(false),
+                enforce_required: true,
+                ..EnvOverrides::default()
+            },
+            required_file,
+        );
+        assert!(ci_env.policy().enabled);
+
+        // Non-required repo can still opt out even when `enforce_required` is set.
+        let optional = resolve_config(
+            CliOverrides {
+                no_graph: true,
+                semantic_check: None,
+            },
+            EnvOverrides {
+                enforce_required: true,
+                ..EnvOverrides::default()
+            },
+            KgConfig::default(),
+        );
+        assert!(!optional.policy().enabled);
+    }
+
+    #[test]
+    fn policy_reflects_enabled_required_and_strict() {
+        let cfg = KgConfig {
+            enabled: true,
+            required: true,
+            semantic_check: SemanticCheck::Strict,
+            ..KgConfig::default()
+        };
+        assert_eq!(
+            cfg.policy(),
+            Policy {
+                enabled: true,
+                required: true,
+                strict: true,
+            }
         );
     }
 }

@@ -1,18 +1,20 @@
-use crate::ignore::RustyIgnore;
+use crate::ignore::{IgnoreConfig, IgnoreEngine};
 use crate::index::Index;
 use crate::merge::MergeState;
 use crate::objects;
 use anyhow::{Context, Result};
+use std::collections::BTreeSet;
 use std::path::Path;
-use walkdir::WalkDir;
 
-pub fn add_file(file_path: &Path, repo_path: &Path) -> Result<()> {
+pub fn add_file(file_path: &Path, repo_path: &Path, force: bool) -> Result<()> {
     let repo_root = repo_path
         .parent()
         .context("Invalid repository path")?
         .canonicalize()?;
 
-    let ignore = RustyIgnore::load(&repo_root);
+    let mut config = IgnoreConfig::load(repo_path);
+    config.use_ignore = !force;
+    let mut ignore = IgnoreEngine::load(&repo_root, &config);
     let mut index = Index::load(repo_path)?;
 
     // Load MERGE_STATE if a merge is in progress.
@@ -43,35 +45,28 @@ pub fn add_file(file_path: &Path, repo_path: &Path) -> Result<()> {
                     .replace('\\', "/")
             };
 
-            // 1. Walk working tree to stage added / modified files.
-            for entry in WalkDir::new(&canonical_target) {
-                let entry = entry?;
-                let path = entry.path();
+            if !rel_dir.is_empty() && IgnoreEngine::is_internal_path(&rel_dir) {
+                anyhow::bail!("Cannot add internal repository files");
+            }
+            if !rel_dir.is_empty() && ignore.is_ignored(&rel_dir, true) {
+                anyhow::bail!("{}", ignored_message(&rel_dir));
+            }
 
-                if !path.is_file() {
-                    continue;
+            // Untracked files follow ignore rules; tracked files stay tracked even
+            // when they now match an ignore rule.
+            let mut candidates: BTreeSet<String> =
+                ignore.discover(&canonical_target)?.into_iter().collect();
+            for path in index.entries.keys() {
+                if in_scope(path, &rel_dir) && repo_root.join(path).is_file() {
+                    candidates.insert(path.clone());
                 }
+            }
 
-                let canonical = match path.canonicalize() {
-                    Ok(c) => c,
-                    Err(_) => continue,
+            for rel_path in candidates {
+                let canonical = match repo_root.join(&rel_path).canonicalize() {
+                    Ok(path) if path.starts_with(&repo_root) => path,
+                    _ => continue,
                 };
-
-                let rel_path = canonical
-                    .strip_prefix(&repo_root)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-
-                // Hardcoded internal ignores.
-                if rel_path.split('/').any(|c| c == ".rusty" || c == ".git") {
-                    continue;
-                }
-
-                // If not already tracked, respect .rustyignore.
-                if !index.contains(&rel_path) && ignore.is_ignored(&rel_path, false) {
-                    continue;
-                }
-
                 let blob_hash = objects::hash_objects(&canonical, repo_path)?;
                 index.add(rel_path.clone(), blob_hash);
 
@@ -84,21 +79,12 @@ pub fn add_file(file_path: &Path, repo_path: &Path) -> Result<()> {
                 added_count += 1;
             }
 
-            // 2. Stage deletions: remove tracked files in this directory
-            //    that no longer exist on disk.
+            // Stage deletions: remove tracked files in this directory that no
+            // longer exist on disk.
             let mut to_remove = Vec::new();
             for path in index.entries.keys() {
-                let in_scope = if rel_dir.is_empty() {
-                    true
-                } else {
-                    path == &rel_dir || path.starts_with(&format!("{}/", rel_dir))
-                };
-
-                if in_scope {
-                    let disk_path = repo_root.join(path);
-                    if !disk_path.exists() {
-                        to_remove.push(path.clone());
-                    }
+                if in_scope(path, &rel_dir) && !repo_root.join(path).exists() {
+                    to_remove.push(path.clone());
                 }
             }
 
@@ -120,16 +106,11 @@ pub fn add_file(file_path: &Path, repo_path: &Path) -> Result<()> {
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            if rel_path.split('/').any(|c| c == ".rusty" || c == ".git") {
+            if IgnoreEngine::is_internal_path(&rel_path) {
                 anyhow::bail!("Cannot add internal repository files");
             }
-
             if !index.contains(&rel_path) && ignore.is_ignored(&rel_path, false) {
-                println!(
-                    "The following path is ignored by .rustyignore:\n  {}",
-                    rel_path
-                );
-                return Ok(());
+                anyhow::bail!("{}", ignored_message(&rel_path));
             }
 
             let blob_hash = objects::hash_objects(&canonical_target, repo_path)?;
@@ -189,4 +170,15 @@ pub fn add_file(file_path: &Path, repo_path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn in_scope(path: &str, rel_dir: &str) -> bool {
+    rel_dir.is_empty() || path == rel_dir || path.starts_with(&format!("{}/", rel_dir))
+}
+
+fn ignored_message(path: &str) -> String {
+    format!(
+        "The following path is ignored by an ignore rule:\n  {}\nUse 'rusty add -f {}' to force.",
+        path, path
+    )
 }

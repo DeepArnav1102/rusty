@@ -764,6 +764,7 @@ mod tests {
                 status: ChangeStatus::Renamed,
                 path: "src/core.rs".to_string(),
                 old_path: Some("src/lib.rs".to_string()),
+                content: None,
             },
             &mut report,
         );

@@ -83,16 +83,24 @@ fn main() -> Result<()> {
             println!("Hash = {}", hash);
         }
 
-        Commands::Add { file } => {
+        Commands::Add { file, force } => {
             let repo_path = find_repo_path()?;
 
-            add::add_file(&PathBuf::from(file), &repo_path)?;
+            add::add_file(&PathBuf::from(file), &repo_path, force)?;
         }
 
-        Commands::Status => {
+        Commands::Status { ignored } => {
             let repo_path = find_repo_path()?;
 
-            status::check_status(&repo_path)?;
+            status::check_status(&repo_path, ignored)?;
+        }
+
+        Commands::CheckIgnore { verbose, paths } => {
+            let repo_path = find_repo_path()?;
+
+            if !ignore::check_ignore(&repo_path, &paths, verbose)? {
+                std::process::exit(1);
+            }
         }
 
         Commands::WriteTree => {
@@ -171,11 +179,19 @@ fn main() -> Result<()> {
 
             checkout::checkout(&repo_path, &branch)?;
         }
-        Commands::Rm { cached, path } => {
+        Commands::Rm {
+            cached,
+            recursive,
+            path,
+        } => {
             let repo_path = find_repo_path()?;
 
             if cached {
-                rm::rm_cached(&path, &repo_path)?;
+                if recursive {
+                    rm::rm_cached_recursive(&path, &repo_path)?;
+                } else {
+                    rm::rm_cached(&path, &repo_path)?;
+                }
             } else {
                 anyhow::bail!("only 'rm --cached' is currently supported");
             }
@@ -297,7 +313,9 @@ fn main() -> Result<()> {
 
             match command {
                 cli::GraphCommands::Init => codegraph::run_graph_init(&repo_path)?,
-                cli::GraphCommands::Status { stats } => codegraph::run_status(&repo_path, stats)?,
+                cli::GraphCommands::Status { stats, json } => {
+                    codegraph::run_status(&repo_path, stats, json)?
+                }
                 cli::GraphCommands::Index { no_ignore } => {
                     codegraph::run_index(&repo_path, no_ignore)?
                 }

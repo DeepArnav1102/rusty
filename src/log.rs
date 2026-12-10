@@ -564,13 +564,14 @@ mod tests {
         )
         .unwrap();
 
+        let c1_hash = "c".repeat(64);
         let c1 = Commit {
             tree: "t1".to_string(),
             message: "first".to_string(),
             parents: vec![],
         };
         fs::write(
-            repo_path.join("objects").join("commits").join("c1"),
+            repo_path.join("objects").join("commits").join(&c1_hash),
             serde_json::to_vec(&c1).unwrap(),
         )
         .unwrap();
@@ -578,7 +579,7 @@ mod tests {
         let c2 = Commit {
             tree: "t2".to_string(),
             message: "second".to_string(),
-            parents: vec!["c1".to_string()],
+            parents: vec![c1_hash],
         };
 
         let changes = get_commit_changes(repo_path, &c2).unwrap();
@@ -646,13 +647,14 @@ mod tests {
         )
         .unwrap();
 
+        let c1_hash = "c".repeat(64);
         let c1 = Commit {
             tree: "t1".to_string(),
             message: "first".to_string(),
             parents: vec![],
         };
         fs::write(
-            repo_path.join("objects").join("commits").join("c1"),
+            repo_path.join("objects").join("commits").join(&c1_hash),
             serde_json::to_vec(&c1).unwrap(),
         )
         .unwrap();
@@ -660,7 +662,7 @@ mod tests {
         let c2 = Commit {
             tree: "t2".to_string(),
             message: "second".to_string(),
-            parents: vec!["c1".to_string()],
+            parents: vec![c1_hash],
         };
 
         let (added, deleted) = get_commit_line_stats(repo_path, &c2).unwrap();

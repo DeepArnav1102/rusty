@@ -1,0 +1,7 @@
+# Repository metadata and local tool stores.
+.rusty/
+.git/
+.kg/
+
+*.md
+!README.md

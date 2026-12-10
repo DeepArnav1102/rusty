@@ -179,14 +179,48 @@ rusty write-tree
 rusty add <file-path>
 rusty add .
 
-# Unstage a file from the index without deleting it from disk
+# Stage ignored files anyway
+rusty add -f <file-path>
+
+# Unstage a file (or an ignored directory) from the index without deleting it
 rusty rm --cached <file-path>
+rusty rm --cached -r target/
 
 # Commit staged changes
 rusty commit -m "feat: implement distributed authentication"
 
 # View commit history
 rusty log
+```
+
+#### Ignore rules
+
+`.rustyignore` uses `.gitignore` syntax: `*`/`**`/`?`, character classes, `!` negation,
+anchoring, trailing-slash directory rules, and last-match-wins. Rules are read from
+`.rustyignore` files in the repository root and every subdirectory, then
+`.rusty/info/exclude`, then the user-global `~/.rusty/ignore`. Nested files override
+shallower ones. Tracked files are never hidden or untracked automatically: remove them
+explicitly with `rusty rm --cached` and commit.
+
+```bash
+# Show untracked, modified, and staged files (ignored paths omitted)
+rusty status
+
+# Also list ignored paths and tracked files matching an ignore rule
+rusty status --ignored
+
+# Show the file and pattern responsible for ignoring a path
+rusty check-ignore -v <file-path>
+```
+
+`rusty add` skips ignored untracked paths; explicitly adding one fails unless `-f` is
+given. `rusty init` creates a starter `.rustyignore` (if one does not already exist)
+containing `.rusty/`, `.git/`, and `.kg/`; it deliberately leaves `.gitignore` trackable.
+`.gitignore` files are honored by default for compatibility; turn that off and
+set the global ignore file in `.rusty/config`:
+
+```json
+{ "ignore": { "honor_gitignore": false, "global_file": "~/.rusty/ignore" } }
 ```
 
 ### 3. Branching, Switching & Merging
