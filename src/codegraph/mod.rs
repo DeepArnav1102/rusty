@@ -683,6 +683,7 @@ fn output_format(
 
     match format {
         Some(GraphFormat::Compact) => kg::OutputFormat::Compact,
+        Some(GraphFormat::Llm) => kg::OutputFormat::LlmCompact,
         Some(GraphFormat::Json) => kg::OutputFormat::Json,
         Some(GraphFormat::Mermaid) => kg::OutputFormat::Mermaid,
         Some(GraphFormat::Dot) => kg::OutputFormat::Dot,
@@ -694,6 +695,7 @@ fn output_format(
 #[cfg(feature = "knowledge-graph")]
 fn mcp_format(format: crate::cli::GraphMcpFormat) -> kg::OutputFormat {
     match format {
+        crate::cli::GraphMcpFormat::Llm => kg::OutputFormat::LlmCompact,
         crate::cli::GraphMcpFormat::Compact => kg::OutputFormat::Compact,
         crate::cli::GraphMcpFormat::Json => kg::OutputFormat::Json,
     }

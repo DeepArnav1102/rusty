@@ -256,7 +256,7 @@ pub enum GraphCommands {
         #[arg(long, default_value_t = 200)]
         max_nodes: usize,
         /// Default tool output format
-        #[arg(long, value_enum, default_value_t = GraphMcpFormat::Compact)]
+        #[arg(long, value_enum, default_value_t = GraphMcpFormat::Llm)]
         format: GraphMcpFormat,
     },
 }
@@ -265,6 +265,7 @@ pub enum GraphCommands {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum GraphFormat {
     Compact,
+    Llm,
     Json,
     Mermaid,
     Dot,
@@ -274,6 +275,7 @@ pub enum GraphFormat {
 /// Formats accepted by `rusty graph mcp`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum GraphMcpFormat {
+    Llm,
     Compact,
     Json,
 }

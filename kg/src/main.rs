@@ -163,7 +163,7 @@ enum Commands {
         #[arg(long, default_value_t = 200)]
         max_nodes: usize,
         /// Default tool output format
-        #[arg(long, value_enum, default_value_t = McpFormatArg::Compact)]
+        #[arg(long, value_enum, default_value_t = McpFormatArg::Llm)]
         format: McpFormatArg,
         /// Tracing filter; logs go to stderr
         #[arg(long, default_value = "info")]
@@ -173,6 +173,7 @@ enum Commands {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum McpFormatArg {
+    Llm,
     Compact,
     Json,
 }
@@ -180,6 +181,7 @@ enum McpFormatArg {
 impl From<McpFormatArg> for OutputFormat {
     fn from(value: McpFormatArg) -> Self {
         match value {
+            McpFormatArg::Llm => OutputFormat::LlmCompact,
             McpFormatArg::Compact => OutputFormat::Compact,
             McpFormatArg::Json => OutputFormat::Json,
         }
@@ -294,6 +296,7 @@ enum QueryCommands {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum FormatArg {
     Compact,
+    Llm,
     Json,
     Mermaid,
     Dot,
@@ -304,6 +307,7 @@ impl From<FormatArg> for OutputFormat {
     fn from(value: FormatArg) -> Self {
         match value {
             FormatArg::Compact => OutputFormat::Compact,
+            FormatArg::Llm => OutputFormat::LlmCompact,
             FormatArg::Json => OutputFormat::Json,
             FormatArg::Mermaid => OutputFormat::Mermaid,
             FormatArg::Dot => OutputFormat::Dot,

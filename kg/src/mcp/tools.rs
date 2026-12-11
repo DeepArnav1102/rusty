@@ -20,7 +20,7 @@ pub struct ToolConfig {
 impl Default for ToolConfig {
     fn default() -> Self {
         Self {
-            default_format: OutputFormat::Compact,
+            default_format: OutputFormat::LlmCompact,
             max_nodes: crate::mcp::protocol::DEFAULT_MAX_NODES,
         }
     }
@@ -88,7 +88,7 @@ pub fn tool_definitions() -> Value {
                     "format": {
                         "type": "string",
                         "enum": ["compact", "llm", "json"],
-                        "default": "compact",
+                        "default": "llm",
                         "description": "Output format. Prefer llm or compact for prompts and json for programmatic use."
                     },
                     "token_budget": {
@@ -140,7 +140,7 @@ pub fn tool_definitions() -> Value {
                     "format": {
                         "type": "string",
                         "enum": ["compact", "llm", "json", "mermaid"],
-                        "default": "compact",
+                        "default": "llm",
                         "description": "Output format. Prefer llm or compact for prompts and json for programmatic use."
                     },
                     "token_budget": {
@@ -195,7 +195,7 @@ pub fn tool_definitions() -> Value {
                     "format": {
                         "type": "string",
                         "enum": ["compact", "llm", "json", "markdown"],
-                        "default": "compact",
+                        "default": "llm",
                         "description": "Output format."
                     },
                     "token_budget": {
@@ -281,8 +281,8 @@ pub fn tool_definitions() -> Value {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["compact", "json", "mermaid"],
-                        "default": "compact",
+                        "enum": ["compact", "llm", "json", "mermaid"],
+                        "default": "llm",
                         "description": "Output format."
                     },
                     "token_budget": {
@@ -1670,7 +1670,7 @@ mod tests {
         let query = engine.query();
         let overview = call(&query, "kg_get_overview", None, &config());
         assert!(!overview.is_error, "{}", overview.text);
-        assert!(overview.text.contains("OVERVIEW:"));
+        assert!(overview.text.contains("overview "));
 
         let symbol = call(
             &query,

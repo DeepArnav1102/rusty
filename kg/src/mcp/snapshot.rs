@@ -234,6 +234,12 @@ impl Snapshot {
                         });
                     let stale = store.is_stale().unwrap_or(false)
                         || self.store_dir.join("STALE").is_file();
+                    drop(store);
+                    // Re-read metadata after closing redb because opening/closing redb on
+                    // Windows can update graph.redb's mtime even when no writes occurred.
+                    let (modified, len) = fs::metadata(&self.graph_path)
+                        .map(|meta| (meta.modified().unwrap_or(modified), meta.len()))
+                        .unwrap_or((modified, len));
                     let state = format!(
                         "{:x}-{len}",
                         modified
@@ -241,7 +247,6 @@ impl Snapshot {
                             .map(|duration| duration.as_nanos())
                             .unwrap_or(0)
                     );
-                    drop(store);
                     return Ok(CachedGraph {
                         graph,
                         repo_name,
