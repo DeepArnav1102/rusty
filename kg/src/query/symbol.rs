@@ -113,15 +113,30 @@ fn resolve_internal(graph: &MemoryGraph, query: &str) -> Result<Vec<NodeIndex>, 
         return Ok(graph.get_node_index(&uri).into_iter().collect());
     }
 
+    // 1b. Short symbol ID (`sym:ab12cd34`).
+    if trimmed.starts_with("sym:") && !trimmed.starts_with("sym://") {
+        let mut matches = Vec::new();
+        for idx in graph.graph().node_indices() {
+            if let Some(node) = graph.get_node(idx)
+                && super::serializers::short_symbol_id(node.uri().as_str()) == trimmed
+            {
+                matches.push(idx);
+            }
+        }
+        return Ok(matches);
+    }
+
     let name_query = NameQuery::parse(trimmed);
     if name_query.name.is_empty() {
         return Ok(Vec::new());
     }
 
     // 2. Qualified suffix (scope components plus name, with optional repo prefix).
+    // Every match must share `name_query.name`, so narrow via `name_index` instead
+    // of scanning the full graph.
     if name_query.is_qualified() {
         let mut matches = Vec::new();
-        for idx in graph.graph().node_indices() {
+        for idx in graph.find_nodes_by_name(&name_query.name).iter().copied() {
             if let Some(node) = graph.get_node(idx)
                 && node_matches(node, &name_query)
             {

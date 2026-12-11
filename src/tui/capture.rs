@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::io::Write;
 
 /// Safely captures standard output during the execution of closure `f`.

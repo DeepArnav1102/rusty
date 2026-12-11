@@ -235,7 +235,17 @@ impl Server {
                         ..QueryConfig::default()
                     },
                 );
-                tools::call(&engine, name, arguments, &self.tool_config)
+                let outcome = tools::call_with_state(
+                    &engine,
+                    name,
+                    arguments,
+                    &self.tool_config,
+                    Some(tools::SnapshotState {
+                        state: &cached.state,
+                        stale: cached.stale,
+                    }),
+                );
+                outcome
             }
             Err(SnapshotError::Busy) => {
                 ToolOutcome::error("knowledge graph store is busy; retry the tool call")
@@ -253,6 +263,7 @@ fn is_known_tool(name: &str) -> bool {
         "kg_get_overview"
             | "kg_query_neighborhood"
             | "kg_blast_radius"
+            | "kg_diff_impact"
             | "kg_find_callers"
             | "kg_callchain"
             | "kg_get_symbol"
@@ -282,6 +293,10 @@ fn tool_result(outcome: ToolOutcome, modern: bool) -> Value {
     if let Some(structured) = outcome.structured {
         object.insert("structuredContent".to_string(), structured);
     }
+    object.insert(
+        "_meta".to_string(),
+        json!({ "token_estimate": outcome.token_estimate }),
+    );
     if modern {
         object.insert("resultType".to_string(), json!("complete"));
     }
@@ -419,7 +434,7 @@ mod tests {
             MODERN_PROTOCOL_VERSION
         );
         assert_eq!(responses[0]["result"]["resultType"], "complete");
-        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 7);
         assert_eq!(responses[2]["result"]["resultType"], "complete");
         assert_eq!(responses[2]["result"]["isError"], false);
     }
@@ -438,7 +453,7 @@ mod tests {
         assert_eq!(responses.len(), 2);
         assert_eq!(responses[0]["result"]["protocolVersion"], "2025-06-18");
         assert!(responses[0]["result"].get("resultType").is_none());
-        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 7);
         assert!(responses[1]["result"].get("resultType").is_none());
     }
 

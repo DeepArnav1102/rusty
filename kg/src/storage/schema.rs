@@ -31,7 +31,7 @@ use crate::persistence::{CodecError, ValidateRecord, decode_record, encode_recor
 /// This is intentionally separate from the record [`crate::persistence::SCHEMA_VERSION`]:
 /// the record envelope describes one value, while this version describes the
 /// set of tables and their metadata. Bump it when a migration is required.
-pub const STORAGE_SCHEMA_VERSION: u32 = 1;
+pub const STORAGE_SCHEMA_VERSION: u32 = 2;
 
 /// Metadata key holding the physical schema version.
 pub const META_SCHEMA_VERSION: &str = "schema_version";
@@ -44,6 +44,8 @@ pub const META_GRAPH_STALE: &str = "graph_stale";
 
 pub(crate) const TABLE_NODES: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.nodes");
 pub(crate) const TABLE_EDGES: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.edges");
+pub(crate) const TABLE_NODE_EDGES: TableDefinition<(&str, &str), ()> =
+    TableDefinition::new("kg.node_edges");
 pub(crate) const TABLE_FILE_INDEX: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.files");
 pub(crate) const TABLE_META: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.meta");
 

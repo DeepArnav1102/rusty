@@ -147,7 +147,7 @@ pub(crate) fn update_file(
         }
     }
 
-    let backup = graph.clone();
+    let undo = capture_file_undo(graph, file_path)?;
     let applied = apply_extraction(
         graph,
         linker,
@@ -161,8 +161,7 @@ pub(crate) fn update_file(
     let (resolution, enrichment, edges) = match applied {
         Ok(value) => value,
         Err(error) => {
-            *graph = backup;
-            *scope_index = ScopeIndex::build(graph);
+            let _ = restore_file_undo(graph, scope_index, file_path, undo);
             return Err(error);
         }
     };
@@ -182,8 +181,7 @@ pub(crate) fn update_file(
     let write = match store.write_batch(&batch) {
         Ok(report) => report,
         Err(error) => {
-            *graph = backup;
-            *scope_index = ScopeIndex::build(graph);
+            let _ = restore_file_undo(graph, scope_index, file_path, undo);
             return Err(error.into());
         }
     };
@@ -200,6 +198,38 @@ pub(crate) fn update_file(
         returns_linked: enrichment.returns_linked,
         write,
     })
+}
+
+struct FileUndo {
+    nodes: Vec<crate::model::CodeEntityNode>,
+    edges: Vec<CodeEdge>,
+}
+
+fn capture_file_undo(graph: &MemoryGraph, file_path: &str) -> Result<FileUndo, EngineError> {
+    let nodes = graph
+        .find_nodes_by_file(file_path)
+        .iter()
+        .filter_map(|index| graph.get_node(*index).cloned())
+        .collect();
+    let edges = edges_touching_file(graph, file_path)?;
+    Ok(FileUndo { nodes, edges })
+}
+
+fn restore_file_undo(
+    graph: &mut MemoryGraph,
+    scope_index: &mut ScopeIndex,
+    file_path: &str,
+    undo: FileUndo,
+) -> Result<(), EngineError> {
+    graph.remove_nodes_by_file(file_path);
+    for node in undo.nodes {
+        graph.add_node(node)?;
+    }
+    for edge in undo.edges {
+        graph.add_edge(edge)?;
+    }
+    scope_index.rebuild_file(graph, file_path);
+    Ok(())
 }
 
 fn apply_extraction(
@@ -538,5 +568,22 @@ fn main() {
         // parses; the store must remain internally consistent either way.
         let _ = engine.update_file("src/lib.rs");
         assert!(engine.store().verify().is_ok());
+    }
+
+    #[test]
+    fn test_undo_restores_file_without_full_graph_clone() {
+        let (_directory, mut engine) = engine();
+        let before_nodes = engine.graph().node_count();
+        let before_edges = engine.graph().edge_count();
+        let undo = capture_file_undo(engine.graph(), "src/lib.rs").unwrap();
+
+        let mut graph = engine.graph().clone();
+        let mut scope = ScopeIndex::build(&graph);
+        graph.remove_nodes_by_file("src/lib.rs");
+        assert!(graph.node_count() < before_nodes);
+
+        restore_file_undo(&mut graph, &mut scope, "src/lib.rs", undo).unwrap();
+        assert_eq!(graph.node_count(), before_nodes);
+        assert_eq!(graph.edge_count(), before_edges);
     }
 }

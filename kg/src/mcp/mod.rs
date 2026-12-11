@@ -51,7 +51,7 @@ impl Default for McpConfig {
             repo_path: PathBuf::from("."),
             store_dir: PathBuf::from(crate::engine::DEFAULT_STORE_DIR),
             max_nodes: protocol::DEFAULT_MAX_NODES,
-            default_format: OutputFormat::Compact,
+            default_format: OutputFormat::LlmCompact,
         }
     }
 }
@@ -104,7 +104,7 @@ mod tests {
         let config = McpConfig::default();
         assert_eq!(config.store_dir, PathBuf::from(".kg"));
         assert_eq!(config.max_nodes, protocol::DEFAULT_MAX_NODES);
-        assert_eq!(config.default_format, OutputFormat::Compact);
+        assert_eq!(config.default_format, OutputFormat::LlmCompact);
     }
 
     #[test]

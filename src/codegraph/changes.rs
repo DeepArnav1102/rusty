@@ -39,17 +39,14 @@ impl TreeDiff {
     }
 }
 
-/// Diff two committed trees.
-pub fn diff_trees(repo_path: &Path, old_tree: Option<&str>, new_tree: &str) -> Result<TreeDiff> {
-    let new_files = load_tree_files(repo_path, new_tree)?;
-    let old_files = match old_tree {
-        Some(tree) => load_tree_files(repo_path, tree)?,
-        None => BTreeMap::new(),
-    };
-
+/// Diff two already-loaded tree maps.
+pub fn diff_tree_maps(
+    old_files: &BTreeMap<String, String>,
+    new_files: &BTreeMap<String, String>,
+) -> TreeDiff {
     let mut diff = TreeDiff::default();
 
-    for (path, old_hash) in &old_files {
+    for (path, old_hash) in old_files {
         match new_files.get(path) {
             None => diff.deleted.push(path.clone()),
             Some(new_hash) if new_hash != old_hash => diff.modified.push(path.clone()),
@@ -66,7 +63,18 @@ pub fn diff_trees(repo_path: &Path, old_tree: Option<&str>, new_tree: &str) -> R
     diff.added.sort();
     diff.modified.sort();
     diff.deleted.sort();
-    Ok(diff)
+    diff
+}
+
+/// Diff two committed trees.
+pub fn diff_trees(repo_path: &Path, old_tree: Option<&str>, new_tree: &str) -> Result<TreeDiff> {
+    let new_files = load_tree_files(repo_path, new_tree)?;
+    let old_files = match old_tree {
+        Some(tree) => load_tree_files(repo_path, tree)?,
+        None => BTreeMap::new(),
+    };
+
+    Ok(diff_tree_maps(&old_files, &new_files))
 }
 
 /// Pick the best diff base for the next hook.
@@ -98,7 +106,7 @@ pub struct HookChangeSet {
 
 /// Convert a `TreeDiff` into structured `kg::FileChange` items backed by
 /// committed blob contents from `new_tree` (never reading the working tree).
-#[cfg(feature = "knowledge-graph")]
+#[cfg(all(test, feature = "knowledge-graph"))]
 pub fn build_hook_changes(
     engine: &kg::Engine,
     repo_path: &Path,
@@ -106,6 +114,18 @@ pub fn build_hook_changes(
     new_tree: &str,
 ) -> Result<HookChangeSet> {
     let new_files = load_tree_files(repo_path, new_tree)?;
+    build_hook_changes_from_files(engine, repo_path, diff, new_tree, &new_files)
+}
+
+/// Variant of [`build_hook_changes`] that reuses an already-loaded `new_files` map.
+#[cfg(feature = "knowledge-graph")]
+pub fn build_hook_changes_from_files(
+    engine: &kg::Engine,
+    repo_path: &Path,
+    diff: &TreeDiff,
+    new_tree: &str,
+    new_files: &BTreeMap<String, String>,
+) -> Result<HookChangeSet> {
     let mut changes = Vec::with_capacity(
         diff.added.len() + diff.modified.len() + diff.deleted.len(),
     );
@@ -158,21 +178,30 @@ pub fn build_hook_changes(
 /// Only files the engine would index are compared; unsupported files are
 /// ignored. Also verifies that the store does not contain extra indexed files
 /// absent from `tree_hash`.
-#[cfg(feature = "knowledge-graph")]
+#[cfg(all(test, feature = "knowledge-graph"))]
 pub fn verify_tree_manifest(
     engine: &kg::Engine,
     repo_path: &Path,
     tree_hash: &str,
 ) -> Result<bool> {
     let tree_files = load_tree_files(repo_path, tree_hash)?;
+    verify_tree_manifest_from_files(engine, &tree_files)
+}
+
+/// Variant of [`verify_tree_manifest`] that reuses an already-loaded `tree_files` map.
+#[cfg(feature = "knowledge-graph")]
+pub fn verify_tree_manifest_from_files(
+    engine: &kg::Engine,
+    tree_files: &BTreeMap<String, String>,
+) -> Result<bool> {
     let mut supported_count = 0usize;
     for (path, blob_hash) in tree_files {
-        if !engine.supports_path(&path) {
+        if !engine.supports_path(path) || engine.is_ignored(path) {
             continue;
         }
         supported_count += 1;
-        match engine.stored_hash(&path)? {
-            Some(stored) if stored == blob_hash => {}
+        match engine.stored_hash(path)? {
+            Some(stored) if stored == *blob_hash => {}
             _ => return Ok(false),
         }
     }

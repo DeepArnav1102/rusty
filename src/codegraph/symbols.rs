@@ -7,10 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+#[cfg(test)]
 use anyhow::Result;
 use kg::{LanguageRegistry, NodeKind, SourceSpan};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 use crate::tree::load_tree_files;
 
 /// One definition, keyed by its symbol URI.
@@ -58,6 +60,7 @@ impl SymbolDelta {
 /// Unsupported extensions are expected and are not reported; only files that
 /// looked like source but failed to analyze appear in `skipped`. The merge
 /// pre-check surfaces these so a user knows the symbol rules did not see them.
+#[cfg(test)]
 pub fn symbols_in_tree_with_skipped(
     repo_path: &Path,
     tree: &str,
@@ -66,6 +69,20 @@ pub fn symbols_in_tree_with_skipped(
     repo_name: &str,
 ) -> Result<(BTreeMap<String, SymbolInfo>, Vec<String>)> {
     let files = load_tree_files(repo_path, tree)?;
+    Ok(symbols_in_tree_files_with_skipped(
+        repo_path, &files, paths, registry, repo_name,
+    ))
+}
+
+/// Variant of [`symbols_in_tree_with_skipped`] that reuses an already-loaded
+/// `files` map.
+pub fn symbols_in_tree_files_with_skipped(
+    repo_path: &Path,
+    files: &BTreeMap<String, String>,
+    paths: &[String],
+    registry: &LanguageRegistry,
+    repo_name: &str,
+) -> (BTreeMap<String, SymbolInfo>, Vec<String>) {
     let mut symbols = BTreeMap::new();
     let mut skipped = Vec::new();
 
@@ -110,7 +127,7 @@ pub fn symbols_in_tree_with_skipped(
 
     skipped.sort();
     skipped.dedup();
-    Ok((symbols, skipped))
+    (symbols, skipped)
 }
 
 /// Compare the base and one side for a set of changed paths.

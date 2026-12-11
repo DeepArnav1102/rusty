@@ -24,7 +24,8 @@ use crate::model::{CodeEdge, CodeEntityNode, SymbolUri};
 
 use super::error::StorageError;
 use super::schema::{
-    self, FileIndex, TABLE_EDGES, TABLE_FILE_INDEX, TABLE_META, TABLE_NODES, edge_key,
+    self, FileIndex, TABLE_EDGES, TABLE_FILE_INDEX, TABLE_META, TABLE_NODE_EDGES, TABLE_NODES,
+    edge_key,
 };
 
 /// A set of graph mutations committed as one atomic transaction.
@@ -185,23 +186,25 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
         }
     }
 
-    // Remove edges incident to deleted nodes. Edge keys are not ordered by
-    // target, so this is a scan; batches that remove files are expected to be
-    // rare and the scan is still bounded by the store size.
+    // Remove edges incident to deleted nodes via the endpoint->edge index.
     if !removed_uris.is_empty() {
         let mut edge_table = transaction.open_table(TABLE_EDGES)?;
-        let mut stale = Vec::new();
-        for entry in edge_table.iter()? {
-            let (key, value) = entry?;
-            let edge = schema::decode_edge(value.value())?;
-            if removed_uris.contains(edge.source_uri()) || removed_uris.contains(edge.target_uri())
-            {
-                stale.push(key.value().to_string());
+        let mut node_edge_table = transaction.open_table(TABLE_NODE_EDGES)?;
+        let mut stale = BTreeSet::new();
+        for uri in &removed_uris {
+            let start = (uri.as_str(), "");
+            let end = (uri.as_str(), "\u{10ffff}");
+            for entry in node_edge_table.range(start..=end)? {
+                let (key, _) = entry?;
+                stale.insert(key.value().1.to_string());
             }
         }
 
-        for key in stale {
-            if edge_table.remove(key.as_str())?.is_some() {
+        for key in &stale {
+            if let Some(value) = edge_table.remove(key.as_str())? {
+                let edge = schema::decode_edge(value.value())?;
+                let _ = node_edge_table.remove((edge.source_uri().as_str(), key.as_str()))?;
+                let _ = node_edge_table.remove((edge.target_uri().as_str(), key.as_str()))?;
                 report.edges_removed += 1;
             }
         }
@@ -211,6 +214,7 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
     {
         let node_table = transaction.open_table(TABLE_NODES)?;
         let mut edge_table = transaction.open_table(TABLE_EDGES)?;
+        let mut node_edge_table = transaction.open_table(TABLE_NODE_EDGES)?;
 
         for (key, edge) in &batch.edges {
             if node_table.get(edge.source_uri().as_str())?.is_none() {
@@ -228,6 +232,8 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
 
             let bytes = schema::encode_edge(edge)?;
             edge_table.insert(key.as_str(), bytes.as_slice())?;
+            node_edge_table.insert((edge.source_uri().as_str(), key.as_str()), ())?;
+            node_edge_table.insert((edge.target_uri().as_str(), key.as_str()), ())?;
             report.edges_written += 1;
         }
     }

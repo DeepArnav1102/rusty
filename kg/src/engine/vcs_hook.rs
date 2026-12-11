@@ -595,7 +595,7 @@ fn apply_change(engine: &mut Engine, change: &FileChange, report: &mut HookRepor
 
 fn update_path(engine: &mut Engine, change: &FileChange, report: &mut HookReport) {
     let path = change.path.as_str();
-    if !engine.supports_path(path) {
+    if !engine.supports_path(path) || engine.is_ignored(path) {
         report.skipped += 1;
         return;
     }
@@ -998,5 +998,26 @@ mod tests {
 
         let report = engine.run_hook(&request).unwrap();
         assert_eq!(report.updated, 1);
+    }
+
+    #[test]
+    fn test_hook_skips_ignored_files_like_full_discovery() {
+        let (directory, mut engine) = engine();
+        write(directory.path(), ".kgignore", "generated/\n");
+        write(
+            directory.path(),
+            "generated/code.rs",
+            "pub fn gen() {}\n",
+        );
+
+        let request = HookRequest::new(VcsKind::Rusty, HookEvent::PostCommit)
+            .with_changes([FileChange::added_with_content(
+                "generated/code.rs",
+                "pub fn gen() {}\n",
+            )]);
+        let report = engine.run_hook(&request).unwrap();
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.updated, 0);
+        assert!(engine.graph().find_nodes_by_file("generated/code.rs").is_empty());
     }
 }

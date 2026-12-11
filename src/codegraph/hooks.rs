@@ -112,16 +112,28 @@ pub(super) fn reconcile_to_commit(
         .and_then(|hash| crate::commit::get_commit(repo_path, &hash).ok())
         .map(|commit| commit.tree);
 
-    let diff = changes::diff_trees(repo_path, cursor_tree.as_deref(), &target.tree)?;
+    let target_files = crate::tree::load_tree_files(repo_path, &target.tree)?;
+    let cursor_files = match cursor_tree.as_deref() {
+        Some(tree) => crate::tree::load_tree_files(repo_path, tree)?,
+        None => std::collections::BTreeMap::new(),
+    };
+
+    let diff = changes::diff_tree_maps(&cursor_files, &target_files);
     if diff.is_empty() {
-        if !changes::verify_tree_manifest(&engine, repo_path, &target.tree)? {
+        if !changes::verify_tree_manifest_from_files(&engine, &target_files)? {
             engine.index_repository()?;
         }
         engine.store().set_last_commit(target_hash)?;
         engine.store().set_stale(false)?;
         clear_stale_sentinel(root, config);
     } else {
-        let change_set = changes::build_hook_changes(&engine, repo_path, &diff, &target.tree)?;
+        let change_set = changes::build_hook_changes_from_files(
+            &engine,
+            repo_path,
+            &diff,
+            &target.tree,
+            &target_files,
+        )?;
         let has_non_utf8 = !change_set.skipped_non_utf8.is_empty();
         let has_changes = !change_set.changes.is_empty();
         let mut request =

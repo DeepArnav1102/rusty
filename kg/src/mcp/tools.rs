@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::mcp::protocol::{HARD_MAX_NODES, TOOL_TEXT_BYTES};
+use crate::mcp::protocol::{DEFAULT_TOOL_BUDGET_BYTES, HARD_MAX_NODES, TOOL_TEXT_BYTES};
 use crate::query::{
     BlastRadiusOptions, CallchainOptions, NeighborhoodOptions, OutputFormat, OverviewOptions,
     QueryEngine, QueryError, QueryOutput, RenderOptions, SymbolRef, TraversalDirection,
@@ -20,7 +20,7 @@ pub struct ToolConfig {
 impl Default for ToolConfig {
     fn default() -> Self {
         Self {
-            default_format: OutputFormat::Compact,
+            default_format: OutputFormat::LlmCompact,
             max_nodes: crate::mcp::protocol::DEFAULT_MAX_NODES,
         }
     }
@@ -33,24 +33,37 @@ pub struct ToolOutcome {
     pub is_error: bool,
     pub structured: Option<Value>,
     pub truncated: bool,
+    pub token_estimate: usize,
+}
+
+/// Snapshot freshness metadata passed from the MCP server into tool handlers.
+#[derive(Debug, Clone, Copy)]
+pub struct SnapshotState<'a> {
+    pub state: &'a str,
+    pub stale: bool,
 }
 
 impl ToolOutcome {
     fn text(text: String) -> Self {
+        let token_estimate = crate::query::estimate_tokens(text.len());
         Self {
             text,
             is_error: false,
             structured: None,
             truncated: false,
+            token_estimate,
         }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
+        let text = message.into();
+        let token_estimate = crate::query::estimate_tokens(text.len());
         Self {
-            text: message.into(),
+            text,
             is_error: true,
             structured: None,
             truncated: false,
+            token_estimate,
         }
     }
 }
@@ -74,9 +87,20 @@ pub fn tool_definitions() -> Value {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["compact", "json"],
-                        "default": "compact",
-                        "description": "Output format. Prefer compact for prompts and json for programmatic use."
+                        "enum": ["compact", "llm", "json"],
+                        "default": "llm",
+                        "description": "Output format. Prefer llm or compact for prompts and json for programmatic use."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 196608,
+                        "default": 4096,
+                        "description": "Approximate response token budget (4 bytes per token)."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token from a previous kg_get_overview; if unchanged, returns a tiny unchanged marker."
                     }
                 },
                 "required": []
@@ -115,9 +139,24 @@ pub fn tool_definitions() -> Value {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["compact", "json", "mermaid"],
-                        "default": "compact",
-                        "description": "Output format. Prefer compact for prompts and json for programmatic use."
+                        "enum": ["compact", "llm", "json", "mermaid"],
+                        "default": "llm",
+                        "description": "Output format. Prefer llm or compact for prompts and json for programmatic use."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 196608,
+                        "default": 4096,
+                        "description": "Approximate response token budget (4 bytes per token)."
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Pagination cursor returned by a truncated response (e.g. 'offset:20')."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token; if unchanged, returns a tiny unchanged marker."
                     }
                 },
                 "required": ["symbol"]
@@ -155,9 +194,24 @@ pub fn tool_definitions() -> Value {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["compact", "json", "markdown"],
-                        "default": "compact",
+                        "enum": ["compact", "llm", "json", "markdown"],
+                        "default": "llm",
                         "description": "Output format."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 196608,
+                        "default": 4096,
+                        "description": "Approximate response token budget (4 bytes per token)."
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Pagination cursor returned by a truncated response (e.g. 'offset:20')."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token; if unchanged, returns a tiny unchanged marker."
                     }
                 },
                 "required": ["symbol"]
@@ -180,6 +234,17 @@ pub fn tool_definitions() -> Value {
                         "maximum": 1000,
                         "default": 100,
                         "description": "Maximum callers to list."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 196608,
+                        "default": 4096,
+                        "description": "Approximate response token budget (4 bytes per token)."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token; if unchanged, returns a tiny unchanged marker."
                     }
                 },
                 "required": ["symbol"]
@@ -216,9 +281,20 @@ pub fn tool_definitions() -> Value {
                     },
                     "format": {
                         "type": "string",
-                        "enum": ["compact", "json", "mermaid"],
-                        "default": "compact",
+                        "enum": ["compact", "llm", "json", "mermaid"],
+                        "default": "llm",
                         "description": "Output format."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 196608,
+                        "default": 4096,
+                        "description": "Approximate response token budget (4 bytes per token)."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token; if unchanged, returns a tiny unchanged marker."
                     }
                 },
                 "required": ["from", "to"]
@@ -234,20 +310,87 @@ pub fn tool_definitions() -> Value {
                     "symbol": {
                         "type": "string",
                         "description": "Symbol URI, qualified name, or unique name."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token; if unchanged, returns a tiny unchanged marker."
                     }
                 },
                 "required": ["symbol"]
+            }
+        },
+        {
+            "name": "kg_diff_impact",
+            "description": "Compute merged blast radius for symbols in changed files or an explicit symbol list. Use after edits or before committing.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Changed repository-relative file paths."
+                    },
+                    "symbols": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Explicit changed symbol URIs, qualified names, or short IDs."
+                    },
+                    "depth": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 32,
+                        "default": 4,
+                        "description": "Maximum reverse hops per symbol."
+                    },
+                    "max_nodes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000,
+                        "default": 200,
+                        "description": "Maximum dependents to include."
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["compact", "llm", "json", "markdown"],
+                        "default": "llm",
+                        "description": "Output format."
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 196608,
+                        "default": 4096,
+                        "description": "Approximate response token budget (4 bytes per token)."
+                    },
+                    "if_state": {
+                        "type": "string",
+                        "description": "Optional snapshot state token; if unchanged, returns a tiny unchanged marker."
+                    }
+                },
+                "required": []
             }
         }
     ])
 }
 
-/// Execute one tool call.
+/// Execute one tool call without snapshot state metadata.
 pub fn call(
     engine: &QueryEngine<'_>,
     name: &str,
     arguments: Option<&Value>,
     config: &ToolConfig,
+) -> ToolOutcome {
+    call_with_state(engine, name, arguments, config, None)
+}
+
+/// Execute one tool call with optional snapshot state metadata for `if_state` gating.
+pub fn call_with_state(
+    engine: &QueryEngine<'_>,
+    name: &str,
+    arguments: Option<&Value>,
+    config: &ToolConfig,
+    snapshot_state: Option<SnapshotState<'_>>,
 ) -> ToolOutcome {
     let _span = tracing::debug_span!("mcp.tool_call", tool = name).entered();
     let arguments = match arguments {
@@ -256,13 +399,37 @@ pub fn call(
         Some(_) => return ToolOutcome::error("arguments must be a JSON object"),
     };
 
+    if let Some(state) = snapshot_state
+        && let Some(if_state) = match string_arg(arguments, "if_state", false) {
+            Ok(value) => value,
+            Err(message) => return ToolOutcome::error(message),
+        }
+        && if_state == state.state
+    {
+        let text = format!("unchanged (state={}, stale={})", state.state, state.stale);
+        let token_estimate = crate::query::estimate_tokens(text.len());
+        return ToolOutcome {
+            text,
+            is_error: false,
+            structured: Some(json!({
+                "unchanged": true,
+                "state": state.state,
+                "stale": state.stale,
+                "token_estimate": token_estimate,
+            })),
+            truncated: false,
+            token_estimate,
+        };
+    }
+
     match name {
-        "kg_get_overview" => get_overview(engine, arguments, config),
+        "kg_get_overview" => get_overview(engine, arguments, config, snapshot_state),
         "kg_query_neighborhood" => query_neighborhood(engine, arguments, config),
         "kg_blast_radius" => blast_radius(engine, arguments, config),
         "kg_find_callers" => find_callers(engine, arguments, config),
         "kg_callchain" => callchain(engine, arguments, config),
         "kg_get_symbol" => get_symbol(engine, arguments),
+        "kg_diff_impact" => diff_impact(engine, arguments, config),
         other => ToolOutcome::error(format!("unknown tool '{other}'")),
     }
 }
@@ -271,16 +438,32 @@ fn get_overview(
     engine: &QueryEngine<'_>,
     args: Option<&Map<String, Value>>,
     config: &ToolConfig,
+    snapshot_state: Option<SnapshotState<'_>>,
 ) -> ToolOutcome {
-    if let Err(message) = ensure_allowed(args, &["max_modules", "format"]) {
+    if let Err(message) = ensure_allowed(
+        args,
+        &["max_modules", "format", "token_budget", "if_state"],
+    ) {
         return ToolOutcome::error(message);
     }
     let (max_modules, clamp_note) = match int_arg(args, "max_modules", 20, 1, 100) {
         Ok(value) => value,
         Err(message) => return ToolOutcome::error(message),
     };
-    let format = match format_arg(args, &[OutputFormat::Compact, OutputFormat::Json], config) {
+    let format = match format_arg(
+        args,
+        &[
+            OutputFormat::Compact,
+            OutputFormat::LlmCompact,
+            OutputFormat::Json,
+        ],
+        config,
+    ) {
         Ok(format) => format,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let budget_bytes = match budget_bytes_arg(args) {
+        Ok(bytes) => bytes,
         Err(message) => return ToolOutcome::error(message),
     };
     let effective = effective_nodes(max_modules, config.max_nodes);
@@ -296,13 +479,23 @@ fn get_overview(
     if effective != max_modules {
         notes.push(format!("note: max_modules clamped to {effective}"));
     }
-    render(
+    if let Some(state) = snapshot_state {
+        notes.push(format!("state: {} (stale={})", state.state, state.stale));
+    }
+    let mut outcome = render_with_budget(
         QueryOutput::Overview(&report),
         format,
         effective,
+        budget_bytes,
         &notes,
         report.truncated,
-    )
+        None,
+    );
+    if let (Some(state), Some(Value::Object(map))) = (snapshot_state, outcome.structured.as_mut()) {
+        map.insert("state".to_string(), json!(state.state));
+        map.insert("stale".to_string(), json!(state.stale));
+    }
+    outcome
 }
 
 fn query_neighborhood(
@@ -312,7 +505,16 @@ fn query_neighborhood(
 ) -> ToolOutcome {
     if let Err(message) = ensure_allowed(
         args,
-        &["symbol", "depth", "direction", "max_nodes", "format"],
+        &[
+            "symbol",
+            "depth",
+            "direction",
+            "max_nodes",
+            "format",
+            "token_budget",
+            "cursor",
+            "if_state",
+        ],
     ) {
         return ToolOutcome::error(message);
     }
@@ -339,6 +541,7 @@ fn query_neighborhood(
         args,
         &[
             OutputFormat::Compact,
+            OutputFormat::LlmCompact,
             OutputFormat::Json,
             OutputFormat::Mermaid,
         ],
@@ -347,35 +550,59 @@ fn query_neighborhood(
         Ok(format) => format,
         Err(message) => return ToolOutcome::error(message),
     };
+    let budget_bytes = match budget_bytes_arg(args) {
+        Ok(bytes) => bytes,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let offset = match cursor_offset_arg(args) {
+        Ok(offset) => offset,
+        Err(message) => return ToolOutcome::error(message),
+    };
     let effective = effective_nodes(max_nodes, config.max_nodes);
 
-    let opts = NeighborhoodOptions {
-        max_depth: depth,
-        direction,
-        edge_kinds: None,
-        max_nodes: effective,
+    let full_report = match engine.neighborhood(
+        &symbol,
+        NeighborhoodOptions {
+            max_depth: depth,
+            direction,
+            edge_kinds: None,
+            max_nodes: effective,
+        },
+    ) {
+        Ok(report) => report,
+        Err(error) => return ToolOutcome::error(describe_error(error)),
     };
 
     let mut notes = clamp_notes(depth_note, nodes_note);
     if effective != max_nodes {
         notes.push(format!("note: max_nodes clamped to {effective}"));
     }
-    let mut cap = effective;
+    let total_nodes = full_report.nodes.len();
+    let mut cap = effective.min(total_nodes.saturating_sub(offset)).max(1);
     loop {
-        let mut options = opts.clone();
-        options.max_nodes = cap;
-        let report = match engine.neighborhood(&symbol, options) {
-            Ok(report) => report,
-            Err(error) => return ToolOutcome::error(describe_error(error)),
+        let (sliced, shown) = slice_neighborhood(&full_report, offset, cap);
+        let has_more = offset + shown < total_nodes || full_report.truncated;
+        let next_cursor = if has_more && shown > 0 {
+            Some(format!("offset:{}", offset + shown))
+        } else {
+            None
         };
-        let outcome = render(
-            QueryOutput::Neighborhood(&report),
+        let mut page_notes = notes.clone();
+        if format != OutputFormat::Json
+            && let Some(cursor) = &next_cursor
+        {
+            page_notes.push(format!("next_cursor: {cursor}"));
+        }
+        let outcome = render_with_budget(
+            QueryOutput::Neighborhood(&sliced),
             format,
             cap,
-            &notes,
-            report.truncated,
+            budget_bytes,
+            &page_notes,
+            has_more,
+            next_cursor,
         );
-        if outcome.text.len() <= TOOL_TEXT_BYTES || cap <= 1 {
+        if outcome_fits(&outcome, budget_bytes) || cap <= 1 {
             return outcome;
         }
         cap = (cap / 2).max(1);
@@ -395,6 +622,9 @@ fn blast_radius(
             "max_nodes",
             "include_structural",
             "format",
+            "token_budget",
+            "cursor",
+            "if_state",
         ],
     ) {
         return ToolOutcome::error(message);
@@ -420,6 +650,7 @@ fn blast_radius(
         args,
         &[
             OutputFormat::Compact,
+            OutputFormat::LlmCompact,
             OutputFormat::Json,
             OutputFormat::Markdown,
         ],
@@ -428,34 +659,61 @@ fn blast_radius(
         Ok(format) => format,
         Err(message) => return ToolOutcome::error(message),
     };
+    let budget_bytes = match budget_bytes_arg(args) {
+        Ok(bytes) => bytes,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let offset = match cursor_offset_arg(args) {
+        Ok(offset) => offset,
+        Err(message) => return ToolOutcome::error(message),
+    };
     let effective = effective_nodes(max_nodes, config.max_nodes);
 
-    let opts = BlastRadiusOptions {
-        max_depth: depth,
-        max_nodes: effective,
-        include_structural,
+    let full_report = match engine.blast_radius(
+        &symbol,
+        BlastRadiusOptions {
+            max_depth: depth,
+            max_nodes: effective,
+            include_structural,
+        },
+    ) {
+        Ok(report) => report,
+        Err(error) => return ToolOutcome::error(describe_error(error)),
     };
 
     let mut notes = clamp_notes(depth_note, nodes_note);
     if effective != max_nodes {
         notes.push(format!("note: max_nodes clamped to {effective}"));
     }
-    let mut cap = effective;
+    let total_dependents =
+        full_report.direct_callers.len() + full_report.transitive_dependents.len();
+    let mut cap = effective
+        .min(total_dependents.saturating_sub(offset))
+        .max(1);
     loop {
-        let mut options = opts.clone();
-        options.max_nodes = cap;
-        let report = match engine.blast_radius(&symbol, options) {
-            Ok(report) => report,
-            Err(error) => return ToolOutcome::error(describe_error(error)),
+        let (sliced, shown) = slice_blast_radius(&full_report, offset, cap);
+        let has_more = offset + shown < total_dependents || full_report.truncated;
+        let next_cursor = if has_more && shown > 0 {
+            Some(format!("offset:{}", offset + shown))
+        } else {
+            None
         };
-        let outcome = render(
-            QueryOutput::Impact(&report),
+        let mut page_notes = notes.clone();
+        if format != OutputFormat::Json
+            && let Some(cursor) = &next_cursor
+        {
+            page_notes.push(format!("next_cursor: {cursor}"));
+        }
+        let outcome = render_with_budget(
+            QueryOutput::Impact(&sliced),
             format,
             cap,
-            &notes,
-            report.truncated,
+            budget_bytes,
+            &page_notes,
+            has_more,
+            next_cursor,
         );
-        if outcome.text.len() <= TOOL_TEXT_BYTES || cap <= 1 {
+        if outcome_fits(&outcome, budget_bytes) || cap <= 1 {
             return outcome;
         }
         cap = (cap / 2).max(1);
@@ -467,7 +725,10 @@ fn find_callers(
     args: Option<&Map<String, Value>>,
     config: &ToolConfig,
 ) -> ToolOutcome {
-    if let Err(message) = ensure_allowed(args, &["symbol", "max_results"]) {
+    if let Err(message) = ensure_allowed(
+        args,
+        &["symbol", "max_results", "token_budget", "if_state"],
+    ) {
         return ToolOutcome::error(message);
     }
     let symbol = match string_arg(args, "symbol", true) {
@@ -477,6 +738,10 @@ fn find_callers(
     };
     let (max_results, clamp_note) = match int_arg(args, "max_results", 100, 1, HARD_MAX_NODES) {
         Ok(value) => value,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let budget_bytes = match budget_bytes_arg(args) {
+        Ok(bytes) => bytes,
         Err(message) => return ToolOutcome::error(message),
     };
     let effective = effective_nodes(max_results, config.max_nodes);
@@ -524,12 +789,16 @@ fn find_callers(
         text.insert_str(0, &format!("note: max_results clamped to {effective}\n"));
     }
 
-    truncate_outcome(ToolOutcome {
-        text,
-        is_error: false,
-        structured: None,
-        truncated,
-    })
+    truncate_outcome_with_budget(
+        ToolOutcome {
+            token_estimate: crate::query::estimate_tokens(text.len()),
+            text,
+            is_error: false,
+            structured: None,
+            truncated,
+        },
+        budget_bytes,
+    )
 }
 
 fn callchain(
@@ -537,8 +806,18 @@ fn callchain(
     args: Option<&Map<String, Value>>,
     config: &ToolConfig,
 ) -> ToolOutcome {
-    if let Err(message) = ensure_allowed(args, &["from", "to", "max_depth", "max_paths", "format"])
-    {
+    if let Err(message) = ensure_allowed(
+        args,
+        &[
+            "from",
+            "to",
+            "max_depth",
+            "max_paths",
+            "format",
+            "token_budget",
+            "if_state",
+        ],
+    ) {
         return ToolOutcome::error(message);
     }
     let from = match string_arg(args, "from", true) {
@@ -563,12 +842,17 @@ fn callchain(
         args,
         &[
             OutputFormat::Compact,
+            OutputFormat::LlmCompact,
             OutputFormat::Json,
             OutputFormat::Mermaid,
         ],
         config,
     ) {
         Ok(format) => format,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let budget_bytes = match budget_bytes_arg(args) {
+        Ok(bytes) => bytes,
         Err(message) => return ToolOutcome::error(message),
     };
 
@@ -585,17 +869,19 @@ fn callchain(
     };
 
     let notes = clamp_notes(depth_note, paths_note);
-    render(
+    render_with_budget(
         QueryOutput::Callchain(&report),
         format,
         config.max_nodes,
+        budget_bytes,
         &notes,
         report.truncated,
+        None,
     )
 }
 
 fn get_symbol(engine: &QueryEngine<'_>, args: Option<&Map<String, Value>>) -> ToolOutcome {
-    if let Err(message) = ensure_allowed(args, &["symbol"]) {
+    if let Err(message) = ensure_allowed(args, &["symbol", "if_state"]) {
         return ToolOutcome::error(message);
     }
     let symbol = match string_arg(args, "symbol", true) {
@@ -610,6 +896,190 @@ fn get_symbol(engine: &QueryEngine<'_>, args: Option<&Map<String, Value>>) -> To
 
     let text = symbol_text(&symbol);
     truncate_outcome(ToolOutcome::text(text))
+}
+
+fn diff_impact(
+    engine: &QueryEngine<'_>,
+    args: Option<&Map<String, Value>>,
+    config: &ToolConfig,
+) -> ToolOutcome {
+    if let Err(message) = ensure_allowed(
+        args,
+        &[
+            "paths",
+            "symbols",
+            "depth",
+            "max_nodes",
+            "format",
+            "token_budget",
+            "if_state",
+        ],
+    ) {
+        return ToolOutcome::error(message);
+    }
+    let paths = match string_array_arg(args, "paths") {
+        Ok(paths) => paths,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let symbols = match string_array_arg(args, "symbols") {
+        Ok(symbols) => symbols,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    if paths.is_empty() && symbols.is_empty() {
+        return ToolOutcome::error("provide at least one of 'paths' or 'symbols'");
+    }
+    let (depth, depth_note) = match int_arg(args, "depth", 4, 1, 32) {
+        Ok(value) => value,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let (max_nodes, nodes_note) = match int_arg(args, "max_nodes", 200, 1, HARD_MAX_NODES) {
+        Ok(value) => value,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let mut diff_config = config.clone();
+    diff_config.default_format = OutputFormat::LlmCompact;
+    let format = match format_arg(
+        args,
+        &[
+            OutputFormat::Compact,
+            OutputFormat::LlmCompact,
+            OutputFormat::Json,
+            OutputFormat::Markdown,
+        ],
+        &diff_config,
+    ) {
+        Ok(format) => format,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let budget_bytes = match budget_bytes_arg(args) {
+        Ok(bytes) => bytes,
+        Err(message) => return ToolOutcome::error(message),
+    };
+    let effective = effective_nodes(max_nodes, config.max_nodes);
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for path in &paths {
+        let normalized = path.replace('\\', "/");
+        for idx in engine.graph().find_nodes_by_file(&normalized).iter().copied() {
+            if let Some(node) = engine.graph().get_node(idx)
+                && !node.kind().is_container()
+                && seen_targets.insert(node.uri().to_string())
+            {
+                targets.push(node.uri().to_string());
+            }
+        }
+    }
+    for sym in &symbols {
+        match engine.resolve_symbol(sym) {
+            Ok(resolved) => {
+                if seen_targets.insert(resolved.uri.clone()) {
+                    targets.push(resolved.uri);
+                }
+            }
+            Err(error) => return ToolOutcome::error(describe_error(error)),
+        }
+    }
+    if targets.is_empty() {
+        return ToolOutcome::text("no indexed symbols found for the supplied paths".to_string());
+    }
+
+    let mut roots = Vec::new();
+    let mut direct_callers = Vec::new();
+    let mut transitive_dependents = Vec::new();
+    let mut impacted_files = std::collections::BTreeSet::new();
+    let mut risk_reasons = std::collections::BTreeSet::new();
+    let mut max_risk = crate::query::RiskLevel::Low;
+    let mut any_truncated = false;
+
+    for target_uri in &targets {
+        let report = match engine.blast_radius(
+            target_uri,
+            BlastRadiusOptions {
+                max_depth: depth,
+                max_nodes: effective,
+                include_structural: false,
+            },
+        ) {
+            Ok(report) => report,
+            Err(error) => return ToolOutcome::error(describe_error(error)),
+        };
+        roots.push(report.root);
+        any_truncated |= report.truncated;
+        max_risk = max_risk.max(report.risk);
+        for reason in report.risk_reasons {
+            risk_reasons.insert(reason);
+        }
+        for file in report.impacted_files {
+            impacted_files.insert(file);
+        }
+        direct_callers.extend(report.direct_callers);
+        transitive_dependents.extend(report.transitive_dependents);
+    }
+
+    let direct_callers = dedup_symbol_refs(direct_callers, &seen_targets);
+    let direct_uris: std::collections::HashSet<&str> =
+        direct_callers.iter().map(|s| s.uri.as_str()).collect();
+    let transitive_dependents = dedup_symbol_refs(transitive_dependents, &seen_targets)
+        .into_iter()
+        .filter(|s| !direct_uris.contains(s.uri.as_str()))
+        .collect::<Vec<_>>();
+
+    let merged = crate::query::BlastRadiusReport {
+        root: roots.first().cloned().expect("targets is non-empty"),
+        roots,
+        direct_callers,
+        transitive_dependents,
+        impacted_files: impacted_files.into_iter().collect(),
+        risk: max_risk,
+        risk_reasons: risk_reasons.into_iter().collect(),
+        truncated: any_truncated,
+        max_depth: depth,
+    };
+
+    let mut notes = Vec::new();
+    if let Some(note) = depth_note {
+        notes.push(note);
+    }
+    if let Some(note) = nodes_note {
+        notes.push(note);
+    }
+    if effective != max_nodes {
+        notes.push(format!("note: max_nodes clamped to {effective}"));
+    }
+    notes.push(format!("diff targets analyzed: {}", targets.len()));
+
+    let mut cap = effective;
+    loop {
+        let (sliced, shown) = slice_blast_radius(&merged, 0, cap);
+        let outcome = render_with_budget(
+            QueryOutput::Impact(&sliced),
+            format,
+            cap,
+            budget_bytes,
+            &notes,
+            sliced.truncated,
+            None,
+        );
+        if outcome_fits(&outcome, budget_bytes) || cap <= 1 || shown == 0 {
+            return outcome;
+        }
+        cap = (cap / 2).max(1);
+    }
+}
+
+fn dedup_symbol_refs(
+    items: Vec<crate::query::SymbolRef>,
+    exclude_uris: &std::collections::HashSet<String>,
+) -> Vec<crate::query::SymbolRef> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        if !exclude_uris.contains(&item.uri) && seen.insert(item.uri.clone()) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 const MAX_SIGNATURE_CHARS: usize = 256;
@@ -698,27 +1168,90 @@ fn symbol_text(symbol: &SymbolRef) -> String {
     text
 }
 
-fn render(
+fn json_summary(output: &QueryOutput<'_>, max_nodes: usize, notes: &[String]) -> String {
+    let summary = match output {
+        QueryOutput::Overview(report) => format!(
+            "overview: {} files, {} nodes, {} edges (see structuredContent)",
+            report.files, report.nodes, report.edges
+        ),
+        QueryOutput::Neighborhood(report) => format!(
+            "neighborhood: {} nodes, {} edges (max_nodes={}, see structuredContent)",
+            report.nodes.len().min(max_nodes),
+            report.edges.len(),
+            max_nodes
+        ),
+        QueryOutput::Impact(report) => format!(
+            "impact: risk={}, {} direct callers, {} transitive dependents (see structuredContent)",
+            report.risk,
+            report.direct_callers.len(),
+            report.transitive_dependents.len()
+        ),
+        QueryOutput::Callchain(report) => format!(
+            "callchain: {} path(s) (see structuredContent)",
+            report.paths.len()
+        ),
+        QueryOutput::Export(report) => format!(
+            "export: {} nodes, {} edges (see structuredContent)",
+            report.nodes.len(),
+            report.edges.len()
+        ),
+    };
+    if notes.is_empty() {
+        summary
+    } else {
+        format!("{}\n{}", notes.join("; "), summary)
+    }
+}
+
+fn render_with_budget(
     output: QueryOutput<'_>,
     format: OutputFormat,
     max_nodes: usize,
+    max_bytes: usize,
     notes: &[String],
     truncated: bool,
+    next_cursor: Option<String>,
 ) -> ToolOutcome {
-    let mut text = output.render(
-        format,
-        RenderOptions {
-            max_nodes,
-            max_bytes: TOOL_TEXT_BYTES,
-            include_docstrings: false,
-        },
-    );
-    let structured = if format == OutputFormat::Json {
-        serde_json::from_str::<Value>(&text).ok()
-    } else {
-        None
+    let opts = RenderOptions {
+        max_nodes,
+        max_bytes,
+        include_docstrings: false,
+        compact_json: true,
     };
-    if format != OutputFormat::Json && !notes.is_empty() {
+    if format == OutputFormat::Json {
+        return match output.render_json_value(&opts) {
+            Ok(mut structured) => {
+                let bytes = serde_json::to_string(&structured)
+                    .map(|s| s.len())
+                    .unwrap_or(0);
+                let token_estimate = crate::query::estimate_tokens(bytes);
+                if let Some(obj) = structured.as_object_mut() {
+                    obj.insert(
+                        "token_estimate".to_string(),
+                        Value::Number(serde_json::Number::from(token_estimate)),
+                    );
+                    obj.insert("truncated".to_string(), Value::Bool(truncated));
+                    if let Some(cursor) = &next_cursor {
+                        obj.insert("next_cursor".to_string(), Value::String(cursor.clone()));
+                    }
+                }
+                truncate_outcome_with_budget(
+                    ToolOutcome {
+                        text: json_summary(&output, max_nodes, notes),
+                        is_error: false,
+                        structured: Some(structured),
+                        truncated,
+                        token_estimate,
+                    },
+                    max_bytes,
+                )
+            }
+            Err(error) => ToolOutcome::error(format!("JSON serialization failed: {error}")),
+        };
+    }
+
+    let (mut text, _) = output.render_with_estimate(format, opts);
+    if !notes.is_empty() {
         let mut prefixed = String::new();
         for note in notes {
             prefixed.push_str(note);
@@ -727,34 +1260,59 @@ fn render(
         prefixed.push_str(&text);
         text = prefixed;
     }
-    truncate_outcome(ToolOutcome {
-        text,
-        is_error: false,
-        structured,
-        truncated,
-    })
+    let token_estimate = crate::query::estimate_tokens(text.len());
+    truncate_outcome_with_budget(
+        ToolOutcome {
+            text,
+            is_error: false,
+            structured: None,
+            truncated,
+            token_estimate,
+        },
+        max_bytes,
+    )
 }
 
-fn truncate_outcome(mut outcome: ToolOutcome) -> ToolOutcome {
-    if outcome.text.len() <= TOOL_TEXT_BYTES {
+fn outcome_fits(outcome: &ToolOutcome, max_bytes: usize) -> bool {
+    let structured_len = outcome
+        .structured
+        .as_ref()
+        .and_then(|value| serde_json::to_string(value).ok())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    outcome.text.len() <= max_bytes && structured_len <= max_bytes
+}
+
+fn truncate_outcome(outcome: ToolOutcome) -> ToolOutcome {
+    truncate_outcome_with_budget(outcome, TOOL_TEXT_BYTES)
+}
+
+fn truncate_outcome_with_budget(mut outcome: ToolOutcome, max_bytes: usize) -> ToolOutcome {
+    let limit = max_bytes.min(TOOL_TEXT_BYTES);
+    let structured_len = outcome
+        .structured
+        .as_ref()
+        .and_then(|value| serde_json::to_string(value).ok())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    if outcome.text.len() <= limit && structured_len <= limit {
         return outcome;
     }
 
     if outcome.structured.is_some() {
-        let text = json!({
+        let structured = json!({
             "schema_version": crate::query::JSON_SCHEMA_VERSION,
             "truncated": true,
             "report": Value::Null,
-            "note": "response exceeded the byte limit; request fewer nodes",
-        })
-        .to_string();
-        outcome.structured = serde_json::from_str(&text).ok();
-        outcome.text = text;
+            "note": "response exceeded the byte limit; request fewer nodes or use a smaller token_budget",
+        });
+        outcome.structured = Some(structured);
+        outcome.text = "response exceeded the byte limit; request fewer nodes".to_string();
         outcome.truncated = true;
         return outcome;
     }
 
-    let mut cut = TOOL_TEXT_BYTES;
+    let mut cut = limit;
     while cut > 0 && !outcome.text.is_char_boundary(cut) {
         cut -= 1;
     }
@@ -762,6 +1320,86 @@ fn truncate_outcome(mut outcome: ToolOutcome) -> ToolOutcome {
     outcome.text.push_str("\n[truncated: byte limit]\n");
     outcome.truncated = true;
     outcome
+}
+
+fn slice_neighborhood(
+    report: &crate::query::SubgraphResult,
+    offset: usize,
+    cap: usize,
+) -> (crate::query::SubgraphResult, usize) {
+    let start = offset.min(report.nodes.len());
+    let end = (start + cap).min(report.nodes.len());
+    let nodes = report.nodes[start..end].to_vec();
+    let kept: std::collections::HashSet<&str> =
+        nodes.iter().map(|node| node.uri.as_str()).collect();
+    let edges = report
+        .edges
+        .iter()
+        .filter(|edge| {
+            kept.contains(edge.source_uri.as_str()) && kept.contains(edge.target_uri.as_str())
+        })
+        .cloned()
+        .collect();
+    let shown = nodes.len();
+    let mut sliced = report.clone();
+    sliced.nodes = nodes;
+    sliced.edges = edges;
+    sliced.truncated = report.truncated || end < report.nodes.len();
+    (sliced, shown)
+}
+
+fn slice_blast_radius(
+    report: &crate::query::BlastRadiusReport,
+    offset: usize,
+    cap: usize,
+) -> (crate::query::BlastRadiusReport, usize) {
+    let direct_len = report.direct_callers.len();
+    let trans_len = report.transitive_dependents.len();
+    let total = direct_len + trans_len;
+    let start = offset.min(total);
+    let end = (start + cap).min(total);
+
+    let direct_start = start.min(direct_len);
+    let direct_end = end.min(direct_len);
+    let direct = report.direct_callers[direct_start..direct_end].to_vec();
+
+    let trans_start = start.saturating_sub(direct_len).min(trans_len);
+    let trans_end = end.saturating_sub(direct_len).min(trans_len);
+    let transitive = report.transitive_dependents[trans_start..trans_end].to_vec();
+
+    let shown = direct.len() + transitive.len();
+    let mut sliced = report.clone();
+    sliced.direct_callers = direct;
+    sliced.transitive_dependents = transitive;
+    sliced.truncated = report.truncated || end < total;
+    (sliced, shown)
+}
+
+fn budget_bytes_arg(args: Option<&Map<String, Value>>) -> Result<usize, String> {
+    let Some(args) = args else {
+        return Ok(DEFAULT_TOOL_BUDGET_BYTES);
+    };
+    match args.get("token_budget") {
+        None => Ok(DEFAULT_TOOL_BUDGET_BYTES),
+        Some(Value::Number(value)) => {
+            let Some(tokens) = value.as_u64() else {
+                return Err("argument 'token_budget' must be a positive integer".to_string());
+            };
+            let tokens = (tokens as usize).clamp(256, TOOL_TEXT_BYTES / 4);
+            Ok((tokens * 4).min(TOOL_TEXT_BYTES))
+        }
+        Some(_) => Err("argument 'token_budget' must be an integer".to_string()),
+    }
+}
+
+fn cursor_offset_arg(args: Option<&Map<String, Value>>) -> Result<usize, String> {
+    match string_arg(args, "cursor", false)? {
+        None => Ok(0),
+        Some(cursor) => cursor
+            .strip_prefix("offset:")
+            .and_then(|rest| rest.parse::<usize>().ok())
+            .ok_or_else(|| "invalid cursor (expected 'offset:<N>')".to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +1470,32 @@ fn int_arg(
     let clamped = number < min as i64 || number > max as i64;
     let note = clamped.then(|| format!("note: {key} clamped to {requested}"));
     Ok((requested, note))
+}
+
+fn string_array_arg(
+    args: Option<&Map<String, Value>>,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    let Some(args) = args else {
+        return Ok(Vec::new());
+    };
+    let Some(value) = args.get(key) else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(format!("argument '{key}' must be an array of strings"));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(format!("argument '{key}' must contain only strings"));
+        };
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn bool_arg(args: Option<&Map<String, Value>>, key: &str, default: bool) -> Result<bool, String> {
@@ -987,6 +1651,7 @@ mod tests {
                 "kg_find_callers",
                 "kg_callchain",
                 "kg_get_symbol",
+                "kg_diff_impact",
             ]
         );
     }
@@ -1005,7 +1670,7 @@ mod tests {
         let query = engine.query();
         let overview = call(&query, "kg_get_overview", None, &config());
         assert!(!overview.is_error, "{}", overview.text);
-        assert!(overview.text.contains("OVERVIEW:"));
+        assert!(overview.text.contains("overview "));
 
         let symbol = call(
             &query,
@@ -1070,6 +1735,9 @@ mod tests {
             &config(),
         );
         assert!(!outcome.is_error, "{}", outcome.text);
+        assert!(outcome.text.contains("overview:"));
+        assert!(outcome.text.contains("see structuredContent"));
+        assert!(!outcome.text.contains("\"schema_version\""));
         let structured = outcome.structured.expect("json should be structured");
         assert_eq!(
             structured["schema_version"],
@@ -1161,5 +1829,164 @@ mod tests {
         assert!(!rendered.contains('\x1b'));
         assert!(!rendered.contains('\u{202E}'));
         assert!(!rendered.contains("\nSYSTEM:"));
+    }
+
+    #[test]
+    fn cursor_paginates_neighborhood_and_rejects_invalid_cursor() {
+        let (_directory, engine) = engine_fixture();
+        let query = engine.query();
+
+        let page1 = call(
+            &query,
+            "kg_query_neighborhood",
+            Some(&json!({ "symbol": "run", "max_nodes": 1, "format": "json" })),
+            &config(),
+        );
+        assert!(!page1.is_error, "{}", page1.text);
+        let structured1 = page1.structured.expect("json structured");
+        assert_eq!(structured1["next_cursor"], "offset:1");
+
+        let page2 = call(
+            &query,
+            "kg_query_neighborhood",
+            Some(&json!({ "symbol": "run", "cursor": "offset:1", "format": "json" })),
+            &config(),
+        );
+        assert!(!page2.is_error, "{}", page2.text);
+        let structured2 = page2.structured.expect("json structured");
+        assert!(structured2.get("next_cursor").is_none());
+
+        let bad = call(
+            &query,
+            "kg_query_neighborhood",
+            Some(&json!({ "symbol": "run", "cursor": "bad" })),
+            &config(),
+        );
+        assert!(bad.is_error);
+        assert!(bad.text.contains("invalid cursor"));
+    }
+
+    #[test]
+    fn token_budget_arg_enforces_limit_and_validates_type() {
+        let (_directory, engine) = engine_fixture();
+        let query = engine.query();
+
+        let ok = call(
+            &query,
+            "kg_get_overview",
+            Some(&json!({ "token_budget": 256 })),
+            &config(),
+        );
+        assert!(!ok.is_error, "{}", ok.text);
+
+        let bad = call(
+            &query,
+            "kg_get_overview",
+            Some(&json!({ "token_budget": "lots" })),
+            &config(),
+        );
+        assert!(bad.is_error);
+        assert!(bad.text.contains("token_budget"));
+    }
+
+    #[test]
+    fn llm_format_and_token_estimate_work_and_short_id_resolves() {
+        let (_directory, engine) = engine_fixture();
+        let query = engine.query();
+
+        let llm = call(
+            &query,
+            "kg_blast_radius",
+            Some(&json!({ "symbol": "load", "format": "llm" })),
+            &config(),
+        );
+        assert!(!llm.is_error, "{}", llm.text);
+        assert!(llm.token_estimate > 0);
+        assert!(llm.text.contains("blast_radius load [sym:"));
+
+        // Extract `sym:<8hex>` and pass it back into kg_get_symbol.
+        let start = llm.text.find("sym:").unwrap();
+        let short_id = &llm.text[start..start + 12];
+        let sym = call(
+            &query,
+            "kg_get_symbol",
+            Some(&json!({ "symbol": short_id })),
+            &config(),
+        );
+        assert!(!sym.is_error, "{}", sym.text);
+        assert!(sym.text.contains("name: load"));
+
+        let json_out = call(
+            &query,
+            "kg_blast_radius",
+            Some(&json!({ "symbol": "load", "format": "json" })),
+            &config(),
+        );
+        let structured = json_out.structured.unwrap();
+        assert!(structured["token_estimate"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn if_state_gate_short_circuits_when_unchanged_and_overview_exposes_state() {
+        let (_directory, engine) = engine_fixture();
+        let query = engine.query();
+        let state = SnapshotState {
+            state: "abc-123",
+            stale: true,
+        };
+
+        let overview = call_with_state(
+            &query,
+            "kg_get_overview",
+            Some(&json!({ "format": "json" })),
+            &config(),
+            Some(state),
+        );
+        assert!(!overview.is_error, "{}", overview.text);
+        let overview_json = overview.structured.unwrap();
+        assert_eq!(overview_json["state"], "abc-123");
+        assert_eq!(overview_json["stale"], true);
+
+        let hit = call_with_state(
+            &query,
+            "kg_get_overview",
+            Some(&json!({ "if_state": "abc-123" })),
+            &config(),
+            Some(state),
+        );
+        assert!(!hit.is_error, "{}", hit.text);
+        assert!(hit.text.contains("unchanged"));
+        assert_eq!(hit.structured.unwrap()["unchanged"], true);
+
+        let miss = call_with_state(
+            &query,
+            "kg_get_overview",
+            Some(&json!({ "if_state": "old-999" })),
+            &config(),
+            Some(state),
+        );
+        assert!(!miss.is_error, "{}", miss.text);
+        assert!(!miss.text.contains("unchanged"));
+    }
+
+    #[test]
+    fn diff_impact_aggregates_changed_paths_and_validates_empty_input() {
+        let (_directory, engine) = engine_fixture();
+        let query = engine.query();
+
+        let empty = call(&query, "kg_diff_impact", Some(&json!({})), &config());
+        assert!(empty.is_error);
+        assert!(empty.text.contains("paths"));
+
+        let impact = call(
+            &query,
+            "kg_diff_impact",
+            Some(&json!({ "paths": ["src/lib.rs"], "format": "json" })),
+            &config(),
+        );
+        assert!(!impact.is_error, "{}", impact.text);
+        let structured = impact.structured.unwrap();
+        assert_eq!(structured["schema_version"], crate::query::JSON_SCHEMA_VERSION);
+        assert!(impact.text.contains("diff targets analyzed:"));
     }
 }
