@@ -52,7 +52,10 @@ pub use overview::{
     CoreTypeSummary, DEFAULT_OVERVIEW_MODULES, HARD_MAX_OVERVIEW_MODULES, LanguageSummary,
     ModuleSummary, OverviewOptions, OverviewReport,
 };
-pub use serializers::{JSON_SCHEMA_VERSION, OutputFormat, QueryOutput, RenderOptions};
+pub use serializers::{
+    JSON_SCHEMA_VERSION, OutputFormat, QueryOutput, RenderOptions, estimate_tokens,
+    short_symbol_id,
+};
 
 /// A stable, presentation-ready reference to a graph node.
 ///

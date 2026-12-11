@@ -88,4 +88,7 @@ pub enum EngineError {
 
     #[error("invalid engine configuration: {reason}")]
     InvalidConfig { reason: String },
+
+    #[error("{reason}")]
+    StoreIncompatible { reason: String },
 }

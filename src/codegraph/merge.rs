@@ -204,55 +204,38 @@ pub fn on_merge_applied(
         return Ok(());
     }
 
+    if let Some(commit) = commit {
+        return guarded("merge", config.required, || {
+            super::hooks::reconcile_to_commit(repo_path, commit, HookEvent::PostMerge, config)
+        })
+        .map(|_| ());
+    }
+
     guarded("merge", config.required, || {
         let mut engine = open_engine(repo_root(repo_path), config)?;
 
         if changed.is_empty() {
             // An explicit empty list would make `run_hook` fall back to VCS
             // discovery and could spawn `rusty`; handle it directly instead.
-            if let Some(commit) = commit {
-                // Equal trees can still be different commits (an empty commit).
-                // Only move the cursor when the graph already contains that
-                // tree; otherwise rebuild before claiming it was indexed.
-                let target = crate::commit::get_commit(repo_path, commit)?;
-                let cursor_tree = engine
-                    .store()
-                    .last_commit()
-                    .ok()
-                    .flatten()
-                    .and_then(|hash| crate::commit::get_commit(repo_path, &hash).ok())
-                    .map(|commit| commit.tree);
-                if cursor_tree.as_deref() != Some(target.tree.as_str()) {
-                    engine.index_repository()?;
-                }
-                engine.store().set_last_commit(commit)?;
-            }
             return Ok(());
         }
 
         let root = repo_root(repo_path);
-        let clean_changed: Vec<String> = if commit.is_none() {
-            changed
-                .iter()
-                .filter(|path| {
-                    !std::fs::read_to_string(root.join(path))
-                        .map(|s| s.contains("<<<<<<<"))
-                        .unwrap_or(false)
-                })
-                .cloned()
-                .collect()
-        } else {
-            changed.to_vec()
-        };
+        let clean_changed: Vec<String> = changed
+            .iter()
+            .filter(|path| {
+                !std::fs::read_to_string(root.join(path))
+                    .map(|s| s.contains("<<<<<<<"))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
         if clean_changed.is_empty() {
             return Ok(());
         }
 
-        let mut request = HookRequest::new(VcsKind::Rusty, HookEvent::PostMerge)
-            .with_files(clean_changed);
-        if let Some(commit) = commit {
-            request = request.with_commit(commit);
-        }
+        let request =
+            HookRequest::new(VcsKind::Rusty, HookEvent::PostMerge).with_files(clean_changed);
 
         let report = engine.run_hook(&request)?;
         // Conflict-marked files are not valid source in every language. The
@@ -307,8 +290,12 @@ fn run_precheck(
     let ours = crate::commit::get_commit(repo_path, ours_hash)?;
     let theirs = crate::commit::get_commit(repo_path, theirs_hash)?;
 
-    let ours_diff = changes::diff_trees(repo_path, Some(&base.tree), &ours.tree)?;
-    let theirs_diff = changes::diff_trees(repo_path, Some(&base.tree), &theirs.tree)?;
+    let base_files = crate::tree::load_tree_files(repo_path, &base.tree)?;
+    let ours_files = crate::tree::load_tree_files(repo_path, &ours.tree)?;
+    let theirs_files = crate::tree::load_tree_files(repo_path, &theirs.tree)?;
+
+    let ours_diff = changes::diff_tree_maps(&base_files, &ours_files);
+    let theirs_diff = changes::diff_tree_maps(&base_files, &theirs_files);
 
     let ours_changed: BTreeSet<String> = ours_diff.touched_paths().into_iter().collect();
     let theirs_changed: BTreeSet<String> = theirs_diff.touched_paths().into_iter().collect();
@@ -318,40 +305,40 @@ fn run_precheck(
 
     let mut skipped = BTreeSet::new();
 
-    let (base_for_ours, paths) = symbols::symbols_in_tree_with_skipped(
+    let (base_for_ours, paths) = symbols::symbols_in_tree_files_with_skipped(
         repo_path,
-        &base.tree,
+        &base_files,
         &to_vec(&ours_changed),
         &registry,
         repo_name,
-    )?;
+    );
     skipped.extend(paths);
 
-    let (ours_symbols, paths) = symbols::symbols_in_tree_with_skipped(
+    let (ours_symbols, paths) = symbols::symbols_in_tree_files_with_skipped(
         repo_path,
-        &ours.tree,
+        &ours_files,
         &to_vec(&ours_changed),
         &registry,
         repo_name,
-    )?;
+    );
     skipped.extend(paths);
 
-    let (base_for_theirs, paths) = symbols::symbols_in_tree_with_skipped(
+    let (base_for_theirs, paths) = symbols::symbols_in_tree_files_with_skipped(
         repo_path,
-        &base.tree,
+        &base_files,
         &to_vec(&theirs_changed),
         &registry,
         repo_name,
-    )?;
+    );
     skipped.extend(paths);
 
-    let (theirs_symbols, paths) = symbols::symbols_in_tree_with_skipped(
+    let (theirs_symbols, paths) = symbols::symbols_in_tree_files_with_skipped(
         repo_path,
-        &theirs.tree,
+        &theirs_files,
         &to_vec(&theirs_changed),
         &registry,
         repo_name,
-    )?;
+    );
     skipped.extend(paths);
 
     let ours_delta = symbols::delta(&base_for_ours, &ours_symbols);
@@ -390,24 +377,20 @@ fn run_precheck(
 
     // Also build a scratch graph for `theirs` so new callers/symbols introduced
     // on `theirs` are visible during impact analysis.
-    let (theirs_engine, theirs_scratch_dir) =
-        build_scratch_engine_for_commit(repo_root(repo_path), repo_path, theirs_hash, config)?;
+    let (theirs_engine, theirs_scratch_dir) = build_scratch_engine_for_commit_with_files(
+        repo_root(repo_path),
+        repo_path,
+        theirs_hash,
+        &theirs.tree,
+        &theirs_files,
+        config,
+    )?;
     let theirs_query = theirs_engine.query();
-    let theirs_reports = reports_for(&theirs_query, theirs_delta.touched(), &opts)?;
+    let mut theirs_reports = reports_for(&theirs_query, theirs_delta.touched(), &opts)?;
     let theirs_side_on_ours = reports_for(&theirs_query, ours_delta.touched(), &opts)?;
-    for (uri, report) in theirs_side_on_ours {
-        ours_reports
-            .entry(uri)
-            .and_modify(|existing| {
-                if report.risk > existing.risk
-                    || (report.direct_callers.len() + report.transitive_dependents.len())
-                        > (existing.direct_callers.len() + existing.transitive_dependents.len())
-                {
-                    *existing = report.clone();
-                }
-            })
-            .or_insert(report);
-    }
+    merge_reports(&mut ours_reports, theirs_side_on_ours);
+    let ours_side_on_theirs = reports_for(&query, theirs_delta.touched(), &opts)?;
+    merge_reports(&mut theirs_reports, ours_side_on_theirs);
     drop(theirs_engine);
     drop(theirs_scratch_dir);
 
@@ -480,7 +463,20 @@ fn evaluate(
                 continue;
             }
 
-            if theirs_delta.removed.contains(&dependent.uri) {
+            if ours_delta.removed.contains(uri) {
+                add_conflict(
+                    &mut conflicts,
+                    ConflictKind::DeletedSymbol,
+                    Some(uri),
+                    &dependent.file_path,
+                    report.risk,
+                    format!(
+                        "ours deletes {uri}; theirs calls dependent {}",
+                        dependent.uri
+                    ),
+                    &report.impacted_files,
+                );
+            } else if theirs_delta.removed.contains(&dependent.uri) {
                 add_conflict(
                     &mut conflicts,
                     ConflictKind::DeletedSymbol,
@@ -518,7 +514,20 @@ fn evaluate(
                 continue;
             }
 
-            if ours_delta.removed.contains(&dependent.uri) {
+            if theirs_delta.removed.contains(uri) {
+                add_conflict(
+                    &mut conflicts,
+                    ConflictKind::DeletedSymbol,
+                    Some(uri),
+                    &dependent.file_path,
+                    report.risk,
+                    format!(
+                        "theirs deletes {uri}; ours calls dependent {}",
+                        dependent.uri
+                    ),
+                    &report.impacted_files,
+                );
+            } else if ours_delta.removed.contains(&dependent.uri) {
                 add_conflict(
                     &mut conflicts,
                     ConflictKind::DeletedSymbol,
@@ -632,6 +641,24 @@ fn symbol_file(symbols: &BTreeMap<String, SymbolInfo>, uri: &str) -> String {
         .unwrap_or_default()
 }
 
+fn merge_reports(
+    base: &mut BTreeMap<String, BlastRadiusReport>,
+    incoming: BTreeMap<String, BlastRadiusReport>,
+) {
+    for (uri, report) in incoming {
+        base.entry(uri)
+            .and_modify(|existing| {
+                if report.risk > existing.risk
+                    || (report.direct_callers.len() + report.transitive_dependents.len())
+                        > (existing.direct_callers.len() + existing.transitive_dependents.len())
+                {
+                    *existing = report.clone();
+                }
+            })
+            .or_insert(report);
+    }
+}
+
 fn reports_for(
     query: &kg::QueryEngine<'_>,
     uris: BTreeSet<String>,
@@ -662,15 +689,40 @@ fn build_scratch_engine_for_commit(
 ) -> Result<(kg::Engine, tempfile::TempDir)> {
     crate::path_check::validate_object_hash(commit_hash)?;
     let commit = crate::commit::get_commit(repo_path, commit_hash)?;
+    let files = crate::tree::load_tree_files(repo_path, &commit.tree)?;
+    build_scratch_engine_for_commit_with_files(
+        root,
+        repo_path,
+        commit_hash,
+        &commit.tree,
+        &files,
+        config,
+    )
+}
+
+fn build_scratch_engine_for_commit_with_files(
+    root: &Path,
+    repo_path: &Path,
+    commit_hash: &str,
+    tree_hash: &str,
+    files: &BTreeMap<String, String>,
+    config: &KgConfig,
+) -> Result<(kg::Engine, tempfile::TempDir)> {
+    crate::path_check::validate_object_hash(commit_hash)?;
     let scratch_dir = tempfile::Builder::new()
         .prefix("rusty-kg-precheck-")
         .tempdir()?;
     let mut scratch_config = config.engine_config();
     scratch_config.store_dir = scratch_dir.path().to_path_buf();
     let mut scratch_engine = kg::Engine::open_with_config(root, scratch_config)?;
-    let diff = super::changes::diff_trees(repo_path, None, &commit.tree)?;
-    let change_set =
-        super::changes::build_hook_changes(&scratch_engine, repo_path, &diff, &commit.tree)?;
+    let diff = super::changes::diff_tree_maps(&BTreeMap::new(), files);
+    let change_set = super::changes::build_hook_changes_from_files(
+        &scratch_engine,
+        repo_path,
+        &diff,
+        tree_hash,
+        files,
+    )?;
     let req = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::PostCheckout)
         .with_commit(commit_hash)
         .with_changes(change_set.changes);
@@ -1070,5 +1122,119 @@ mod tests {
         drop(engine);
         drop(scratch_dir);
         assert!(!scratch_path.exists());
+    }
+
+    #[test]
+    fn theirs_new_caller_of_ours_modified_is_reported() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn save() {}\n");
+        let base = crate::commit::create_commit(&repo_path, "base".to_string()).unwrap();
+        crate::branch::create_branch(&repo_path, "feature").unwrap();
+
+        write_and_stage(
+            dir.path(),
+            &repo_path,
+            "src/lib.rs",
+            "pub fn save(x: u32) {}\n",
+        );
+        let ours = crate::commit::create_commit(&repo_path, "ours modifies save".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "feature").unwrap();
+        write_and_stage(
+            dir.path(),
+            &repo_path,
+            "src/main.rs",
+            "pub fn run() { save(); }\n",
+        );
+        let theirs =
+            crate::commit::create_commit(&repo_path, "theirs adds caller".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "main").unwrap();
+        let config = KgConfig::default();
+        let engine = open_engine(dir.path(), &config).unwrap();
+        let report =
+            run_precheck(&repo_path, &engine, &base, &ours, &theirs, &config, false).unwrap();
+
+        assert!(
+            report.conflicts.iter().any(|c| {
+                c.kind == ConflictKind::CallerImpact
+                    && c.file == "src/main.rs"
+                    && c.symbol.as_deref().is_some_and(|s| s.contains("save"))
+            }),
+            "unexpected conflicts: {:?}",
+            report.conflicts
+        );
+    }
+
+    #[test]
+    fn theirs_deleted_symbol_ours_new_call_is_reported() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn helper() {}\n");
+        write_and_stage(dir.path(), &repo_path, "src/main.rs", "pub fn run() {}\n");
+        let base = crate::commit::create_commit(&repo_path, "base".to_string()).unwrap();
+        crate::branch::create_branch(&repo_path, "feature").unwrap();
+
+        write_and_stage(
+            dir.path(),
+            &repo_path,
+            "src/main.rs",
+            "pub fn run() { helper(); }\n",
+        );
+        let ours =
+            crate::commit::create_commit(&repo_path, "ours calls helper".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "feature").unwrap();
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn other() {}\n");
+        let theirs =
+            crate::commit::create_commit(&repo_path, "theirs deletes helper".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "main").unwrap();
+        let config = KgConfig::default();
+        let engine = open_engine(dir.path(), &config).unwrap();
+        let report =
+            run_precheck(&repo_path, &engine, &base, &ours, &theirs, &config, false).unwrap();
+
+        assert!(report.conflicts.iter().any(|c| {
+            c.kind == ConflictKind::DeletedSymbol
+                && c.file == "src/main.rs"
+                && c.symbol.as_deref().is_some_and(|s| s.contains("helper"))
+        }));
+    }
+
+    #[test]
+    fn fast_forward_on_merge_applied_reconciles_to_commit() {
+        let dir = tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn one() {}\n");
+        crate::commit::create_commit(&repo_path, "base".to_string()).unwrap();
+        crate::branch::create_branch(&repo_path, "feature").unwrap();
+
+        crate::checkout::checkout(&repo_path, "feature").unwrap();
+        write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn two() {}\n");
+        let feature_head =
+            crate::commit::create_commit(&repo_path, "feature".to_string()).unwrap();
+
+        crate::checkout::checkout(&repo_path, "main").unwrap();
+        let config = KgConfig::default();
+        on_merge_applied(&repo_path, Some(&feature_head), &[], &config).unwrap();
+
+        {
+            let engine = open_engine(dir.path(), &config).unwrap();
+            assert_eq!(
+                engine.store().last_commit().unwrap().as_deref(),
+                Some(feature_head.as_str())
+            );
+        }
+        assert!(graph_has_signature(
+            dir.path(),
+            "src/lib.rs",
+            "two",
+            "pub fn two()"
+        ));
     }
 }

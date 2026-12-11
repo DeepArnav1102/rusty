@@ -464,7 +464,7 @@ pub fn run_query(repo_path: &Path, command: crate::cli::GraphQueryCommands) -> R
     if !config.enabled {
         anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
     }
-    let engine = open_existing_engine(repo_path, &config)?;
+    let engine = open_existing_readonly_engine(repo_path, &config)?;
     let query = engine.query();
 
     match command {
@@ -594,7 +594,7 @@ pub fn run_export(
     if !config.enabled {
         anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
     }
-    let engine = open_existing_engine(repo_path, &config)?;
+    let engine = open_existing_readonly_engine(repo_path, &config)?;
     let report = engine.query().export(kg::ExportOptions {
         edge_kinds: parse_edge_kinds(edges)?,
         max_nodes: max_nodes.unwrap_or(usize::MAX),
@@ -636,14 +636,14 @@ pub fn run_mcp(
 }
 
 #[cfg(feature = "knowledge-graph")]
-fn open_existing_engine(repo_path: &Path, config: &config::KgConfig) -> Result<kg::Engine> {
+fn open_existing_readonly_engine(repo_path: &Path, config: &config::KgConfig) -> Result<kg::Engine> {
     let root = repo_root(repo_path);
     match kg::status_kg_repository_with_store(root, Some(&config.store_dir))? {
         kg::StatusOutcome::NotInitialized { .. } => {
             anyhow::bail!("knowledge graph is not initialized (run `rusty graph index`)")
         }
         kg::StatusOutcome::Active { .. } => {
-            Ok(kg::Engine::open_with_config(root, config.engine_config())?)
+            Ok(kg::Engine::open_readonly(root, config.engine_config())?)
         }
     }
 }
@@ -934,5 +934,23 @@ mod tests {
         assert_eq!(json["stale"], true);
         assert_eq!(json["last_commit"], c1);
         assert_eq!(json["head"], c1);
+    }
+
+    #[cfg(feature = "knowledge-graph")]
+    #[test]
+    fn open_existing_readonly_engine_works_with_snapshot_and_sequential_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_path = crate::repository::init_at(dir.path()).unwrap();
+        let config = requested_config(&repo_path);
+
+        let first = open_existing_readonly_engine(&repo_path, &config).unwrap();
+        let nodes = first.graph().stats().total_nodes;
+        drop(first);
+
+        let mut snapshot = kg::mcp::Snapshot::new(dir.path(), &config.store_dir).unwrap();
+        assert_eq!(snapshot.snapshot().unwrap().graph.node_count(), nodes);
+
+        let second = open_existing_readonly_engine(&repo_path, &config).unwrap();
+        assert_eq!(second.graph().stats().total_nodes, nodes);
     }
 }

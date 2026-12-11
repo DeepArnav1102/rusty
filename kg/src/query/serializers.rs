@@ -22,6 +22,8 @@ pub enum OutputFormat {
     /// Terminal / LLM prompt form.
     #[default]
     Compact,
+    /// Ultra-dense LLM format with short IDs and omitted unchanged metadata.
+    LlmCompact,
     /// Versioned JSON envelope.
     Json,
     /// Mermaid flowchart.
@@ -36,6 +38,7 @@ impl OutputFormat {
     pub fn parse(value: &str) -> Option<Self> {
         Some(match value.trim().to_ascii_lowercase().as_str() {
             "compact" | "text" => OutputFormat::Compact,
+            "llm" | "llm_compact" | "llmcompact" => OutputFormat::LlmCompact,
             "json" => OutputFormat::Json,
             "mermaid" => OutputFormat::Mermaid,
             "dot" | "graphviz" => OutputFormat::Dot,
@@ -47,12 +50,28 @@ impl OutputFormat {
     pub fn as_str(self) -> &'static str {
         match self {
             OutputFormat::Compact => "compact",
+            OutputFormat::LlmCompact => "llm",
             OutputFormat::Json => "json",
             OutputFormat::Mermaid => "mermaid",
             OutputFormat::Dot => "dot",
             OutputFormat::Markdown => "markdown",
         }
     }
+}
+
+/// Deterministic 8-hex-digit short symbol ID (`sym:ab12cd34`) for compact LLM output.
+pub fn short_symbol_id(uri: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in uri.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("sym:{hash:08x}")
+}
+
+/// Estimate LLM token count from rendered byte length (~4 bytes per token).
+pub fn estimate_tokens(bytes: usize) -> usize {
+    bytes.div_ceil(4)
 }
 
 impl std::fmt::Display for OutputFormat {
@@ -67,6 +86,7 @@ pub struct RenderOptions {
     pub max_nodes: usize,
     pub max_bytes: usize,
     pub include_docstrings: bool,
+    pub compact_json: bool,
 }
 
 impl Default for RenderOptions {
@@ -75,6 +95,7 @@ impl Default for RenderOptions {
             max_nodes: 200,
             max_bytes: 64 * 1024,
             include_docstrings: false,
+            compact_json: false,
         }
     }
 }
@@ -93,20 +114,26 @@ impl<'a> QueryOutput<'a> {
     /// Render in the requested format, applying [`RenderOptions`].
     pub fn render(&self, format: OutputFormat, opts: RenderOptions) -> String {
         let rendered = match (*self, format) {
-            (QueryOutput::Neighborhood(report), OutputFormat::Json) => {
-                json_envelope(&query_label(self), cap_neighborhood(report, opts.max_nodes))
-            }
-            (QueryOutput::Impact(report), OutputFormat::Json) => {
-                json_envelope(&query_label(self), cap_impact(report, opts.max_nodes))
-            }
-            (QueryOutput::Overview(report), OutputFormat::Json) => {
-                json_envelope(&query_label(self), cap_overview(report, opts.max_nodes))
-            }
+            (QueryOutput::Neighborhood(report), OutputFormat::Json) => json_envelope(
+                &query_label(self),
+                cap_neighborhood(report, opts.max_nodes),
+                opts.compact_json,
+            ),
+            (QueryOutput::Impact(report), OutputFormat::Json) => json_envelope(
+                &query_label(self),
+                cap_impact(report, opts.max_nodes),
+                opts.compact_json,
+            ),
+            (QueryOutput::Overview(report), OutputFormat::Json) => json_envelope(
+                &query_label(self),
+                cap_overview(report, opts.max_nodes),
+                opts.compact_json,
+            ),
             (QueryOutput::Callchain(report), OutputFormat::Json) => {
-                json_envelope(&query_label(self), report.clone())
+                json_envelope(&query_label(self), report.clone(), opts.compact_json)
             }
             (QueryOutput::Export(report), OutputFormat::Json) => {
-                json_envelope(&query_label(self), report.clone())
+                json_envelope(&query_label(self), report.clone(), opts.compact_json)
             }
             (QueryOutput::Neighborhood(report), fmt) => {
                 let report = cap_neighborhood(report, opts.max_nodes);
@@ -128,6 +155,46 @@ impl<'a> QueryOutput<'a> {
             rendered
         } else {
             truncate_bytes(rendered, opts.max_bytes)
+        }
+    }
+
+    /// Render in the requested format and return `(text, token_estimate)`.
+    pub fn render_with_estimate(&self, format: OutputFormat, opts: RenderOptions) -> (String, usize) {
+        let text = self.render(format, opts);
+        let estimate = estimate_tokens(text.len());
+        (text, estimate)
+    }
+
+    /// Build the JSON envelope directly as a `serde_json::Value` without a
+    /// serialize-then-parse round-trip.
+    pub fn render_json_value(&self, opts: &RenderOptions) -> Result<serde_json::Value, serde_json::Error> {
+        let query = query_label(self);
+        match *self {
+            QueryOutput::Neighborhood(report) => serde_json::to_value(JsonEnvelope {
+                schema_version: JSON_SCHEMA_VERSION,
+                query: &query,
+                report: cap_neighborhood(report, opts.max_nodes),
+            }),
+            QueryOutput::Impact(report) => serde_json::to_value(JsonEnvelope {
+                schema_version: JSON_SCHEMA_VERSION,
+                query: &query,
+                report: cap_impact(report, opts.max_nodes),
+            }),
+            QueryOutput::Overview(report) => serde_json::to_value(JsonEnvelope {
+                schema_version: JSON_SCHEMA_VERSION,
+                query: &query,
+                report: cap_overview(report, opts.max_nodes),
+            }),
+            QueryOutput::Callchain(report) => serde_json::to_value(JsonEnvelope {
+                schema_version: JSON_SCHEMA_VERSION,
+                query: &query,
+                report,
+            }),
+            QueryOutput::Export(report) => serde_json::to_value(JsonEnvelope {
+                schema_version: JSON_SCHEMA_VERSION,
+                query: &query,
+                report,
+            }),
         }
     }
 }
@@ -167,14 +234,19 @@ struct JsonEnvelope<'a, T> {
     report: T,
 }
 
-fn json_envelope<T: serde::Serialize>(query: &str, report: T) -> String {
+fn json_envelope<T: serde::Serialize>(query: &str, report: T, compact: bool) -> String {
     let envelope = JsonEnvelope {
         schema_version: JSON_SCHEMA_VERSION,
         query,
         report,
     };
-    let mut text = serde_json::to_string_pretty(&envelope)
-        .unwrap_or_else(|error| format!("{{\"error\":\"serialization failed: {error}\"}}"));
+    let result = if compact {
+        serde_json::to_string(&envelope)
+    } else {
+        serde_json::to_string_pretty(&envelope)
+    };
+    let mut text =
+        result.unwrap_or_else(|error| format!("{{\"error\":\"serialization failed: {error}\"}}"));
     text.push('\n');
     text
 }
@@ -263,6 +335,7 @@ fn render_neighborhood(
 ) -> String {
     match format {
         OutputFormat::Compact => compact_neighborhood(report, opts),
+        OutputFormat::LlmCompact => llm_neighborhood(report),
         OutputFormat::Mermaid => mermaid_neighborhood(report),
         OutputFormat::Dot => dot_neighborhood(report),
         OutputFormat::Markdown => markdown_neighborhood(report, opts),
@@ -273,6 +346,7 @@ fn render_neighborhood(
 fn render_impact(report: &BlastRadiusReport, format: OutputFormat, opts: &RenderOptions) -> String {
     match format {
         OutputFormat::Compact => compact_impact(report),
+        OutputFormat::LlmCompact => llm_impact(report),
         OutputFormat::Mermaid => mermaid_impact(report),
         OutputFormat::Dot => dot_impact(report),
         OutputFormat::Markdown => markdown_impact(report, opts),
@@ -283,6 +357,7 @@ fn render_impact(report: &BlastRadiusReport, format: OutputFormat, opts: &Render
 fn render_overview(report: &OverviewReport, format: OutputFormat, _opts: &RenderOptions) -> String {
     match format {
         OutputFormat::Compact => compact_overview(report),
+        OutputFormat::LlmCompact => llm_overview(report),
         OutputFormat::Mermaid => mermaid_overview(report),
         OutputFormat::Dot => dot_overview(report),
         OutputFormat::Markdown => markdown_overview(report),
@@ -297,6 +372,7 @@ fn render_callchain(
 ) -> String {
     match format {
         OutputFormat::Compact => compact_callchain(report),
+        OutputFormat::LlmCompact => llm_callchain(report),
         OutputFormat::Mermaid => mermaid_callchain(report),
         OutputFormat::Dot => dot_callchain(report),
         OutputFormat::Markdown => markdown_callchain(report, opts),
@@ -307,11 +383,176 @@ fn render_callchain(
 fn render_export(report: &ExportReport, format: OutputFormat, opts: &RenderOptions) -> String {
     match format {
         OutputFormat::Compact => compact_export(report),
+        OutputFormat::LlmCompact => llm_export(report),
         OutputFormat::Mermaid => mermaid_export(report),
         OutputFormat::Dot => dot_export(report),
         OutputFormat::Markdown => markdown_export(report, opts),
         OutputFormat::Json => unreachable!("JSON is handled before this point"),
     }
+}
+
+fn llm_neighborhood(report: &SubgraphResult) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "neighborhood {} [{}] ({}n, {}e):",
+        report.root.name,
+        short_symbol_id(&report.root.uri),
+        report.nodes.len(),
+        report.edges.len()
+    );
+    let mut id_by_uri = HashMap::new();
+    for node in &report.nodes {
+        let short = short_symbol_id(&node.uri);
+        id_by_uri.insert(node.uri.as_str(), short.clone());
+        let _ = writeln!(
+            out,
+            "N {} {} {}:{}",
+            short, node.name, node.file_path, node.start_line
+        );
+    }
+    for edge in &report.edges {
+        let src = id_by_uri
+            .get(edge.source_uri.as_str())
+            .cloned()
+            .unwrap_or_else(|| short_symbol_id(&edge.source_uri));
+        let dst = id_by_uri
+            .get(edge.target_uri.as_str())
+            .cloned()
+            .unwrap_or_else(|| short_symbol_id(&edge.target_uri));
+        let _ = writeln!(out, "E {} -{}-> {}", src, edge.kind.as_str(), dst);
+    }
+    if report.truncated {
+        out.push_str("[truncated]\n");
+    }
+    out
+}
+
+fn llm_impact(report: &BlastRadiusReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "blast_radius {} [{}]:",
+        report.root.name,
+        short_symbol_id(&report.root.uri)
+    );
+    let _ = writeln!(
+        out,
+        "RISK: {} ({})",
+        report.risk,
+        report.risk_reasons.join("; ")
+    );
+    if !report.direct_callers.is_empty() {
+        let callers: Vec<String> = report
+            .direct_callers
+            .iter()
+            .map(|c| format!("{}({}:{}) [{}]", c.name, c.file_path, c.start_line, short_symbol_id(&c.uri)))
+            .collect();
+        let _ = writeln!(out, "DIRECT: {}", callers.join(", "));
+    }
+    if !report.transitive_dependents.is_empty() {
+        let trans: Vec<String> = report
+            .transitive_dependents
+            .iter()
+            .map(|c| format!("{}({}:{}) [{}]", c.name, c.file_path, c.start_line, short_symbol_id(&c.uri)))
+            .collect();
+        let _ = writeln!(out, "TRANSITIVE: {}", trans.join(", "));
+    }
+    if !report.impacted_files.is_empty() {
+        let _ = writeln!(out, "FILES: {}", report.impacted_files.join(", "));
+    }
+    if report.truncated {
+        out.push_str("[truncated]\n");
+    }
+    out
+}
+
+fn llm_overview(report: &OverviewReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "overview {}: {}f {}n {}e",
+        report.repo_name, report.files, report.nodes, report.edges
+    );
+    if !report.languages.is_empty() {
+        let langs: Vec<String> = report
+            .languages
+            .iter()
+            .map(|l| format!("{}({})", l.language, l.files))
+            .collect();
+        let _ = writeln!(out, "LANGS: {}", langs.join(", "));
+    }
+    if !report.modules.is_empty() {
+        let mods: Vec<String> = report
+            .modules
+            .iter()
+            .map(|m| format!("{}({}s/{}in)", m.file_path, m.symbols, m.incoming_calls))
+            .collect();
+        let _ = writeln!(out, "MODULES: {}", mods.join(", "));
+    }
+    if !report.entrypoints.is_empty() {
+        let entries: Vec<String> = report
+            .entrypoints
+            .iter()
+            .map(|e| format!("{}({}:{})", e.name, e.file_path, e.start_line))
+            .collect();
+        let _ = writeln!(out, "ENTRY: {}", entries.join(", "));
+    }
+    if report.truncated {
+        out.push_str("[truncated]\n");
+    }
+    out
+}
+
+fn llm_callchain(report: &CallchainReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "callchain {} -> {} ({} path(s)):",
+        report.from.name,
+        report.to.name,
+        report.paths.len()
+    );
+    for (idx, path) in report.paths.iter().enumerate() {
+        let hops: Vec<String> = path
+            .symbols
+            .iter()
+            .map(|s| format!("{}({}:{})", s.name, s.file_path, s.start_line))
+            .collect();
+        let _ = writeln!(out, "{}: {}", idx + 1, hops.join(" -> "));
+    }
+    out
+}
+
+fn llm_export(report: &ExportReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "export {}: {}n {}e",
+        report.repo,
+        report.nodes.len(),
+        report.edges.len()
+    );
+    for node in &report.nodes {
+        let _ = writeln!(
+            out,
+            "N {} {} {}:{}",
+            short_symbol_id(&node.uri),
+            node.name,
+            node.file_path,
+            node.start_line
+        );
+    }
+    for edge in &report.edges {
+        let _ = writeln!(
+            out,
+            "E {} -{}-> {}",
+            short_symbol_id(&edge.source_uri),
+            edge.kind.as_str(),
+            short_symbol_id(&edge.target_uri)
+        );
+    }
+    out
 }
 
 fn compact_neighborhood(report: &SubgraphResult, opts: &RenderOptions) -> String {
@@ -1501,5 +1742,45 @@ FILE: src/b.rs [lang: rust]
         assert!(markdown.contains("# Graph export: `kg`"));
         assert!(markdown.contains("## Nodes (3)"));
         assert!(markdown.contains("## Edges (2)"));
+    }
+
+    #[test]
+    fn compact_json_and_render_json_value_match_pretty_json() {
+        let f = fixture();
+        let q = engine(&f.graph);
+        let report = q.overview(Default::default()).unwrap();
+        let output = QueryOutput::Overview(&report);
+
+        let pretty = output.render(OutputFormat::Json, RenderOptions::default());
+        let compact = output.render(
+            OutputFormat::Json,
+            RenderOptions {
+                compact_json: true,
+                ..RenderOptions::default()
+            },
+        );
+        assert!(compact.len() < pretty.len());
+        assert!(!compact.contains("\n  "));
+
+        let direct = output.render_json_value(&RenderOptions::default()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&pretty).unwrap();
+        assert_eq!(direct, parsed);
+    }
+
+    #[test]
+    fn llm_compact_is_denser_than_compact_and_estimates_tokens() {
+        let f = fixture();
+        let q = engine(&f.graph);
+        let report = q.neighborhood("main", Default::default()).unwrap();
+        let output = QueryOutput::Neighborhood(&report);
+
+        let compact = output.render(OutputFormat::Compact, RenderOptions::default());
+        let (llm, estimate) =
+            output.render_with_estimate(OutputFormat::LlmCompact, RenderOptions::default());
+
+        assert!(llm.len() < compact.len(), "llm:\n{llm}\ncompact:\n{compact}");
+        assert!(llm.contains("sym:"));
+        assert!(!llm.contains("sym://"));
+        assert_eq!(estimate, estimate_tokens(llm.len()));
     }
 }

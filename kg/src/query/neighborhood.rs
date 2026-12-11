@@ -123,12 +123,13 @@ pub(crate) fn build(
             }
         };
 
+        let mut candidates: Vec<(NodeIndex, &crate::graph::GraphEdge)> = Vec::new();
         if traverse_outgoing {
             for (neighbor_node, edge) in graph.outgoing_edges(current) {
                 let neighbor = graph
                     .get_node_index(neighbor_node.uri())
                     .expect("outgoing edge target must be indexed");
-                consider(neighbor, edge);
+                candidates.push((neighbor, edge));
             }
         }
         if traverse_incoming {
@@ -136,8 +137,20 @@ pub(crate) fn build(
                 let neighbor = graph
                     .get_node_index(neighbor_node.uri())
                     .expect("incoming edge source must be indexed");
-                consider(neighbor, edge);
+                candidates.push((neighbor, edge));
             }
+        }
+        candidates.sort_by(|a, b| {
+            rank_edge(b.1.kind())
+                .cmp(&rank_edge(a.1.kind()))
+                .then_with(|| {
+                    let uri_a = graph.get_node(a.0).map(|n| n.uri().as_str()).unwrap_or("");
+                    let uri_b = graph.get_node(b.0).map(|n| n.uri().as_str()).unwrap_or("");
+                    uri_a.cmp(uri_b)
+                })
+        });
+        for (neighbor, edge) in candidates {
+            consider(neighbor, edge);
         }
     }
 
@@ -153,11 +166,15 @@ pub(crate) fn build(
         })
         .collect();
     edges.sort_by(|left, right| {
-        (&left.source_uri, &left.target_uri, left.kind.as_str()).cmp(&(
-            &right.source_uri,
-            &right.target_uri,
-            right.kind.as_str(),
-        ))
+        rank_edge(right.kind)
+            .cmp(&rank_edge(left.kind))
+            .then_with(|| {
+                (&left.source_uri, &left.target_uri, left.kind.as_str()).cmp(&(
+                    &right.source_uri,
+                    &right.target_uri,
+                    right.kind.as_str(),
+                ))
+            })
     });
 
     let mut nodes: Vec<SymbolRef> = visited
@@ -190,6 +207,26 @@ pub(crate) fn build(
         direction: opts.direction,
         max_depth,
         truncated,
+    }
+}
+
+pub(crate) fn rank_edge(kind: EdgeKind) -> u8 {
+    match kind {
+        EdgeKind::Calls => 100,
+        EdgeKind::Instantiates => 90,
+        EdgeKind::Implements => 85,
+        EdgeKind::Extends => 80,
+        EdgeKind::ReturnsType => 75,
+        EdgeKind::AcceptsType => 70,
+        EdgeKind::TypedAs => 65,
+        EdgeKind::Imports => 60,
+        EdgeKind::ReExports => 55,
+        EdgeKind::DependsOn => 50,
+        EdgeKind::Reads => 40,
+        EdgeKind::Writes => 35,
+        EdgeKind::Contains => 20,
+        EdgeKind::MemberOf => 15,
+        EdgeKind::CoChangedWith => 5,
     }
 }
 

@@ -23,7 +23,7 @@ mod enrich;
 mod error;
 mod indexer;
 mod invalidator;
-mod lock;
+pub(crate) mod lock;
 mod vcs_hook;
 
 use std::fmt::Write as _;
@@ -147,9 +147,18 @@ impl Engine {
             Ok(store) => store,
             Err(
                 crate::storage::StorageError::SchemaTooNew { .. }
+                | crate::storage::StorageError::SchemaTooOld { .. }
                 | crate::storage::StorageError::CorruptMetadata { .. },
-            ) if !readonly => {
-                let backup = graph_path.with_extension("redb.bak");
+            ) => {
+                if readonly {
+                    return Err(EngineError::StoreIncompatible {
+                        reason: format!(
+                            "knowledge graph store at '{}' needs a rebuild; run `rusty graph index`",
+                            graph_path.display()
+                        ),
+                    });
+                }
+                let backup = rotated_backup_path(&graph_path);
                 let _ = std::fs::copy(&graph_path, &backup);
                 let _ = std::fs::remove_file(&graph_path);
                 tracing::warn!(
@@ -391,6 +400,18 @@ impl Engine {
         !self.is_metadata_path(file_path) && self.registry.adapter_for_path(file_path).is_some()
     }
 
+    /// Whether ignore rules or skipped-directory rules exclude this path.
+    pub fn is_ignored(&self, file_path: &str) -> bool {
+        let extra: Vec<String> = self.store_dir_relative.iter().cloned().collect();
+        indexer::IgnoreMatcher::new(
+            self.repo_root.clone(),
+            self.config.use_ignore,
+            self.config.ignore_filenames.clone(),
+            extra,
+        )
+        .is_ignored(file_path)
+    }
+
     /// Normalize a path and reject engine metadata locations.
     fn normalize_path(&self, path: &Path) -> Result<String, EngineError> {
         let relative = normalize_relative_path(&self.repo_root, path)?;
@@ -584,6 +605,20 @@ pub(crate) fn hash_source(source: &str) -> String {
         let _ = write!(hash, "{byte:02x}");
     }
     hash
+}
+
+fn rotated_backup_path(graph_path: &Path) -> PathBuf {
+    let base = graph_path.with_extension("redb.bak");
+    if !base.exists() {
+        return base;
+    }
+    for index in 1..=99 {
+        let candidate = graph_path.with_extension(format!("redb.bak.{index}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    base
 }
 
 fn resolve_existing_prefix(path: &Path) -> std::io::Result<PathBuf> {
@@ -896,5 +931,33 @@ mod tests {
             assert!(engine.is_metadata_path(".KG-CUSTOM\\graph.redb"));
             assert!(engine.is_metadata_path(".RUSTY\\config"));
         }
+    }
+
+    #[test]
+    fn test_readonly_schema_mismatch_returns_actionable_store_incompatible() {
+        let repo = tempdir().unwrap();
+        let engine = Engine::open(repo.path()).unwrap();
+        let graph_path = engine.store_path().to_path_buf();
+        engine
+            .store()
+            .set_meta(
+                crate::storage::META_SCHEMA_VERSION,
+                &(crate::storage::STORAGE_SCHEMA_VERSION + 1).to_string(),
+            )
+            .unwrap();
+        drop(engine);
+
+        let err = Engine::open_readonly(repo.path(), EngineConfig::default())
+            .err()
+            .expect("newer schema in readonly mode must fail");
+        assert!(matches!(err, EngineError::StoreIncompatible { .. }));
+        assert!(err.to_string().contains("rusty graph index"));
+
+        // Write mode rebuilds and rotates backup if .bak already exists.
+        let bak = graph_path.with_extension("redb.bak");
+        std::fs::write(&bak, b"previous").unwrap();
+        let rebuilt = Engine::open(repo.path()).unwrap();
+        assert!(rebuilt.store().is_stale().unwrap());
+        assert!(graph_path.with_extension("redb.bak.1").is_file());
     }
 }

@@ -22,7 +22,7 @@ use crate::model::{CodeEdge, CodeEntityNode, EdgeKind, SymbolUri};
 use super::error::StorageError;
 use super::schema::{
     self, FileIndex, META_LAST_COMMIT, META_REPO_NAME, META_SCHEMA_VERSION, STORAGE_SCHEMA_VERSION,
-    TABLE_EDGES, TABLE_FILE_INDEX, TABLE_META, TABLE_NODES,
+    TABLE_EDGES, TABLE_FILE_INDEX, TABLE_META, TABLE_NODE_EDGES, TABLE_NODES,
 };
 use super::transaction::{WriteBatch, WriteReport};
 
@@ -654,6 +654,7 @@ pub fn migration_backup_path(path: impl AsRef<Path>, from: u32) -> std::path::Pa
 fn create_tables(transaction: &WriteTransaction) -> Result<(), StorageError> {
     let _ = transaction.open_table(TABLE_NODES)?;
     let _ = transaction.open_table(TABLE_EDGES)?;
+    let _ = transaction.open_table(TABLE_NODE_EDGES)?;
     let _ = transaction.open_table(TABLE_FILE_INDEX)?;
     let _ = transaction.open_table(TABLE_META)?;
     Ok(())
@@ -695,13 +696,30 @@ fn stamp_version(transaction: &WriteTransaction) -> Result<(), StorageError> {
 /// upgraded to `1` without touching table contents. Future versions add a
 /// contiguous arm here. A missing arm is a typed error rather than a silent
 /// partial upgrade.
-fn migrate(_transaction: &WriteTransaction, from: u32) -> Result<(), StorageError> {
+fn migrate(transaction: &WriteTransaction, from: u32) -> Result<(), StorageError> {
     let mut version = from;
     while version < STORAGE_SCHEMA_VERSION {
         match version {
             0 => version = 1,
+            1 => {
+                backfill_node_edges(transaction)?;
+                version = 2;
+            }
             _ => return Err(StorageError::MissingMigration { from: version }),
         }
+    }
+    Ok(())
+}
+
+fn backfill_node_edges(transaction: &WriteTransaction) -> Result<(), StorageError> {
+    let edge_table = transaction.open_table(TABLE_EDGES)?;
+    let mut node_edge_table = transaction.open_table(TABLE_NODE_EDGES)?;
+    for entry in edge_table.iter()? {
+        let (key, value) = entry?;
+        let edge = schema::decode_edge(value.value())?;
+        let key_str = key.value();
+        node_edge_table.insert((edge.source_uri().as_str(), key_str), ())?;
+        node_edge_table.insert((edge.target_uri().as_str(), key_str), ())?;
     }
     Ok(())
 }
@@ -1227,5 +1245,51 @@ mod tests {
                 .to_string()
                 .contains("run a writer command to migrate")
         );
+    }
+
+    #[test]
+    fn test_v1_to_v2_migration_backfills_node_edges_and_removes_incident_edges() {
+        let (directory, store) = store();
+        let src = node("src/a.rs", "alpha", NodeKind::Function);
+        let dst = node("src/b.rs", "beta", NodeKind::Function);
+        let edge = CodeEdge::new(src.uri().clone(), dst.uri().clone(), EdgeKind::Calls);
+
+        let mut batch = WriteBatch::new();
+        batch.put_node(src.clone());
+        batch.put_node(dst.clone());
+        batch.put_edge(edge);
+        batch.set_meta(META_SCHEMA_VERSION, "1");
+        store.write_batch(&batch).unwrap();
+
+        // Simulate a pre-v2 store by clearing TABLE_NODE_EDGES directly.
+        {
+            let tx = store.db.begin_write().unwrap();
+            {
+                let mut table = tx.open_table(TABLE_NODE_EDGES).unwrap();
+                let keys: Vec<(String, String)> = table
+                    .iter()
+                    .unwrap()
+                    .map(|entry| {
+                        let (k, _) = entry.unwrap();
+                        (k.value().0.to_string(), k.value().1.to_string())
+                    })
+                    .collect();
+                for (u, k) in keys {
+                    table.remove((u.as_str(), k.as_str())).unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        drop(store);
+
+        let migrated = GraphStore::open(directory.path().join("graph.redb")).unwrap();
+        assert_eq!(migrated.schema_version().unwrap(), STORAGE_SCHEMA_VERSION);
+
+        let mut remove_batch = WriteBatch::new();
+        remove_batch.remove_file("src/a.rs");
+        let report = migrated.write_batch(&remove_batch).unwrap();
+        assert_eq!(report.nodes_removed, 1);
+        assert_eq!(report.edges_removed, 1);
+        assert_eq!(migrated.edge_count().unwrap(), 0);
     }
 }

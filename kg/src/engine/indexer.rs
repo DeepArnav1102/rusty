@@ -202,6 +202,91 @@ fn is_skipped(entry: &ignore::DirEntry, repo_root: &Path, extra_skipped: &[PathB
         .is_some_and(|name| SKIPPED_DIRECTORIES.contains(&name))
 }
 
+/// Shared ignore-rule evaluator for both full discovery and incremental hooks.
+pub(crate) struct IgnoreMatcher {
+    repo_root: PathBuf,
+    use_ignore: bool,
+    ignore_filenames: Vec<String>,
+    extra_skipped: Vec<String>,
+}
+
+impl IgnoreMatcher {
+    pub(crate) fn new(
+        repo_root: PathBuf,
+        use_ignore: bool,
+        ignore_filenames: Vec<String>,
+        extra_skipped: Vec<String>,
+    ) -> Self {
+        Self {
+            repo_root,
+            use_ignore,
+            ignore_filenames,
+            extra_skipped,
+        }
+    }
+
+    pub(crate) fn is_ignored(&self, relative: &str) -> bool {
+        let normalized = relative.replace('\\', "/");
+        if self.extra_skipped.iter().any(|skipped| {
+            normalized == *skipped || normalized.starts_with(&format!("{skipped}/"))
+        }) {
+            return true;
+        }
+
+        let rel_path = Path::new(&normalized);
+        if rel_path.components().any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|name| SKIPPED_DIRECTORIES.contains(&name))
+        }) {
+            return true;
+        }
+
+        if !self.use_ignore {
+            return false;
+        }
+
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(&self.repo_root);
+        let mut dirs = vec![self.repo_root.clone()];
+        if let Some(parent) = rel_path.parent() {
+            let mut cur = self.repo_root.clone();
+            for comp in parent.components() {
+                cur.push(comp);
+                dirs.push(cur.clone());
+            }
+        }
+
+        for dir in &dirs {
+            for name in [".gitignore", ".ignore"]
+                .into_iter()
+                .chain(self.ignore_filenames.iter().map(String::as_str))
+            {
+                let ignore_file = dir.join(name);
+                if ignore_file.is_file() {
+                    let _ = builder.add(&ignore_file);
+                }
+            }
+        }
+
+        for exclude in [
+            self.repo_root.join(".git").join("info").join("exclude"),
+            self.repo_root.join(".rusty").join("info").join("exclude"),
+        ] {
+            if exclude.is_file() {
+                let _ = builder.add(&exclude);
+            }
+        }
+
+        let Ok(matcher) = builder.build() else {
+            return false;
+        };
+        matcher
+            .matched_path_or_any_parents(self.repo_root.join(rel_path), false)
+            .is_ignore()
+    }
+}
+
 /// Replace the stored graph with a fresh index of `repo_root`.
 pub(crate) fn rebuild(
     graph: &mut MemoryGraph,
@@ -256,17 +341,13 @@ pub(crate) fn rebuild(
         enrichment.returns_linked += link_return_types(&mut fresh, file_path)?;
     }
 
-    let old_files: Vec<String> = {
-        let mut paths = Vec::new();
-        for node in graph.graph().node_weights() {
-            let path = node.file_path().to_string();
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        paths.sort();
-        paths
-    };
+    let old_files: Vec<String> = graph
+        .graph()
+        .node_weights()
+        .map(|node| node.file_path().to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
 
     let nodes: Vec<_> = fresh.graph().node_weights().cloned().collect();
     let edges = all_graph_edges(&fresh)?;

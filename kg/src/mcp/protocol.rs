@@ -24,6 +24,12 @@ pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// Budget for tool text before the JSON-RPC envelope is measured.
 pub const TOOL_TEXT_BYTES: usize = 768 * 1024;
 
+/// Default per-tool token budget (~16 KiB of text/JSON).
+pub const DEFAULT_TOKEN_BUDGET: usize = 4096;
+
+/// Default per-tool byte budget derived from [`DEFAULT_TOKEN_BUDGET`].
+pub const DEFAULT_TOOL_BUDGET_BYTES: usize = DEFAULT_TOKEN_BUDGET * 4;
+
 /// Default per-response node cap.
 pub const DEFAULT_MAX_NODES: usize = 200;
 

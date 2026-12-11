@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 use serde::Deserialize;
 use thiserror::Error;
 
+use crate::engine::EngineError;
+use crate::engine::lock::StoreLock;
 use crate::graph::MemoryGraph;
 use crate::persistence::SCHEMA_VERSION;
 use crate::storage::{GraphStore, StorageError};
@@ -28,6 +30,8 @@ const BUSY_RETRY_DELAY: Duration = Duration::from_millis(50);
 pub struct CachedGraph {
     pub graph: MemoryGraph,
     pub repo_name: String,
+    pub state: String,
+    pub stale: bool,
     modified: SystemTime,
     len: u64,
 }
@@ -120,9 +124,16 @@ impl Snapshot {
                 manifest.magic
             )));
         }
-        if manifest.schema_version != SCHEMA_VERSION {
+        if manifest.schema_version < SCHEMA_VERSION {
             return Err(SnapshotError::Startup(format!(
-                "unsupported manifest schema version at {}: expected {SCHEMA_VERSION}, found {}",
+                "knowledge graph manifest at {} uses older schema version {} (expected {SCHEMA_VERSION}); run 'rusty graph index' to rebuild",
+                manifest_path.display(),
+                manifest.schema_version
+            )));
+        }
+        if manifest.schema_version > SCHEMA_VERSION {
+            return Err(SnapshotError::Startup(format!(
+                "knowledge graph manifest at {} uses newer schema version {} (supported {SCHEMA_VERSION}); upgrade rusty/kg",
                 manifest_path.display(),
                 manifest.schema_version
             )));
@@ -188,6 +199,22 @@ impl Snapshot {
     fn load(&self, modified: SystemTime, len: u64) -> Result<CachedGraph, SnapshotError> {
         let mut attempt = 0;
         loop {
+            let _lock = match StoreLock::try_acquire_shared(&self.store_dir) {
+                Ok(lock) => lock,
+                Err(EngineError::StoreBusy { .. }) if attempt < BUSY_RETRIES => {
+                    attempt += 1;
+                    std::thread::sleep(BUSY_RETRY_DELAY);
+                    continue;
+                }
+                Err(EngineError::StoreBusy { .. }) => return Err(SnapshotError::Busy),
+                Err(error) => {
+                    return Err(SnapshotError::Load(format!(
+                        "failed to lock store at {}: {error}",
+                        self.store_dir.display()
+                    )));
+                }
+            };
+
             match GraphStore::open_existing(&self.graph_path) {
                 Ok(store) => {
                     let graph = store.load_graph().map_err(|error| {
@@ -205,10 +232,21 @@ impl Snapshot {
                                 .unwrap_or("unknown")
                                 .to_string()
                         });
+                    let stale = store.is_stale().unwrap_or(false)
+                        || self.store_dir.join("STALE").is_file();
+                    let state = format!(
+                        "{:x}-{len}",
+                        modified
+                            .duration_since(SystemTime::UNIX_EPOCH)
+                            .map(|duration| duration.as_nanos())
+                            .unwrap_or(0)
+                    );
                     drop(store);
                     return Ok(CachedGraph {
                         graph,
                         repo_name,
+                        state,
+                        stale,
                         modified,
                         len,
                     });
@@ -345,5 +383,23 @@ mod tests {
 
         let second = snapshot.snapshot().unwrap().graph.node_count();
         assert_eq!(second, 2);
+    }
+
+    #[test]
+    fn snapshot_respects_exclusive_lock_and_allows_shared_readers() {
+        let directory = tempdir().unwrap();
+        let _path = write_store(directory.path());
+        let store_dir = directory.path().join(".kg");
+
+        let exclusive = StoreLock::acquire(&store_dir).unwrap();
+        let mut snapshot = Snapshot::new(directory.path(), ".kg").unwrap();
+        let err = snapshot.snapshot().unwrap_err();
+        assert!(matches!(err, SnapshotError::Busy));
+        drop(exclusive);
+
+        let shared = StoreLock::acquire_shared(&store_dir).unwrap();
+        let cached = snapshot.snapshot().unwrap();
+        assert_eq!(cached.repo_name, "demo");
+        drop(shared);
     }
 }

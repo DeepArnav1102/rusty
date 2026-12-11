@@ -118,13 +118,31 @@ pub(crate) fn build(
         if depth >= max_depth {
             continue;
         }
-        for (neighbor_node, edge) in graph.incoming_edges(current) {
-            if !allowed.contains(&edge.kind()) {
-                continue;
-            }
-            let neighbor = graph
-                .get_node_index(neighbor_node.uri())
-                .expect("incoming edge source must be indexed");
+        let mut candidates: Vec<(NodeIndex, &crate::model::CodeEntityNode, EdgeKind)> = graph
+            .incoming_edges(current)
+            .filter(|(_, edge)| allowed.contains(&edge.kind()))
+            .map(|(neighbor_node, edge)| {
+                let neighbor = graph
+                    .get_node_index(neighbor_node.uri())
+                    .expect("incoming edge source must be indexed");
+                (neighbor, neighbor_node, edge.kind())
+            })
+            .collect();
+        candidates.sort_by(|a, b| {
+            let a_entry = is_entrypoint(a.1);
+            let b_entry = is_entrypoint(b.1);
+            let a_test = is_test_path(a.1.file_path());
+            let b_test = is_test_path(b.1.file_path());
+            b_entry
+                .cmp(&a_entry)
+                .then_with(|| a_test.cmp(&b_test))
+                .then_with(|| {
+                    super::neighborhood::rank_edge(b.2)
+                        .cmp(&super::neighborhood::rank_edge(a.2))
+                })
+                .then_with(|| a.1.uri().cmp(b.1.uri()))
+        });
+        for (neighbor, _, _) in candidates {
             if visited.contains_key(&neighbor) {
                 continue;
             }
@@ -188,6 +206,16 @@ pub(crate) fn build(
         truncated,
         max_depth,
     }
+}
+
+fn is_test_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    normalized.starts_with("tests/")
+        || normalized.contains("/tests/")
+        || normalized.ends_with("_test.rs")
+        || normalized.ends_with("_test.go")
+        || normalized.contains(".test.")
+        || normalized.contains(".spec.")
 }
 
 fn score_risk(direct: usize, files: usize, entrypoints: &[SymbolRef]) -> (RiskLevel, Vec<String>) {

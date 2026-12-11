@@ -23,15 +23,20 @@ pub(crate) struct StoreLock {
 impl StoreLock {
     /// Acquire an exclusive writer lock for `store_dir`, creating the directory if needed.
     pub(crate) fn acquire(store_dir: &Path) -> Result<Self, EngineError> {
-        Self::acquire_mode(store_dir, false)
+        Self::acquire_mode(store_dir, false, false)
     }
 
-    /// Acquire a shared reader lock for `store_dir`.
+    /// Acquire a shared reader lock for `store_dir` (blocking until writers finish).
     pub(crate) fn acquire_shared(store_dir: &Path) -> Result<Self, EngineError> {
-        Self::acquire_mode(store_dir, true)
+        Self::acquire_mode(store_dir, true, false)
     }
 
-    fn acquire_mode(store_dir: &Path, shared: bool) -> Result<Self, EngineError> {
+    /// Try to acquire a shared reader lock for `store_dir` without blocking.
+    pub(crate) fn try_acquire_shared(store_dir: &Path) -> Result<Self, EngineError> {
+        Self::acquire_mode(store_dir, true, true)
+    }
+
+    fn acquire_mode(store_dir: &Path, shared: bool, nonblocking: bool) -> Result<Self, EngineError> {
         std::fs::create_dir_all(store_dir).map_err(|source| EngineError::InspectFile {
             path: store_dir.display().to_string(),
             source,
@@ -50,7 +55,12 @@ impl StoreLock {
             })?;
 
         if shared {
-            fs2::FileExt::lock_shared(&file).map_err(|_| EngineError::StoreBusy {
+            let result = if nonblocking {
+                fs2::FileExt::try_lock_shared(&file)
+            } else {
+                fs2::FileExt::lock_shared(&file)
+            };
+            result.map_err(|_| EngineError::StoreBusy {
                 path: path.display().to_string(),
             })?;
         } else {
