@@ -182,6 +182,39 @@ pub enum Commands {
         #[command(subcommand)]
         command: GraphCommands,
     },
+    /// Show which commit, author, and time last modified each line of a file
+    Blame {
+        /// Path to the file to annotate (prompts interactively if omitted)
+        file: Option<String>,
+
+        /// Revision to inspect (defaults to HEAD)
+        #[arg(default_value = "HEAD")]
+        rev: String,
+
+        /// Restrict output to a 1-based line range: <start>,<end> or <start>,+<count>
+        #[arg(short = 'L', long = "line-range")]
+        lines: Option<String>,
+
+        /// Only follow the first parent on merge commits
+        #[arg(long)]
+        first_parent: bool,
+
+        /// Compact output (show short commit hash and line number only)
+        #[arg(short = 's', long)]
+        short: bool,
+
+        /// Also show the commit message summary on each line
+        #[arg(long)]
+        show_message: bool,
+
+        /// Include uncommitted working-tree changes as '00000000 (Not Committed Yet)'
+        #[arg(long)]
+        working_tree: bool,
+
+        /// Output line annotations as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
