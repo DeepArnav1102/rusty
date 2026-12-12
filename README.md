@@ -93,6 +93,7 @@ Rusty ships as a single `rusty` binary. The graph engine is an embedded crate (`
 - **Explicit three-lever reset** (`--move-ref`, `--index`, `--worktree`) with Git-compatible aliases and path-limited modes.
 - **Crash-safe state changes** via atomic file replacement, plus a lock, durable operation journal, checksummed backups, and rollback/roll-forward recovery for reset.
 - **Undo for ref-moving resets** with `rusty recover reset`.
+- **Line-level diffing** with `rusty diff`: unified, side-by-side, JSON, diffstat, and numstat output; Myers, patience, histogram, minimal, and auto algorithms; rename detection; binary summaries; and optional knowledge-graph symbol/caller annotations (`--semantic`).
 - **Integrity auditing** with `rusty fsck`, including connectivity-only checks, strict validation, JSON output, and `--lost-found` extraction.
 - **Three-way merges** with deterministic conflict classification and a resumable merge state.
 - **Branch-only checkout** with safe restores, untracked-collision checks, and automatic creation from `origin/<branch>`.
@@ -437,7 +438,7 @@ Running `rusty` with no subcommand launches the TUI. Every command below is avai
 **Notes**
 
 - `rusty add <path>` accepts files, directories, and `.`. It also stages deletions detected on disk.
-- `rusty status` is hash-based; there is no line-level diff command.
+- `rusty status` is hash-based; use `rusty diff` for line-level changes.
 
 ### Staging and committing
 
@@ -460,6 +461,52 @@ rusty commit -m "Refactor"
 ```
 
 `rusty commit` refuses while `MERGE_STATE` still lists unresolved conflicts. Staging a conflicted path removes it from the conflict list, which is how Rusty records resolution.
+
+### Comparing changes
+
+| Command | Description |
+|---|---|
+| `rusty diff` | Compare the working tree against `HEAD` (equivalent to `git diff HEAD`). |
+| `rusty diff --cached` | Compare the index against `HEAD` (staged changes only). |
+| `rusty diff <commit>` | Compare `<commit>` against the working tree. |
+| `rusty diff <a> <b>` | Compare two commits, branches, or trees directly. |
+| `rusty diff -- <path>...` | Restrict the diff to the given paths or prefixes. |
+
+**Output formats** (`--format`, or the shorthands `--json`, `--stat`, and `--numstat`):
+
+```bash
+rusty diff                                  # unified patch
+rusty diff --format side-by-side            # two-column review view
+rusty diff --json                           # stable schema_version 1 JSON
+rusty diff --stat                           # per-file diffstat
+rusty diff --numstat                        # added/deleted counts for tooling
+```
+
+**Diff options**
+
+```bash
+rusty diff --algorithm patience             # myers | patience | histogram | minimal | auto
+rusty diff --algorithm auto                 # patience for source, Myers otherwise
+rusty diff --minimal                        # smallest edit script (slower)
+rusty diff -u 5                             # context lines (default 3)
+rusty diff --find-renames                   # detect renames (default similarity 50%)
+rusty diff --find-renames --rename-similarity 80
+rusty diff --ignore-whitespace              # omit whitespace-only changes
+rusty diff --semantic                       # definitions + caller impact (graph builds)
+```
+
+`--semantic` is additive: without the knowledge-graph feature it fails with a clear error, and without an indexed graph it still reports line and definition changes but omits callers. `--find-renames` pairs byte-identical blobs first, then falls back to line similarity.
+
+**Semantic output**
+
+```text
+semantic: definitions
+  ~ function save (1 -> 1)
+    callers: load (src/lib.rs:5)
+@@ -1,5 +1,5 @@ save
+```
+
+The `@@` suffix names the definitions that own the hunk, and JSON consumers get the same data under `files[].semantic`. Binary files are summarized by size and hash instead of being written to the terminal.
 
 ### Branching, checkout, and merging
 
@@ -1143,6 +1190,22 @@ Two budgets are documented misses:
 
 These are tracked, not hidden. The benchmark suite exists so regressions are visible and the misses can be closed with evidence.
 
+### `rusty diff` vs `git diff`
+
+`benchmarks/diff/run_benchmark.py` builds isolated Rusty and Git repositories for five shapes (small worktree, many unchanged files, one large file, rename-heavy, and mixed commit ranges), then reports median warm-cache wall time and `--numstat` parity.
+
+Measured on the same two-core AMD A9-9420 host, release profile, graph disabled (`RUSTY_KG=0`), five runs per tool:
+
+| Scenario | `rusty diff` | `git diff` | Ratio |
+|---|---:|---:|---:|
+| 40 files, 4 edited | 5.1 ms | 3.7 ms | 0.72× |
+| 1,500 files, 8 edited (commit range) | 10.8 ms | 4.8 ms | 0.44× |
+| One 60k-line file, 120 edits | 64.4 ms | 53.3 ms | 0.83× |
+| 30 renames in 120 files | 10.4 ms | 6.0 ms | 0.58× |
+| 300 files (commit range) | 6.0 ms | 5.1 ms | 0.85× |
+
+Ratios above `1.00×` favor Rusty. On this low-core host Git's C implementation wins raw wall time; Rusty's phase-4 gains are the semantic layer, stable JSON, side-by-side output, and a reusable IR rather than a startup-time victory. The large-file number reflects a real fix: Myers now stores only live diagonals (`O(D²)` trace cells) instead of a full `O(D · (N + M))` snapshot, cutting that scenario from 297 ms to 64 ms.
+
 ---
 
 ## Configuration Reference
@@ -1288,11 +1351,17 @@ rusty/
 │   ├── reset/                 # planning, apply, recovery
 │   ├── state/                 # lock, journal, refs, atomic writes
 │   ├── fsck.rs                # integrity audit
+│   ├── diff/                  # diff IR, algorithms, renderers, semantic layer
 │   ├── ignore.rs / path_check.rs
 │   ├── tui/                   # Ratatui app, UI, state, theme, capture
 │   └── codegraph/             # config, hooks, merge, symbols, CLI graph
+├── benchmarks/
+│   ├── kg_tokens/             # graph context/token benchmarks
+│   └── diff/                  # rusty diff vs git diff benchmark harness
 ├── tests/
-│   └── codegraph.rs           # graph integration tests
+│   ├── codegraph.rs           # graph integration tests
+│   ├── diff.rs                # CLI diff integration and parity tests
+│   └── ignore.rs              # ignore-rule integration tests
 ├── kg/                        # embedded knowledge-graph engine
 │   ├── src/
 │   │   ├── model/             # nodes, edges, URIs
@@ -1317,9 +1386,10 @@ rusty/
 4. `src/reset/` — the most safety-sensitive command.
 5. `src/merge.rs` — three-way reconciliation.
 6. `src/push.rs`, `src/fetch.rs`, `src/pull.rs`, `src/clone.rs` — the remote protocol.
-7. `src/codegraph/` — how the graph attaches to VCS lifecycle events.
-8. `kg/src/parser/`, `kg/src/engine/`, `kg/src/query/` — graph construction and traversal.
-9. `kg/src/mcp/` — the read-only protocol server.
+7. `src/diff/` — revision resolution, line algorithms, renderers, and the semantic layer.
+8. `src/codegraph/` — how the graph attaches to VCS lifecycle events.
+9. `kg/src/parser/`, `kg/src/engine/`, `kg/src/query/` — graph construction and traversal.
+10. `kg/src/mcp/` — the read-only protocol server.
 
 ### How to add a command
 

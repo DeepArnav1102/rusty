@@ -17,11 +17,7 @@ pub fn hash_file(file_path: &Path) -> Result<String> {
 pub fn hash_objects(file_path: &Path, repo_path: &Path) -> Result<String> {
     let content = fs::read(file_path)?;
 
-    let mut hasher = Sha256::new();
-    hasher.update(&content);
-
-    let hash256 = hasher.finalize();
-    let hash = hex::encode(hash256);
+    let hash = hash_bytes(&content);
 
     let blob_path = repo_path.join("objects").join("blobs").join(&hash);
 
@@ -30,4 +26,11 @@ pub fn hash_objects(file_path: &Path, repo_path: &Path) -> Result<String> {
     }
 
     Ok(hash)
+}
+
+/// SHA-256 hex digest of arbitrary bytes (no object-store write).
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
 }
