@@ -1,5 +1,6 @@
 mod add;
 mod auth;
+mod blame;
 mod branch;
 mod checkout;
 mod cli;
@@ -339,6 +340,29 @@ fn main() -> Result<()> {
                     codegraph::run_mcp(&repo_path, max_nodes, format)?
                 }
             }
+        }
+        Commands::Blame {
+            file,
+            rev,
+            lines,
+            first_parent,
+            short,
+            show_message,
+            working_tree,
+            json,
+        } => {
+            let repo_path = find_repo_path()?;
+            let options = blame::BlameOptions {
+                file,
+                rev,
+                lines,
+                first_parent,
+                short,
+                show_message,
+                working_tree,
+                json,
+            };
+            blame::run_blame(&repo_path, &options)?;
         }
     }
 
