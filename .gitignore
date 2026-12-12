@@ -21,3 +21,6 @@ target/
 # Local knowledge graph index
 .kg/
 .rusty
+kg/.github/
+kg/md/
+md/
