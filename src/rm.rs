@@ -42,3 +42,35 @@ pub fn rm_cached(path: &str, repo_path: &Path) -> Result<()> {
 
     Ok(())
 }
+
+/// Remove a file or every tracked entry under a directory from the index only.
+/// Working-tree files are never touched.
+pub fn rm_cached_recursive(path: &str, repo_path: &Path) -> Result<()> {
+    let repo_root = repo_path
+        .parent()
+        .context("Invalid repository path")?
+        .canonicalize()?;
+    let relative = crate::ignore::repo_relative(&repo_root, path)?;
+
+    let mut index = Index::load(repo_path)?;
+    let prefix = format!("{}/", relative);
+    let mut to_remove: Vec<String> = index
+        .entries
+        .keys()
+        .filter(|entry| *entry == &relative || entry.starts_with(&prefix))
+        .cloned()
+        .collect();
+
+    if to_remove.is_empty() {
+        bail!("pathspec '{}' is not tracked", path);
+    }
+
+    to_remove.sort();
+    for entry in to_remove {
+        index.remove(&entry);
+        println!("rm '{}'", entry);
+    }
+
+    index.save(repo_path)?;
+    Ok(())
+}

@@ -1,13 +1,14 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
-use crate::commit::{Commit, get_commit};
+use crate::codegraph;
+use crate::commit::get_commit;
 use crate::index::Index;
 use crate::objects;
+use crate::path_check::safe_join;
 use crate::repository::get_head_commit;
 use crate::tree::load_tree_files;
 
@@ -126,7 +127,7 @@ pub fn read_merge_head(repo_path: &Path) -> Result<Option<String>> {
 // PUBLIC API: merge
 // ============================================================================
 
-pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
+pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Result<()> {
     // ------------------------------------------------------------
     // 0. Block if another merge is in progress
     // ------------------------------------------------------------
@@ -190,6 +191,8 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
 
     ensure_clean_working_tree(repo_path, &current_hash)?;
 
+    let config = codegraph::requested_config(repo_path);
+
     // ------------------------------------------------------------
     // 5. Load commits
     // ------------------------------------------------------------
@@ -225,6 +228,12 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
 
         fs::write(&current_branch_path, &target_hash)?;
 
+        // A fast-forward has no two-sided semantic conflict, so only the
+        // post-apply sync runs. The branch ref already names the target, so
+        // the hook may record it as `last_commit`.
+        let changed = tree_changed_paths(repo_path, &current_commit.tree, &target_commit.tree)?;
+        codegraph::on_merge_applied(repo_path, Some(&target_hash), &changed, &config)?;
+
         println!("Fast-forwarded to {}", short_hash(&target_hash));
 
         return Ok(());
@@ -246,6 +255,22 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
     let base_files = load_tree_files(repo_path, &base_commit.tree)?;
     let ours_files = load_tree_files(repo_path, &current_commit.tree)?;
     let theirs_files = load_tree_files(repo_path, &target_commit.tree)?;
+
+    // ------------------------------------------------------------
+    // 8.5. Semantic pre-check
+    // ------------------------------------------------------------
+    //
+    // Read-only for repository content: a strict failure returns here, before
+    // `MERGE_HEAD` or any working-tree file is written.
+
+    codegraph::merge_precheck(
+        repo_path,
+        &base_hash,
+        &current_hash,
+        &target_hash,
+        &config,
+        allow_missing_graph,
+    )?;
 
     // ------------------------------------------------------------
     // 9. Build merge plan
@@ -288,7 +313,7 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
     // Remove files deleted by merge.
     for path in ours_files.keys() {
         if !plan.files.contains_key(path) && !conflict_paths.contains(path) {
-            let full_path = repo_root.join(path);
+            let full_path = safe_join(&repo_root, path)?;
 
             if full_path.exists() {
                 fs::remove_file(&full_path)?;
@@ -298,7 +323,7 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
 
     // Write clean merged files.
     for (path, blob_hash) in &plan.files {
-        let full_path = repo_root.join(path);
+        let full_path = safe_join(&repo_root, path)?;
 
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent)?;
@@ -320,7 +345,7 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
 
     for conflict in &plan.conflicts {
         let path = &conflict.path;
-        let full_path = repo_root.join(path);
+        let full_path = safe_join(&repo_root, path)?;
 
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent)?;
@@ -433,6 +458,17 @@ pub fn merge(repo_path: &Path, target: &str) -> Result<()> {
     state.save(repo_path)?;
 
     // ------------------------------------------------------------
+    // 15.5. Sync the graph to the merged working tree
+    // ------------------------------------------------------------
+    //
+    // There is no merge commit yet, so pass `None`; the later commit's
+    // post-commit hook records the final tree.
+
+    let conflict_paths_vec: Vec<String> = conflict_paths.iter().cloned().collect();
+    let changed = codegraph::changed_paths(&ours_files, &plan.files, &conflict_paths_vec);
+    codegraph::on_merge_applied(repo_path, None, &changed, &config)?;
+
+    // ------------------------------------------------------------
     // 16. Report
     // ------------------------------------------------------------
 
@@ -468,6 +504,8 @@ pub fn merge_abort(repo_path: &Path) -> Result<()> {
 
     let current_hash = get_head_commit(repo_path)?.context("Cannot abort: HEAD has no commits")?;
 
+    let config = codegraph::requested_config(repo_path);
+
     let current_commit = get_commit(repo_path, &current_hash)?;
 
     let head_files = load_tree_files(repo_path, &current_commit.tree)?;
@@ -489,6 +527,10 @@ pub fn merge_abort(repo_path: &Path) -> Result<()> {
     }
 
     MergeState::remove(repo_path)?;
+
+    // The cursor cannot describe the aborted working tree reliably, so rebuild
+    // from the restored tree. A graph failure must never fail the abort.
+    codegraph::on_merge_abort(repo_path, &current_hash, &config)?;
 
     println!("Merge aborted. Working tree restored to HEAD.");
 
@@ -586,7 +628,7 @@ fn restore_working_tree(repo_path: &Path, files: &BTreeMap<String, String>) -> R
 
     for path in current_index.entries.keys() {
         if !files.contains_key(path) {
-            let file_path = repo_root.join(path);
+            let file_path = safe_join(&repo_root, path)?;
 
             if file_path.exists() {
                 fs::remove_file(&file_path)?;
@@ -595,7 +637,7 @@ fn restore_working_tree(repo_path: &Path, files: &BTreeMap<String, String>) -> R
     }
 
     for (path, blob_hash) in files {
-        let file_path = repo_root.join(path);
+        let file_path = safe_join(&repo_root, path)?;
 
         if let Some(parent) = file_path.parent() {
             fs::create_dir_all(parent)?;
@@ -676,7 +718,11 @@ fn resolve_target(repo_path: &Path, target: &str) -> Result<String> {
 // COMMON ANCESTOR
 // ============================================================================
 
-fn find_common_ancestor(repo_path: &Path, ours: &str, theirs: &str) -> Result<Option<String>> {
+pub(crate) fn find_common_ancestor(
+    repo_path: &Path,
+    ours: &str,
+    theirs: &str,
+) -> Result<Option<String>> {
     let ours_ancestors = collect_ancestors(repo_path, ours)?;
     let theirs_ancestors = collect_ancestors(repo_path, theirs)?;
 
@@ -717,7 +763,7 @@ fn collect_ancestors(repo_path: &Path, start: &str) -> Result<Vec<String>> {
 // ANCESTOR CHECK
 // ============================================================================
 
-fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+pub(crate) fn is_ancestor(repo_path: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
     if ancestor == descendant {
         return Ok(true);
     }
@@ -854,7 +900,7 @@ fn apply_tree(repo_path: &Path, target_files: &BTreeMap<String, String>) -> Resu
     // Remove files that no longer exist in target.
     for path in current_files.keys() {
         if !target_files.contains_key(path) {
-            let full_path = repo_root.join(path);
+            let full_path = safe_join(&repo_root, path)?;
 
             if full_path.exists() {
                 fs::remove_file(&full_path)?;
@@ -864,7 +910,7 @@ fn apply_tree(repo_path: &Path, target_files: &BTreeMap<String, String>) -> Resu
 
     // Write target files.
     for (path, blob_hash) in target_files {
-        let full_path = repo_root.join(path);
+        let full_path = safe_join(&repo_root, path)?;
 
         if let Some(parent) = full_path.parent() {
             fs::create_dir_all(parent)?;
@@ -903,6 +949,19 @@ fn branch_name_from_ref(branch_ref: &str) -> &str {
 
 fn short_hash(hash: &str) -> &str {
     &hash[..8.min(hash.len())]
+}
+
+/// Paths whose blob hash differs between two trees.
+fn tree_changed_paths(repo_path: &Path, old_tree: &str, new_tree: &str) -> Result<Vec<String>> {
+    let old_files = load_tree_files(repo_path, old_tree)?;
+    let new_files = load_tree_files(repo_path, new_tree)?;
+
+    let mut paths: Vec<String> = old_files.keys().chain(new_files.keys()).cloned().collect();
+    paths.sort();
+    paths.dedup();
+    paths.retain(|path| old_files.get(path) != new_files.get(path));
+
+    Ok(paths)
 }
 
 // ============================================================================
@@ -955,6 +1014,7 @@ mod tests {
     // Helper: write a file + stage + commit.
     // ------------------------------------------------------------------
 
+    #[allow(dead_code)]
     fn write_and_commit(
         dir: &TempDir,
         repo_path: &std::path::PathBuf,
@@ -992,6 +1052,7 @@ mod tests {
     // Helper: write a raw commit object.
     // ------------------------------------------------------------------
 
+    #[allow(dead_code)]
     fn raw_commit(
         repo_path: &std::path::PathBuf,
         tree: &str,

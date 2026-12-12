@@ -1,24 +1,31 @@
 use crate::commit::get_commit;
-use crate::ignore::RustyIgnore;
+use crate::ignore::{IgnoreConfig, IgnoreEngine};
 use crate::index::Index;
 use crate::merge::MergeState;
 use crate::objects;
 use crate::repository::get_head_commit;
 use crate::tree::load_tree_files;
 use anyhow::{Context, Result};
+use crossterm::style::Stylize;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::Path;
-use walkdir::WalkDir;
 
-pub fn check_status(repo_path: &Path) -> Result<()> {
-    let repo_root = repo_path
-        .parent()
-        .context("Invalid repo path")?
-        .canonicalize()?;
+#[derive(Debug, Clone, Default)]
+pub struct StatusReport {
+    pub staged_new: Vec<String>,
+    pub staged_modified: Vec<String>,
+    pub staged_deleted: Vec<String>,
+    pub unstaged_modified: Vec<String>,
+    pub unstaged_deleted: Vec<String>,
+    pub untracked: Vec<String>,
+    pub tracked_ignored: Vec<String>,
+    pub ignored: Vec<String>,
+}
 
-    let ignore = RustyIgnore::load(&repo_root);
-    let index = Index::load(repo_path)?;
+pub fn check_status(repo_path: &Path, include_ignored: bool) -> Result<()> {
+    let report = collect_status(repo_path, include_ignored)?;
 
     // ── Merge state banner ─────────────────────────────────────────────
     if let Some(state) = MergeState::load(repo_path)? {
@@ -38,16 +45,6 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
         println!();
     }
 
-    // 1. Get HEAD files (if any)
-    let head_commit = get_head_commit(repo_path)?;
-    let head_files: BTreeMap<String, String> = match &head_commit {
-        Some(commit_hash) => {
-            let commit = get_commit(repo_path, commit_hash)?;
-            load_tree_files(repo_path, &commit.tree)?
-        }
-        None => BTreeMap::new(),
-    };
-
     // Show detached HEAD notice if applicable.
     let head_path = repo_path.join("HEAD");
     if head_path.exists() {
@@ -61,119 +58,77 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
         }
     }
 
-    // 2. Discover working tree files (that exist on disk)
-    let mut disk_files: BTreeMap<String, String> = BTreeMap::new();
-    let mut untracked_files: Vec<String> = Vec::new();
-
-    for entry in WalkDir::new(&repo_root) {
-        let entry = entry?;
-        let path = entry.path();
-
-        if !path.is_file() {
-            continue;
-        }
-
-        let canonical = match path.canonicalize() {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let rel_path = match canonical.strip_prefix(&repo_root) {
-            Ok(p) => p.to_string_lossy().replace('\\', "/"),
-            Err(_) => continue,
-        };
-
-        // Skip internal .rusty and .git
-        if rel_path.split('/').any(|c| c == ".rusty" || c == ".git") {
-            continue;
-        }
-
-        let is_tracked = index.contains(&rel_path) || head_files.contains_key(&rel_path);
-
-        if is_tracked {
-            let hash = objects::hash_file(&canonical)?;
-            disk_files.insert(rel_path, hash);
-        } else if !ignore.is_ignored(&rel_path, false) {
-            untracked_files.push(rel_path);
-        }
-    }
-
-    // 3. Staged changes: HEAD vs Index
-    let mut staged_new = Vec::new();
-    let mut staged_modified = Vec::new();
-    let mut staged_deleted = Vec::new();
-
-    for (path, entry) in &index.entries {
-        match head_files.get(path) {
-            Some(head_hash) => {
-                if &entry.blob_hash != head_hash {
-                    staged_modified.push(path.clone());
-                }
-            }
-            None => {
-                staged_new.push(path.clone());
-            }
-        }
-    }
-
-    for path in head_files.keys() {
-        if !index.contains(path) {
-            staged_deleted.push(path.clone());
-        }
-    }
-
-    // 4. Unstaged changes: Index vs Working Tree
-    let mut unstaged_modified = Vec::new();
-    let mut unstaged_deleted = Vec::new();
-
-    for (path, entry) in &index.entries {
-        match disk_files.get(path) {
-            Some(disk_hash) => {
-                if disk_hash != &entry.blob_hash {
-                    unstaged_modified.push(path.clone());
-                }
-            }
-            None => {
-                unstaged_deleted.push(path.clone());
-            }
-        }
-    }
-
-    // 5. Output
+    let use_color = std::io::stdout().is_terminal();
     let mut has_changes = false;
 
-    if !staged_new.is_empty() || !staged_modified.is_empty() || !staged_deleted.is_empty() {
+    if !report.tracked_ignored.is_empty() {
+        has_changes = true;
+        println!("Tracked files matching ignore rules (still tracked):");
+        for path in &report.tracked_ignored {
+            println!("  {}", format_red(&format!("I  {}", path), use_color));
+        }
+        println!();
+    }
+
+    if !report.staged_new.is_empty()
+        || !report.staged_modified.is_empty()
+        || !report.staged_deleted.is_empty()
+    {
         has_changes = true;
         println!("Changes to be committed:");
-        for path in &staged_new {
-            println!("  New file: {} (staged new file)", path);
+        for path in &report.staged_new {
+            println!(
+                "  {}",
+                format_green(&format!("A  {} (staged new file)", path), use_color)
+            );
         }
-        for path in &staged_modified {
-            println!("  Modified: {} (staged modification)", path);
+        for path in &report.staged_modified {
+            println!(
+                "  {}",
+                format_green(&format!("M  {} (staged modification)", path), use_color)
+            );
         }
-        for path in &staged_deleted {
-            println!("  Deleted: {} (staged deletion)", path);
+        for path in &report.staged_deleted {
+            println!(
+                "  {}",
+                format_green(&format!("D  {} (staged deletion)", path), use_color)
+            );
         }
         println!();
     }
 
-    if !unstaged_modified.is_empty() || !unstaged_deleted.is_empty() {
+    if !report.unstaged_modified.is_empty() || !report.unstaged_deleted.is_empty() {
         has_changes = true;
         println!("Changes not staged for commit:");
-        for path in &unstaged_modified {
-            println!("  Modified: {} (unstaged modification)", path);
+        for path in &report.unstaged_modified {
+            println!(
+                "  {}",
+                format_red(&format!("M  {} (unstaged modification)", path), use_color)
+            );
         }
-        for path in &unstaged_deleted {
-            println!("  Deleted: {} (unstaged deletion)", path);
+        for path in &report.unstaged_deleted {
+            println!(
+                "  {}",
+                format_red(&format!("D  {} (unstaged deletion)", path), use_color)
+            );
         }
         println!();
     }
 
-    if !untracked_files.is_empty() {
+    if !report.untracked.is_empty() {
         has_changes = true;
         println!("Untracked files:");
-        for path in &untracked_files {
-            println!("  Untracked: {}", path);
+        for path in &report.untracked {
+            println!("  {}", format_green(&format!("U  {}", path), use_color));
+        }
+        println!();
+    }
+
+    if include_ignored && !report.ignored.is_empty() {
+        has_changes = true;
+        println!("Ignored files:");
+        for path in &report.ignored {
+            println!("  {}", format_red(&format!("I  {}", path), use_color));
         }
         println!();
     }
@@ -183,6 +138,101 @@ pub fn check_status(repo_path: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+pub fn collect_status(repo_path: &Path, include_ignored: bool) -> Result<StatusReport> {
+    let repo_root = repo_path
+        .parent()
+        .context("Invalid repo path")?
+        .canonicalize()?;
+
+    let config = IgnoreConfig::load(repo_path);
+    let mut ignore = IgnoreEngine::load(&repo_root, &config);
+    let index = Index::load(repo_path)?;
+
+    // 1. Get HEAD files (if any)
+    let head_commit = get_head_commit(repo_path)?;
+    let head_files: BTreeMap<String, String> = match &head_commit {
+        Some(commit_hash) => {
+            let commit = get_commit(repo_path, commit_hash)?;
+            load_tree_files(repo_path, &commit.tree)?
+        }
+        None => BTreeMap::new(),
+    };
+
+    let mut report = StatusReport::default();
+
+    // 2. Staged changes: HEAD vs Index
+    for (path, entry) in &index.entries {
+        match head_files.get(path) {
+            Some(head_hash) => {
+                if &entry.blob_hash != head_hash {
+                    report.staged_modified.push(path.clone());
+                }
+            }
+            None => report.staged_new.push(path.clone()),
+        }
+    }
+
+    for path in head_files.keys() {
+        if !index.contains(path) {
+            report.staged_deleted.push(path.clone());
+        }
+    }
+
+    // 3. Unstaged changes: Index vs Working Tree. Tracked files are checked
+    // directly from the index, so ignored tracked files are never skipped.
+    for (path, entry) in &index.entries {
+        let disk_path = repo_root.join(path);
+        if !disk_path.is_file() {
+            report.unstaged_deleted.push(path.clone());
+            continue;
+        }
+
+        let disk_hash = objects::hash_file(&disk_path)?;
+        if disk_hash != entry.blob_hash {
+            report.unstaged_modified.push(path.clone());
+        }
+        if ignore.explain(path, false).ignored {
+            report.tracked_ignored.push(path.clone());
+        }
+    }
+
+    // 4. Untracked files: ignore-aware discovery minus the index.
+    for path in ignore.discover(&repo_root)? {
+        if !index.contains(&path) {
+            report.untracked.push(path);
+        }
+    }
+
+    if include_ignored {
+        for path in ignore.discover_all(&repo_root)? {
+            if index.contains(&path) {
+                continue;
+            }
+            if ignore.explain(&path, false).ignored {
+                report.ignored.push(path);
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+fn format_green(text: &str, use_color: bool) -> String {
+    if use_color {
+        text.green().to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn format_red(text: &str, use_color: bool) -> String {
+    if use_color {
+        text.red().to_string()
+    } else {
+        text.to_string()
+    }
 }
 
 fn short_hash(hash: &str) -> &str {

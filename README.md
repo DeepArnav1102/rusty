@@ -1,346 +1,1385 @@
 <div align="center">
 
-<img src="./Adorable%20Orange%20Crab%20with%20Silver%20Chain.png" width="180" alt="Rusty Mascot" />
+<img src="./Rusty%20Speed%20Crab%20Logo.png" alt="Rusty the speed crab" width="300" />
 
-# Rusty VCS
+# Rusty
 
-**A distributed Version Control System built in Rust, featuring a full CLI and an interactive Ratatui Terminal UI.**
+### A content-addressed, crash-safe distributed VCS with a built-in code knowledge graph — written in Rust.
+
+**Git-like version control · Semantic code intelligence · Read-only MCP server · Ratatui terminal UI**
 
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust&style=flat-square)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
-[![Terminal UI](https://img.shields.io/badge/TUI-Ratatui%200.30-purple?style=flat-square)](https://github.com/ratatui-org/ratatui)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-green?style=flat-square)](#installation)
+[![MSRV](https://img.shields.io/badge/MSRV-1.88-blue?style=flat-square)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](./LICENSE)
+[![TUI](https://img.shields.io/badge/TUI-Ratatui%200.30-purple?style=flat-square)](https://github.com/ratatui-org/ratatui)
+[![Storage](https://img.shields.io/badge/Graph-redb-9cf?style=flat-square)](https://github.com/cberner/redb)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20%2F%20JSON--RPC-ff69b4?style=flat-square)](https://modelcontextprotocol.io/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey?style=flat-square)](#platform-support)
 
-[Overview](#overview) • [Key Features](#key-features) • [Architecture](#architecture) • [Installation](#installation) • [CLI Reference](#cli-reference) • [Interactive TUI](#interactive-terminal-ui-tui) • [Remote Sync Protocol](#remote-sync--backend-protocol) • [Testing](#testing--validation) • [License](#license)
+[Overview](#overview) · [Features](#features) · [Architecture](#architecture) · [Install](#installation) · [Quick Start](#quick-start) · [CLI Reference](#cli-reference) · [Knowledge Graph](#knowledge-graph) · [MCP Guide](#mcp-guide) · [Testing](#testing) · [Benchmarks](#benchmarks) · [Limitations](#design-decisions-and-current-limitations) · [License](#license)
+
+</div>
 
 ---
 
-</div>
+## Table of Contents
 
-<div align="center">
-  <img src="./screen04.jpg" alt="Rusty Interactive TUI Dashboard" width="850" style="border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,0.4);" />
-</div>
+1. [Overview](#overview)
+2. [Features](#features)
+3. [Architecture](#architecture)
+   - [High-level design](#high-level-design)
+   - [Repository anatomy](#repository-anatomy)
+   - [The object model](#the-object-model)
+   - [Crash safety and the operation journal](#crash-safety-and-the-operation-journal)
+4. [Installation](#installation)
+5. [Quick Start](#quick-start)
+6. [CLI Reference](#cli-reference)
+   - [Repository setup and inspection](#repository-setup-and-inspection)
+   - [Staging and committing](#staging-and-committing)
+   - [Branching, checkout, and merging](#branching-checkout-and-merging)
+   - [Reset and recovery](#reset-and-recovery)
+   - [Integrity auditing](#integrity-auditing)
+   - [Remote and account](#remote-and-account)
+   - [Knowledge-graph commands](#knowledge-graph-commands)
+   - [Interactive TUI](#interactive-tui)
+7. [Knowledge Graph](#knowledge-graph)
+   - [How the graph stays current](#how-the-graph-stays-current)
+   - [Schema](#schema)
+   - [Configuration](#configuration)
+   - [Semantic merge pre-check](#semantic-merge-pre-check)
+   - [Querying](#querying)
+   - [Exporting](#exporting)
+8. [MCP Guide](#mcp-guide)
+   - [Protocol](#protocol)
+   - [Tools](#tools)
+   - [Client configuration](#client-configuration)
+   - [Safety limits](#safety-limits)
+9. [Remote Synchronization Protocol](#remote-synchronization-protocol)
+   - [Endpoints](#endpoints)
+   - [Authentication](#authentication)
+   - [Push, fetch, pull, and clone](#push-fetch-pull-and-clone)
+10. [Testing](#testing)
+11. [Benchmarks](#benchmarks)
+12. [Configuration Reference](#configuration-reference)
+13. [Security](#security)
+14. [Troubleshooting](#troubleshooting)
+15. [Design Decisions and Current Limitations](#design-decisions-and-current-limitations)
+16. [Repository Layout and Reading Order](#repository-layout-and-reading-order)
+17. [Contributing](#contributing)
+18. [License](#license)
 
 ---
 
 ## Overview
 
-**Rusty** is a lightweight, distributed Version Control System designed from scratch in pure Rust. It provides full control over content addressing, staging indexes, recursive tree graphs, branch lineages, ancestor-based 3-way conflict merging, and secure HTTP remote synchronization with remote Git/VCS backends.
+**Rusty** is a from-scratch distributed version control system written in Rust. It implements the primitives you expect from a modern VCS — content-addressed blobs, trees, commits, refs, a staging index, branches, three-way merges, reset, crash recovery, integrity auditing, and a JSON REST remote protocol — and then adds something conventional VCSs do not: a **self-maintaining code knowledge graph** that understands symbols, calls, imports, types, and blast radius across four languages.
 
-Whether you prefer the precision of a UNIX CLI or the visual workflow of a keyboard-driven Terminal Dashboard, Rusty delivers both with zero external git dependencies.
+Rusty is deliberately transparent. Every object is stored as human-readable JSON or raw bytes, every ref is a file, every index and ref write is atomic, resets are fully journalled, and every error explains what invariant was violated. There is no packfile format, no delta chain, and no hidden database for core history. You can `cat`, `jq`, and `find` your way through a repository.
 
----
+The knowledge graph is **derived state**, not source of truth. It lives beside history under `.rusty/kg`, is rebuilt from the working tree on demand, and is kept in sync by the same lifecycle hooks that write commits and restore checkouts. If the graph fails, your history does not. If you do not want it, one flag turns it off.
 
-## Key Features
+Rusty ships as a single `rusty` binary. The graph engine is an embedded crate (`kg`) with an optional standalone `kg` binary for benchmarking, standalone use, and MCP serving.
 
-### Content-Addressed Storage & Object Model
-- **Cryptographic Object Integrity:** Uses SHA-256 for deterministic hashing across all Git-like objects (`blobs`, `trees`, and `commits`).
-- **Hierarchical Tree Resolution:** Deterministically constructs directory trees and subtrees with nested hashing.
-- **Index Staging Mechanism:** Binary index tracking staged files, modified entries, and deletions.
-- **Ignore Rules Engine (`.rustyignore`):** Pattern matching supporting file names, glob wildcards, trailing-slash directory rules, and nested paths.
-
-### Branching, Tree Traversal & Checkout
-- **Reference Tracking:** Branches stored as lightweight references under `.rusty/refs/heads/`.
-- **Atomic Checkout:** Safely unpacks commit tree hierarchies into working tree directories while pruning removed files.
-- **Detached & Attached HEAD Management:** Seamless branch switching with symbolic reference resolution.
-
-### 3-Way Merge & Conflict Resolution Engine
-- **Graph Ancestry Resolution:** Automatically searches parent lineages to find the Lowest Common Ancestor (LCA).
-- **Fast-Forward & 3-Way Merge:** Auto-detects fast-forward situations and executes 3-way recursive content merges.
-- **4-Way Conflict Classification:** Handles complex conflict classes:
-  - `BothModified`: Concurrent changes to identical files.
-  - `ModifyDelete`: File modified on one branch and deleted on the other.
-  - `DeleteModify`: File deleted locally and modified remotely.
-  - `AddAdd`: Distinct files created under the same path.
-- **Merge State Tracking:** Records merge in-flight metadata in `MERGE_HEAD` and `MERGE_STATE`, with clean `rusty merge --abort` rollback.
-
-### Remote Synchronization & Authentication
-- **REST Protocol Client:** Connects to any compatible Git Version Control server.
-- **Object Deduplication:** Proactively checks `object_exists` before pushing blobs/trees to minimize network transfer.
-- **Remote Tracking Branches:** Stores server state locally in `.rusty/refs/remotes/<remote>/<branch>`.
-- **Fetch & Pull Engine:** Downloads remote commit DAGs and fast-forwards/merges local tracking branches.
-- **PAT & Bearer Authentication:** Secure credential caching in `~/.rusty/credentials.json`.
-
-### Interactive Terminal UI (TUI)
-- **Built with Ratatui & Crossterm:** Responsive dashboard with custom themes.
-- **Keyboard & Mouse Driven:** Full support for hotkeys (e.g., `s` for Status, `c` for Commit, `b` for Branch, `m` for Merge, `p` for Push) and mouse click hitboxes.
-- **Non-blocking Process Execution:** Built-in stdout/stderr capture prevents alternate screen corruption.
-- **Interactive Modals:** In-terminal forms for authentication, branch creation, commit messages, and remote configuration.
+> **Design center:** correctness over cleverness, explainability over compression, and semantic context over raw line diffs.
 
 ---
 
-## Architecture & Internal Workflow
+## Features
 
-```mermaid
-flowchart TD
-    subgraph WorkingDirectory["Working Directory"]
-        WT["Files & Folders"]
-        IGN[".rustyignore"]
-    end
+### Version control
 
-    subgraph StagingArea["Staging Area (.rusty/index)"]
-        IDX["Index BTreeMap<br/>(Relative Path ➔ SHA-256 Blob Hash)"]
-    end
+- **Content addressing with SHA-256** for blobs, trees, and commits.
+- **JSON object model** — blobs are raw bytes; trees and commits are inspectable JSON.
+- **Explicit three-lever reset** (`--move-ref`, `--index`, `--worktree`) with Git-compatible aliases and path-limited modes.
+- **Crash-safe state changes** via atomic file replacement, plus a lock, durable operation journal, checksummed backups, and rollback/roll-forward recovery for reset.
+- **Undo for ref-moving resets** with `rusty recover reset`.
+- **Integrity auditing** with `rusty fsck`, including connectivity-only checks, strict validation, JSON output, and `--lost-found` extraction.
+- **Three-way merges** with deterministic conflict classification and a resumable merge state.
+- **Branch-only checkout** with safe restores, untracked-collision checks, and automatic creation from `origin/<branch>`.
+- **Remote sync** over a JSON REST protocol with batching, per-object fallback, remote-tracking refs, and credential storage.
+- **Interactive Ratatui TUI** with dashboard, status, log, branches, merge, remote views, modals, mouse support, and captured command output.
 
-    subgraph ObjectDatabase["Object Storage (.rusty/objects/)"]
-        BLOB["Blobs<br/>(Raw File Data)"]
-        TREE["Trees<br/>(Directory Entries & Subtrees)"]
-        COMMIT["Commits<br/>(Tree Hash, Parents, Author, Message)"]
-    end
+### Code knowledge graph
 
-    subgraph References["References (.rusty/refs/)"]
-        HEAD[".rusty/HEAD<br/>(ref: refs/heads/main)"]
-        HEADS["refs/heads/*<br/>(Local Branches)"]
-        REMOTES["refs/remotes/*<br/>(Remote Tracking Branches)"]
-    end
+- **Four languages:** Rust, Python, TypeScript/TSX, and Go, parsed with Tree-sitter.
+- **Deterministic graph:** nodes for files, modules, types, functions, methods, fields, constants, and more; edges for containment, calls, instantiation, reads/writes, imports, re-exports, inheritance, implementations, and type flow.
+- **Incremental by default:** content-hash gating makes unchanged files a no-op; each file update is one atomic `redb` transaction.
+- **VCS-integrated:** automatically maintained on `init`, `commit`, `checkout`, `merge`, and merge-based `pull`.
+- **Semantic merge pre-check:** detects same-symbol edits, caller impact, shared-file edits, and deleted symbols before a merge applies.
+- **Bounded queries:** every traversal has depth, node, and output caps.
+- **Explainable risk:** blast-radius reports include a risk level and the reasons behind it.
+- **Multiple output formats:** compact text, JSON, DOT, Mermaid, Markdown.
+- **Read-only MCP server:** exposes six task-shaped tools over stdio JSON-RPC 2.0, with no source-code leakage and no write capability.
 
-    subgraph RemoteBackend["Remote VCS Server"]
-        API["REST Endpoints<br/>/api/v1/repos/..."]
-        SRV_OBJ["Remote Object Store"]
-        SRV_REF["Remote Refs Database"]
-    end
+### Operational properties
 
-    WT -- "rusty add" --> IDX
-    WT -- "hash-object" --> BLOB
-    IDX -- "write-tree" --> TREE
-    TREE --> COMMIT
-    COMMIT --> HEADS
-    HEAD --> HEADS
-    
-    COMMIT -- "rusty push" --> API
-    BLOB -- "rusty push" --> API
-    TREE -- "rusty push" --> API
-    API --> SRV_OBJ
-    API --> SRV_REF
+- **No daemon**, no network listener, no system service, no external database.
+- **No shell execution** for remote operations; all HTTP goes through `reqwest`.
+- **No source code returned by MCP** — only symbol metadata and graph structure.
+- **Graceful degradation:** building with `--no-default-features` removes the graph, and every graph entry point reports that it is unavailable.
+- **Panic boundary around graph hooks:** a graph panic can never unwind through a VCS operation.
 
-    SRV_OBJ -- "rusty fetch / pull" --> ObjectDatabase
-    SRV_REF -- "rusty fetch / pull" --> REMOTES
+---
+
+## Architecture
+
+### High-level design
+
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│                              rusty CLI                               │
+│  clap parser · global --no-graph · subcommand dispatch               │
+└───────────────┬──────────────────────────────────┬───────────────────┘
+                │                                  │
+                ▼                                  ▼
+┌───────────────────────────────┐   ┌──────────────────────────────────┐
+│        VCS core               │   │      Knowledge-graph layer       │
+│                               │   │                                  │
+│  objects  → SHA-256 store     │   │  config  → .rusty/config `kg`    │
+│  index    → JSON staging map  │   │  hooks   → init/commit/checkout  │
+│  tree     → directory catalogs│   │  merge   → semantic pre-check    │
+│  commit   → manifests + refs  │   │  query   → neighborhood/impact   │
+│  branch / checkout / merge    │   │  export  → JSON/DOT/Mermaid/MD   │
+│  reset / journal / recovery   │   │  mcp     → stdio JSON-RPC        │
+│  push / fetch / pull / clone  │   │                                  │
+│  fsck / status / log          │   │  embedded `kg` crate             │
+└───────────────┬───────────────┘   └────────────────┬─────────────────┘
+                │                                    │
+                ▼                                    ▼
+        .rusty/objects, refs, index            .rusty/kg/manifest.json
+        .rusty/operations, ledger              .rusty/kg/graph.redb
 ```
 
-### `.rusty` Repository Directory Structure
+Rusty has two state domains:
+
+1. **Authoritative history** under `.rusty/` — objects, refs, index, merge state, journal, ledger.
+2. **Derived intelligence** under `.rusty/kg/` — a manifest and a `redb` graph store.
+
+The VCS never reads the graph to decide history; the graph reads history and the working tree to provide context. Graph failure is non-fatal unless `kg.required` is set.
+
+### Repository anatomy
+
+`rusty init` creates the core skeleton:
 
 ```text
 .rusty/
-├── config                     # JSON remote configurations and repository settings
-├── HEAD                       # Current ref pointer (e.g., ref: refs/heads/main)
-├── index                      # JSON serialized staging index
-├── MERGE_HEAD                 # Commit hash of in-progress merge (if active)
-├── MERGE_STATE                # Unresolved conflict tracking (if active)
+├── config                     # JSON: {"remotes": {...}, "kg": {...}}
+├── HEAD                       # "ref: refs/heads/main" or a raw commit hash
+├── index                      # JSON staging map: path -> {blob_hash}
 ├── objects/
-│   ├── blobs/                 # SHA-256 addressed file payloads
-│   ├── trees/                 # Serialized directory trees
-│   └── commits/               # Serialized commit manifests
+│   ├── blobs/                 # raw file bytes, named by SHA-256
+│   ├── trees/                 # JSON directory catalogs, named by SHA-256
+│   └── commits/               # JSON commit manifests, named by SHA-256
 └── refs/
-    ├── heads/                 # Local branches (e.g., main, dev, feature)
+    ├── heads/                 # local branches
     └── remotes/
-        └── origin/            # Remote tracking branches (e.g., origin/main)
+        └── origin/            # remote-tracking branches
+```
+
+With the default `knowledge-graph` feature, `rusty init` also creates:
+
+```text
+.rusty/kg/
+├── manifest.json              # store metadata, magic "KG_STORE", schema version
+└── graph.redb                 # embedded graph database
+```
+
+These appear only when needed:
+
+```text
+.rusty/
+├── MERGE_HEAD                 # commit being merged in
+├── MERGE_STATE                # JSON conflict list
+├── lock                       # PID + timestamp of the reset/recovery process
+├── operations/
+│   ├── active.json            # durable journal of an in-flight operation
+│   └── <operation-id>/backups/
+│       ├── files/...
+│       ├── index
+│       └── last-reset
+├── ledger/
+│   └── operations.jsonl       # append-only operation history
+├── refs/recover/last-reset    # undo pointer for the last ref-moving reset
+└── lost-found/
+    ├── commits/               # dangling commits copied by fsck --lost-found
+    └── other/                 # other dangling objects
+```
+
+### The object model
+
+**Blobs.** `rusty hash-object <file>` reads a file, hashes its bytes with SHA-256, stores the bytes under `.rusty/objects/blobs/<hash>`, and prints the hash. The hash is the identity. Identical content is stored once.
+
+**Trees.** `rusty write-tree` converts the index into one or more JSON tree objects and prints the root tree hash. A tree maps entry names to blob and subtree hashes. Entry names are validated against traversal and separator attacks before they are written or flattened.
+
+**Commits.** A commit records a root tree hash, a message, and zero or more parent hashes. Rusty currently stores no author, email, or timestamp — commits are structural, not biographical. `rusty commit -m "<message>"` reads the index, writes the tree, creates the commit, and advances the current branch ref.
+
+**Refs and HEAD.** `HEAD` is either symbolic (`ref: refs/heads/main`) or detached (a raw commit hash). Branch tips are plain files under `refs/heads/`; remote-tracking tips live under `refs/remotes/origin/`. A ref file contains exactly one lowercase hex hash.
+
+**The index.** `.rusty/index` is a JSON `BTreeMap<String, IndexEntry>`:
+
+```json
+{
+  "entries": {
+    "README.md": { "blob_hash": "a3f..." },
+    "src/main.rs": { "blob_hash": "9c2..." }
+  }
+}
+```
+
+It records what the next commit will contain, not what is on disk. `rusty status` compares three snapshots: `HEAD`, the index, and the working tree.
+
+**Configuration.** `.rusty/config` is JSON. It stores remotes and the optional knowledge-graph section:
+
+```json
+{
+  "remotes": {
+    "origin": "http://localhost:3000/repos/alice/demo"
+  },
+  "kg": {
+    "enabled": true,
+    "semantic_check": "warn"
+  }
+}
+```
+
+`rusty remote add` is the only writer for the `remotes` object. Most remote commands currently assume the name `origin`.
+
+### Crash safety and the operation journal
+
+Rusty writes refs, the index, and recovery records atomically: a temporary sibling is written, `fsync`ed, renamed over the destination, and the parent directory is `fsync`ed. Readers therefore see either the old file or the new one, never a truncated one.
+
+Reset can touch the ref, the index, and the working tree in one command, so it adds a full transaction on top of atomic writes:
+
+1. **Acquire the repository lock** (`.rusty/lock`). Stale locks are reclaimed by PID check.
+2. **Plan.** Compute every read, write, and delete before touching the working tree.
+3. **Write a journal** (`operations/active.json`) and checksummed backups.
+4. **Apply.** Write files atomically and advance the journal after each phase.
+5. **Record.** Append a ledger entry and clear the journal.
+
+Before a reset or recovery proceeds, an existing journal triggers recovery:
+
+- **Rollback** when the operation had not passed its point of no return.
+- **Roll-forward** when it had.
+
+`rusty reset` is the most safety-sensitive command, so it has the richest model:
+
+- `--dry-run` prints the plan without mutating.
+- `--json` emits the plan and stops.
+- `--yes` skips interactive confirmation.
+- Path-limited reset uses `-- <paths>` after the destination flags.
+- Conflicting or unsafe paths are reported before anything is applied.
+- The last ref-moving reset can be undone with `rusty recover reset`.
+
+There is **no implicit mixed mode**. `rusty reset <target>` alone is rejected; you must choose at least one destination:
+
+```bash
+rusty reset --soft   <target>   # alias for --move-ref
+rusty reset --mixed  <target>   # alias for --move-ref --index
+rusty reset --hard   <target>   # alias for --move-ref --index --worktree
+rusty reset --index    -- <paths>
+rusty reset --worktree -- <paths>
 ```
 
 ---
 
 ## Installation
 
-### Prerequisites
-- **Rust Toolchain:** Rust 1.85+ (Edition 2024 recommended)
-- **Cargo:** Package manager (included with Rust)
+### Requirements
 
-### Build from Source
+| Requirement | Why |
+|---|---|
+| **Rust 1.88+** (edition 2024) | The crate uses modern Rust and `rust-version = "1.88"`. |
+| **Cargo** | Builds and installs both binaries. |
+| **A C compiler** (`cc`, `gcc`, or `clang`) | Tree-sitter grammars compile native C during the build of the default feature set. |
+| **Write access to a temp directory** | Tests and benchmarks create isolated stores. |
+
+### Platform support
+
+Rusty builds and runs on Linux, macOS, and Windows. The TUI is fully functional on Unix; stdout capture for the TUI's command console is Unix-specific, so non-Unix platforms run backend commands directly without capture. The remote client uses `reqwest` and does not depend on external tools.
+
+### Install from source
 
 ```bash
-# Clone repository
-git clone https://github.com/your-username/rusty.git
+git clone https://github.com/DeepArnav1102/rusty.git
 cd rusty
-
-# Build release binary
-cargo build --release
-
-# The compiled binary is available at target/release/rusty
-# Optionally, install it to your cargo bin directory:
-cargo install --path .
+cargo install --path . --locked
+rusty --help
 ```
+
+The binary is installed to `~/.cargo/bin/rusty` (or your Cargo bin directory).
+
+### Build without the knowledge graph
+
+If you only want VCS functionality and do not have a C compiler available for Tree-sitter:
+
+```bash
+cargo install --path . --locked --no-default-features
+```
+
+In this build, `rusty graph ...` returns a clear “unavailable in this build” error, and the knowledge-graph hooks are compiled out.
+
+### Install the standalone `kg` engine (optional)
+
+The embedded graph engine also ships as a standalone binary:
+
+```bash
+cargo install --path kg --locked
+kg --help
+```
+
+This is useful for benchmarking, graph-only workflows, and serving MCP without Rusty.
+
+### Run from the source tree
+
+```bash
+cargo run -- --help
+cargo run -- init
+cargo run -- graph status --stats
+```
+
+### Verify the installation
+
+```bash
+rusty --version
+rusty --help
+rusty graph --help
+```
+
+---
+
+## Quick Start
+
+A complete first repository, including a real knowledge-graph query:
+
+```bash
+# 1. Create a repository
+mkdir demo && cd demo
+rusty init
+
+# 2. Write some code
+cat > greet.rs <<'EOF'
+pub fn hello(name: &str) -> String {
+    format!("Hello, {name}!")
+}
+
+pub fn main() {
+    println!("{}", hello("Rusty"));
+}
+EOF
+
+# 3. Stage and commit
+rusty add greet.rs
+rusty status
+rusty commit -m "Add greeting"
+
+# 4. Inspect history and the graph
+rusty log
+rusty graph status --stats
+rusty graph query overview
+rusty graph query neighborhood hello
+rusty graph query impact hello
+
+# 5. Branch and merge
+rusty branch feature/greeting
+rusty checkout feature/greeting
+sed -i 's/Hello/Hi/' greet.rs
+rusty add greet.rs
+rusty commit -m "Use a shorter greeting"
+rusty checkout main
+rusty merge feature/greeting
+
+# 6. Export the graph or serve it to an agent
+rusty graph export --format mermaid > graph.mmd
+rusty graph mcp
+```
+
+The graph is maintained automatically. Editing and committing a file updates the definitions, calls, and imports that changed; checking out a branch re-synchronizes the graph to the restored tree; merging runs the semantic pre-check and then applies the merged path set.
+
+### Remote example
+
+```bash
+# Point Rusty at a compatible JSON REST backend
+rusty remote add origin http://localhost:3000/repos/alice/demo
+
+# Authenticate once (personal access token)
+rusty login --server http://localhost:3000
+rusty whoami
+
+# Publish and collaborate
+rusty push
+rusty pull
+rusty clone http://localhost:3000/repos/alice/demo demo-copy
+```
+
+A local mock backend ships as `md/mock_rusty_server.py` in a source checkout for offline testing of login, push, fetch, pull, and clone.
 
 ---
 
 ## CLI Reference
 
-### 1. Repository Setup & Status
-
-```bash
-# Initialize a new Rusty repository in the current directory
-rusty init
-
-# Check working tree status (untracked, modified, staged files)
-rusty status
-
-# Calculate SHA-256 hash of a file and store it as a blob
-rusty hash-object <file-path>
-
-# Write current staging index to a tree object
-rusty write-tree
-```
-
-### 2. Staging & Commits
-
-```bash
-# Stage a file or directory
-rusty add <file-path>
-rusty add .
-
-# Unstage a file from the index without deleting it from disk
-rusty rm --cached <file-path>
-
-# Commit staged changes
-rusty commit -m "feat: implement distributed authentication"
-
-# View commit history
-rusty log
-```
-
-### 3. Branching, Switching & Merging
-
-```bash
-# Create a new branch
-rusty branch <branch-name>
-
-# List local branches (* indicates current HEAD)
-rusty branch
-
-# List remote-tracking branches
-rusty branch -r
-
-# List all local and remote branches
-rusty branch -a
-
-# Switch to a different branch
-rusty checkout <branch-name>
-
-# Merge a branch into the current branch (Fast-Forward or 3-Way Merge)
-rusty merge <branch-name>
-
-# Abort an in-progress merge and restore HEAD state
-rusty merge --abort
-```
-
-### 4. Authentication & Remote Management
-
-```bash
-# Authenticate CLI with your VCS server account
-rusty login --server http://localhost:3000
-
-# View current logged-in identity
-rusty whoami
-
-# Clear stored credentials
-rusty logout
-
-# Add a remote repository
-rusty remote add origin http://localhost:3000/repos/<owner>/<repo-name>
-
-# Fetch remote objects and tracking references
-rusty fetch
-
-# Pull changes from remote tracking branch into current branch
-rusty pull
-
-# Push commits, trees, and blobs to remote
-rusty push
-```
-
----
-
-## Interactive Terminal UI (TUI)
-
-Launch the interactive dashboard at any time:
-
-```bash
-rusty tui
-# or simply
-rusty
-```
-
-### TUI Navigation & Shortcuts
-
-| Shortcut Key | Action | Description |
-| :---: | :--- | :--- |
-| `1` / `Esc` | **Dashboard** | Return to primary overview dashboard |
-| `2` / `s` | **Status** | Inspect working tree changes and staged files |
-| `3` / `a` | **Add / Stage** | Open modal to stage files or all (`.`) into index |
-| `4` / `c` | **Commit** | Open commit prompt with message editor |
-| `5` / `l` | **Log** | View commit graph and history |
-| `6` / `b` | **Branches** | Browse branch list / create new branches |
-| `7` / `o` | **Checkout** | Switch active working tree branch |
-| `8` / `m` | **Merge** | Trigger 3-way merge or view active merge status |
-| `x` | **Abort Merge / Clear** | Abort active merge (in merge view) or clear terminal log |
-| `f` | **Fetch** | Fetch objects from configured `origin` remote |
-| `u` | **Pull** | Pull and synchronize remote branch into current |
-| `p` | **Push** | Push missing DAG objects and update remote ref |
-| `r` | **Remote** | Configure or update remote URLs |
-| `Tab` | **Login Dialog** | Open authentication modal (Email, PAT, Server URL) |
-| `w` | **Whoami** | Inspect current user session and authentication |
-| `O` | **Logout** | Disconnect credentials session |
-| `R` | **Rm (Cached)** | Unstage files from the index |
-| `?` / `h` | **Help** | Open shortcut and documentation modal |
-| `q` / `Ctrl+C` | **Quit** | Exit TUI and restore terminal state |
-
----
-
-## Remote Sync & Backend Protocol
-
-Rusty communicates with server backends via standard JSON REST endpoints:
+All commands accept the global flag:
 
 ```text
-POST   /api/v1/auth/cli/login            -> Verify Personal Access Token (PAT)
-GET    /api/v1/repos/:owner/:repo/refs   -> List all remote branch references
-POST   /api/v1/repos/:owner/:repo/refs   -> Update branch reference commit SHA
-GET    /api/v1/repos/:owner/:repo/objects/:hash/exists -> Deduplication check
-POST   /api/v1/repos/:owner/:repo/objects -> Upload blob, tree, or commit object
-GET    /api/v1/repos/:owner/:repo/objects/:hash -> Download object payload
+--no-graph    Disable knowledge-graph updates for this invocation
 ```
 
-### Authentication Headers
-All remote operations include standard bearer authentication:
+Running `rusty` with no subcommand launches the TUI. Every command below is available from any directory inside a repository; Rusty walks upward until it finds `.rusty`.
+
+### Repository setup and inspection
+
+| Command | Description |
+|---|---|
+| `rusty init` | Create `.rusty/` in the current directory, plus `.rusty/kg` with the default feature set. Refuses if already initialized. |
+| `rusty status` | Compare `HEAD`, the index, and the working tree. Shows staged, unstaged, untracked, and merge/conflict state. |
+| `rusty hash-object <file>` | Hash a file with SHA-256, store it as a blob, and print the hash. |
+| `rusty write-tree` | Convert the index into tree objects and print the root tree hash. |
+
+**Notes**
+
+- `rusty add <path>` accepts files, directories, and `.`. It also stages deletions detected on disk.
+- `rusty status` is hash-based; there is no line-level diff command.
+
+### Staging and committing
+
+| Command | Description |
+|---|---|
+| `rusty add <path>` | Stage a file or directory, or stage a deletion. |
+| `rusty add .` | Stage everything under the current directory, respecting `.rustyignore`. |
+| `rusty rm --cached <path>` | Remove a path from the index while leaving the working-tree file untouched. |
+| `rusty commit -m "<message>"` | Create a commit from the index and advance the current branch. Completes an in-progress merge when conflicts are resolved. |
+| `rusty log` | Show up to five commits from `HEAD`, with merge markers and compact line-change stats. On a TTY, offers interactive commit search and optional per-commit change views. |
+
+**Staging model**
+
+```bash
+rusty add src/lib.rs
+rusty add src/            # directory
+rusty add .               # current subtree
+rusty rm --cached old.rs  # unstage only
+rusty commit -m "Refactor"
+```
+
+`rusty commit` refuses while `MERGE_STATE` still lists unresolved conflicts. Staging a conflicted path removes it from the conflict list, which is how Rusty records resolution.
+
+### Branching, checkout, and merging
+
+| Command | Description |
+|---|---|
+| `rusty branch <name>` | Create a branch at `HEAD`. |
+| `rusty branch` | List local branches; `*` marks the current branch. |
+| `rusty branch -r` / `--remote` | List remote-tracking branches. |
+| `rusty branch -a` / `--all` | List local and remote branches. |
+| `rusty checkout <branch>` | Switch branches. Creates a local branch from `origin/<branch>` when needed. |
+| `rusty merge <branch>` | Fast-forward or three-way merge a branch, hash, or remote ref. |
+| `rusty merge --abort` | Restore the pre-merge tree and clear merge state. |
+| `rusty pull` | Fetch `origin`, then merge `origin/<current-branch>`. |
+
+**Merge pre-check options**
+
+```bash
+rusty merge feature/x --semantic-check off
+rusty merge feature/x --semantic-check warn
+rusty merge feature/x --semantic-check strict
+rusty merge feature/x --allow-missing-graph
+```
+
+- `off` skips the semantic check.
+- `warn` reports conflicts and risk but proceeds.
+- `strict` blocks when the maximum risk meets `kg.semantic_check_threshold`.
+- `--allow-missing-graph` downgrades a missing/unusable graph to an advisory instead of failing a strict request.
+
+**Merge behavior**
+
+Rusty performs a three-way merge using a BFS common ancestor. It classifies conflicts as both-modified, modify-delete, both-added, and binary. Text conflicts are written with conflict markers and recorded in `MERGE_STATE`; binary conflicts keep “ours.” Resolve files, stage them, then commit.
+
+`rusty checkout` refuses to overwrite dirty tracked files or colliding untracked files. There is no stash command.
+
+### Reset and recovery
+
+Reset is explicit and plan-oriented.
+
+| Command | Description |
+|---|---|
+| `rusty reset --soft <target>` | Move the ref only (compatibility alias for `--move-ref`). |
+| `rusty reset --mixed <target>` | Move the ref and update the index (alias for `--move-ref --index`). |
+| `rusty reset --hard <target>` | Move the ref, update the index, and restore the working tree (alias for `--move-ref --index --worktree`). |
+| `rusty reset --move-ref <target>` | Move the current branch ref (or detached `HEAD`) to the target commit. |
+| `rusty reset --index <target>` | Update the staging index to the target tree. |
+| `rusty reset --worktree <target>` | Restore working-tree files to the target blobs. |
+| `rusty reset ... -- <paths>` | Limit index and/or worktree changes to literal paths. |
+| `rusty reset ... --dry-run` | Print the plan and safety checks without mutating. |
+| `rusty reset ... --json` | Print the plan as JSON and stop. |
+| `rusty reset ... -y` / `--yes` | Skip interactive confirmation. |
+| `rusty recover reset` | Inspect or restore the ref moved by the most recent completed reset. |
+| `rusty recover reset --dry-run` | Preview recovery. |
+| `rusty recover reset --json` | Machine-readable preview. |
+| `rusty recover reset --yes` | Restore without a prompt. |
+
+**Target syntax:** a branch name, a full commit hash, `HEAD`, `HEAD^`, `HEAD~2`, or a remote ref such as `origin/main`.
+
+**Important:** `rusty reset <target>` with no destination is rejected. At least one of `--move-ref`, `--index`, `--worktree`, or an alias is required. This is intentional: reset should never guess how much state to destroy.
+
+```bash
+rusty reset --mixed HEAD~1 --dry-run
+rusty reset --hard origin/main --yes
+rusty reset --index -- src/lib.rs Cargo.toml
+rusty recover reset --dry-run
+```
+
+### Integrity auditing
+
+| Command | Description |
+|---|---|
+| `rusty fsck` | Verify objects, refs, and connectivity. Dangling objects are reported by default. |
+| `rusty fsck --dangling false` | Suppress the dangling-object section. |
+| `rusty fsck --unreachable` | Print objects unreachable from any ref. |
+| `rusty fsck --connectivity-only` | Check graph connectivity without hashing blob payloads (faster). |
+| `rusty fsck --strict` | Enable extra tree-entry-name, hash-syntax, and commit-message checks. |
+| `rusty fsck --lost-found` | Copy dangling objects into `.rusty/lost-found/`. |
+| `rusty fsck --json` | Emit a structured report for tooling. |
+
+`fsck` exits non-zero when the report is not clean, making it suitable for CI.
+
+### Remote and account
+
+| Command | Description |
+|---|---|
+| `rusty login [-s\|--server <url>]` | Prompt for email and personal access token, verify against the server, and store credentials. |
+| `rusty logout` | Delete stored credentials. |
+| `rusty whoami` | Print the logged-in email, optional username, and server. |
+| `rusty remote add <name> <url>` | Add or update a remote in `.rusty/config`. |
+| `rusty clone <url> [directory]` | Clone a repository into a new directory. |
+| `rusty fetch` | Download all remote branches and update remote-tracking refs. |
+| `rusty push` | Upload missing reachable objects and update the remote current branch. |
+| `rusty pull` | Fetch, then merge `origin/<current-branch>`. |
+
+**Notes**
+
+- Credentials are stored at `~/.rusty/credentials.json` with mode `0600` on Unix.
+- `push` sends the entire reachable lineage, using batch existence checks to avoid redundant uploads. There is no force push and no multi-branch push.
+- `fetch` updates tracking refs only after all objects for all branches have arrived.
+- `clone` chooses `main`, then `master`, then the first available remote branch.
+- Most commands assume the remote name `origin`.
+
+### Knowledge-graph commands
+
+| Command | Description |
+|---|---|
+| `rusty graph init` | Create the graph store without touching VCS metadata. |
+| `rusty graph status [--stats]` | Report whether the store exists and is usable; `--stats` adds node/edge/file counts by kind. |
+| `rusty graph index [--no-ignore]` | Rebuild the graph from the current working tree. |
+| `rusty graph update [--force] <files...>` | Incrementally update one or more files. `--force` bypasses the content-hash gate. |
+| `rusty graph remove <files...>` | Remove files and their symbols from the graph. |
+| `rusty graph hook [--commit H] [--file F]... [--stdin]` | Apply an incremental hook update; with no files, synchronize to `HEAD`. |
+| `rusty graph query <subcommand>` | Run read-only structural queries. |
+| `rusty graph export [--format F]` | Export the graph as JSON, DOT, Mermaid, Markdown, or compact text. |
+| `rusty graph mcp` | Serve read-only MCP tools over stdio. |
+
+See the [Knowledge Graph](#knowledge-graph) and [MCP Guide](#mcp-guide) sections for full details.
+
+### Interactive TUI
+
+Launch with `rusty tui` or simply `rusty`.
+
+| Key | Action |
+|---|---|
+| `1` / `Esc` | Dashboard |
+| `2` / `s` | Status |
+| `3` / `a` | Add / stage |
+| `4` / `c` | Commit |
+| `5` / `l` | Log |
+| `6` / `b` | Branches / create branch |
+| `7` / `o` | Checkout |
+| `8` / `m` | Merge |
+| `9` / `p` | Push |
+| `x` | Abort merge (merge view) or clear output |
+| `f` | Fetch |
+| `u` | Pull |
+| `r` | Remote |
+| `Tab` | Login modal |
+| `i` | Initialize repository (or confirm re-init) |
+| `w` | Whoami |
+| `O` | Logout |
+| `R` | `rm --cached` |
+| `?` / `h` | Help |
+| `q` / `Ctrl+C` | Quit |
+| `↑`/`k`, `↓`/`j` | Move sidebar selection |
+| `Enter` | Activate selected action |
+| `PageUp` / `PageDown` | Scroll command output |
+| Mouse | Click sidebar items, quick actions, list selections, modal buttons |
+
+The TUI captures backend command output so it does not corrupt the alternate screen. On non-Unix platforms, backend commands run directly without capture.
+
+---
+
+## Knowledge Graph
+
+Rusty's knowledge graph is a deterministic, embedded, incremental code-intelligence engine. It answers structural questions — who calls this, what breaks if I change it, how are these symbols connected — without a language server, database daemon, or network listener.
+
+The engine lives in [`kg/`](./kg) and is embedded behind the default-on `knowledge-graph` feature. It can also be installed and used as a standalone `kg` binary against the same store.
+
+### How the graph stays current
+
+The graph is updated by VCS lifecycle hooks **after** the durable VCS write succeeds:
+
+| Trigger | Graph action |
+|---|---|
+| `rusty init` | Creates `.rusty/kg` and its manifest/store. |
+| `rusty commit` | Applies the committed path set and records the new commit. |
+| `rusty checkout` | Re-synchronizes to the restored tree. |
+| `rusty merge` | Runs the semantic pre-check, then applies the merged path set. |
+| `rusty pull` | Runs merge-based synchronization after the pull merge. |
+
+Every hook is wrapped in a panic boundary. By default, a graph failure prints a warning and the VCS operation still succeeds. With `"kg": { "required": true }`, graph failures become VCS errors so CI notices integration breakage.
+
+Manual maintenance is available through:
+
+```bash
+rusty graph init                 # create the store
+rusty graph index                # full rebuild from the working tree
+rusty graph index --no-ignore    # include ignored files
+rusty graph update src/lib.rs    # incremental update
+rusty graph update --force src/lib.rs
+rusty graph remove src/old.rs
+rusty graph hook --file src/lib.rs
+printf 'src/a.rs\nsrc/b.rs\n' | rusty graph hook --stdin
+rusty graph hook --commit <hash>
+```
+
+`rusty graph index` applies discovery ignore rules by default, honoring `.kgignore` and `.rustyignore` (configurable). `--no-ignore` disables them.
+
+### Schema
+
+The graph models source code as typed nodes and edges.
+
+**Node kinds**
+
+- **Structural:** Repository, Directory, File, Module
+- **Types:** Class, Struct, Enum, EnumVariant, Interface, Trait, TypeAlias
+- **Executable:** Function, Method, Constructor, Closure, Macro
+- **Variables and attributes:** Field, Property, GlobalVariable, Constant
+
+**Edge kinds**
+
+| Edge | Meaning |
+|---|---|
+| `CONTAINS` | Structural containment (file → module → item). |
+| `MEMBER_OF` | A method or field belongs to a type or module. |
+| `CALLS` | A callable invokes another callable. |
+| `INSTANTIATES` | A callable constructs a type. |
+| `READS` / `WRITES` | Data access relationships. |
+| `IMPLEMENTS` | A type implements a trait or interface. |
+| `EXTENDS` | A type inherits from another. |
+| `RETURNS_TYPE` | A callable returns a type. |
+| `ACCEPTS_TYPE` | A callable accepts a type. |
+| `TYPED_AS` | A variable or field has a declared type. |
+| `IMPORTS` | A module imports another module or symbol. |
+| `RE_EXPORTS` | A module re-exports a symbol. |
+| `DEPENDS_ON` | A file-level dependency derived from imports. |
+| `CO_CHANGED_WITH` | Files that historically change together. |
+
+Symbols are addressed by URI. Queries accept a full URI, a qualified name such as `Linker::link`, or a unique short name such as `link`. Ambiguous names are reported rather than guessed; use `--pick <uri>` to choose a specific match or `--all` to union every match.
+
+### Configuration
+
+Knowledge-graph settings live in `.rusty/config` under `kg`:
+
+```json
+{
+  "remotes": {},
+  "kg": {
+    "enabled": true,
+    "required": false,
+    "store_dir": ".rusty/kg",
+    "semantic_check": "warn",
+    "semantic_check_threshold": "high",
+    "max_impact_depth": 8,
+    "max_impact_nodes": 500,
+    "ignore_files": [".kgignore", ".rustyignore"]
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Runtime opt-out. |
+| `required` | `false` | Turn graph failures into VCS failures. |
+| `store_dir` | `.rusty/kg` | Repository-relative graph store directory. |
+| `semantic_check` | `warn` | Merge pre-check policy: `off`, `warn`, or `strict`. |
+| `semantic_check_threshold` | `high` | Minimum risk that blocks a strict merge: `low`, `medium`, `high`, `critical`. |
+| `max_impact_depth` | `8` | Default blast-radius depth. |
+| `max_impact_nodes` | `500` | Default blast-radius node cap. |
+| `ignore_files` | `[".kgignore", ".rustyignore"]` | Ignore filenames applied during full discovery. |
+
+**Precedence:** CLI flag → environment variable → `.rusty/config` → default.
+
+Environment variables:
+
+```text
+RUSTY_KG=true|false
+RUSTY_KG_REQUIRED=true|false
+RUSTY_KG_STORE_DIR=.rusty/kg
+```
+
+Invalid config values warn and fall back to defaults rather than aborting a VCS command.
+
+### Semantic merge pre-check
+
+Before a merge is applied, Rusty compares the definitions touched on each side and asks the graph for their blast radii. It reports four conflict kinds:
+
+| Kind | Meaning |
+|---|---|
+| `same-symbol` | Both sides modified the same symbol. |
+| `caller-impact` | A change on one side affects callers of a symbol changed on the other. |
+| `shared-file` | Both sides touched the same file. |
+| `deleted-symbol` | One side deleted a symbol the other side still references. |
+
+Each finding carries a risk level. `warn` prints the report and proceeds; `strict` blocks when the maximum risk is at or above the configured threshold. The pre-check reads committed trees, never the working tree, and never writes repository content. It may synchronize the derived graph to `HEAD`.
+
+### Querying
+
+All query subcommands are read-only and accept `--format compact|json|mermaid|dot|markdown` where meaningful.
+
+#### `neighborhood`
+
+```bash
+rusty graph query neighborhood hello
+rusty graph query neighborhood hello --depth 3 --direction callers
+rusty graph query neighborhood hello --edges calls,imports --max-nodes 100
+rusty graph query neighborhood hello --format json
+rusty graph query neighborhood hello --pick 'file:///repo/src/lib.rs#hello'
+rusty graph query neighborhood hello --all
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--depth` | `2` | Maximum hops (hard cap 5). |
+| `--direction` | `both` | `both`, `callers`, or `callees`. |
+| `--edges` | all | Comma-separated edge kinds. |
+| `--max-nodes` | `200` | Node cap. |
+| `--format` | `compact` | Output format. |
+| `--pick <uri>` | — | Use an exact URI. |
+| `--all` | false | Union every match. |
+
+#### `impact`
+
+```bash
+rusty graph query impact hello
+rusty graph query impact hello --depth 4 --max-nodes 300
+rusty graph query impact hello --include-structural
+rusty graph query impact hello --format markdown
+```
+
+Impact reports direct and transitive dependents, affected files, and an explainable risk level. Defaults come from `kg.max_impact_depth` and `kg.max_impact_nodes`. `--include-structural` adds containment edges to the reverse traversal.
+
+#### `overview`
+
+```bash
+rusty graph query overview
+rusty graph query overview --max-modules 50 --format json
+```
+
+Summarizes languages, modules, core types, and entrypoints. The default format is Markdown; the module cap defaults to 20 and is hard-capped at 200.
+
+#### `callchain`
+
+```bash
+rusty graph query callchain --from load --to save
+rusty graph query callchain --from load --to save --max-depth 12 --max-paths 3
+```
+
+Finds shortest call paths. Defaults: depth 8 (hard cap 32), one path (hard cap 5).
+
+### Exporting
+
+```bash
+rusty graph export                              # JSON (default)
+rusty graph export --format dot > graph.dot
+rusty graph export --format mermaid > graph.mmd
+rusty graph export --format markdown > graph.md
+rusty graph export --format compact --edges calls
+rusty graph export --max-nodes 1000 --max-edges 5000
+```
+
+`--edges` accepts a comma-separated list of edge kinds. `--max-nodes` and `--max-edges` default to no limit; use them for large repositories or prompt-sized exports.
+
+---
+
+## MCP Guide
+
+Rusty can serve its knowledge graph to AI clients through the **Model Context Protocol** over standard input/output. The server is read-only, local, and daemonless: one process serves one client session, and EOF on `stdin` shuts it down.
+
+Two entry points read the same store:
+
+```bash
+# Serve through Rusty (respects .rusty/config and .rusty/kg)
+rusty graph mcp
+
+# Serve through the standalone engine
+kg mcp --path /path/to/repo --store-dir .rusty/kg
+```
+
+### Protocol
+
+- **Transport:** newline-delimited JSON-RPC 2.0 on `stdin`/`stdout`.
+- **Modern protocol:** `2026-07-28`, stateless, with `server/discover`, per-request `_meta`, and `result.resultType = "complete"`.
+- **Legacy protocol:** `2025-11-25` and `2025-06-18`, selected by an `initialize` handshake, with `notifications/initialized` and `tools/*`.
+- **Stream discipline:** `stdout` carries protocol messages only; logs and diagnostics go to `stderr`.
+- **Shutdown:** EOF on `stdin`, with best-effort handling of `SIGTERM`.
+
+Era selection is per process:
+
+- A request carrying modern `params._meta` (`io.modelcontextprotocol/protocolVersion`) is served in modern mode.
+- A request without modern `_meta` is served in legacy mode; `initialize` starts the legacy handshake.
+- Once `initialize` succeeds, the process stays legacy-only; mixing modern metadata afterward is rejected.
+- `ping` is always allowed.
+
+Protocol errors use standard JSON-RPC codes plus `-32022 UnsupportedProtocolVersionError` with `data.supported`.
+
+### Tools
+
+| Tool | Purpose | Required arguments |
+|---|---|---|
+| `kg_get_overview` | Summarize repository shape: counts, languages, modules, core types, entrypoints. Call this first to orient. | none |
+| `kg_query_neighborhood` | Show callers, callees, and related symbols within k hops of one symbol. | `symbol` |
+| `kg_blast_radius` | Report direct and transitive dependents, affected files, and risk. | `symbol` |
+| `kg_find_callers` | List direct callers with file and line locations. | `symbol` |
+| `kg_callchain` | Find the shortest call path(s) between two symbols. | `from`, `to` |
+| `kg_get_symbol` | Look up one symbol's URI, kind, file, span, signature, and docstring. Never returns source code. | `symbol` |
+
+**Common parameters**
+
+- `symbol`: full URI, qualified name (`Linker::link`), or unique short name (`link`).
+- `format`: `compact` (default, prompt-friendly) or `json` (programmatic).
+- `depth` / `max_depth`: traversal depth, bounded by tool-specific caps.
+- `max_nodes` / `max_results`: output size bounds.
+
+**Tool schemas** reject unknown properties (`additionalProperties: false`) and enforce integer minimums and maximums. There are no path-bearing tool arguments in v1.
+
+### Client configuration
+
+For an MCP client that launches stdio servers, use the Rusty entry point for a Rusty-managed repository:
+
+```json
+{
+  "mcpServers": {
+    "rusty": {
+      "command": "rusty",
+      "args": ["graph", "mcp"]
+    }
+  }
+}
+```
+
+`rusty graph mcp` discovers the repository from its working directory. Launch the client with the repository as the current directory, or configure the client's working directory accordingly. It reads the store location from `.rusty/config`.
+
+To serve the same store through the standalone engine, pass the store directory explicitly (the `kg` default is `.kg`, not `.rusty/kg`):
+
+```json
+{
+  "mcpServers": {
+    "kg": {
+      "command": "kg",
+      "args": ["mcp", "--path", "/path/to/repo", "--store-dir", ".rusty/kg"]
+    }
+  }
+}
+```
+
+If `kg.store_dir` is customized in `.rusty/config`, use that path instead.
+
+**CLI flags for `kg mcp`**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--path` | `.` | Repository root. |
+| `--store-dir` | `.kg` | Store directory, relative to the repository unless absolute. |
+| `--max-nodes` | `200` | Lower the per-response node cap (never above 1,000). |
+| `--format` | `compact` | Default tool output format. |
+| `--log-level` | `info` | Tracing filter; logs go to `stderr`. |
+
+**CLI flags for `rusty graph mcp`**
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--max-nodes` | `200` | Lower the per-response node cap. |
+| `--format` | `compact` | Default tool output format (`compact` or `json`). |
+
+### Safety limits
+
+| Limit | Value |
+|---|---|
+| Default nodes per response | 200 |
+| Hard node cap | 1,000 |
+| Neighborhood depth cap | 5 |
+| Impact depth cap | 32 |
+| Callchain depth cap | 32 |
+| Callchain paths cap | 5 |
+| Request size cap | 1 MiB |
+| Response size cap | 1 MiB |
+| Tool text payload cap | 768 KiB |
+
+The effective per-call node cap is `min(tool max_nodes, --max-nodes, 1000)`.
+
+Additional guarantees:
+
+- The server never writes to the graph, never acquires `.lock`, and never blocks indexing or VCS hooks.
+- It refuses to start unless the repository, manifest, and `graph.redb` exist and validate. It never creates a store.
+- It never reads or returns source-code contents.
+- Store paths, environment variables, and stack traces go to `stderr`, never into protocol messages.
+- The store is treated as untrusted and validated by the storage codec on load.
+- No network listener, no shell, no daemon.
+
+**Startup failures** exit `1` for a missing repository/manifest/graph or invalid flags, and `2` for fatal storage/internal errors. Per-request protocol and tool errors keep the process alive.
+
+**Test the server without a client:**
+
+```bash
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+  | rusty graph mcp
+```
+
+For a modern-protocol exchange, start with `server/discover` and include `_meta.io.modelcontextprotocol/protocolVersion` on every request.
+
+---
+
+## Remote Synchronization Protocol
+
+Rusty talks to a JSON REST server. A repository URL is stored in `.rusty/config` and normally looks like:
+
+```text
+http://localhost:3000/repos/<owner>/<repo>
+```
+
+Authentication is separate: `rusty login` talks to the server root (`http://localhost:3000`).
+
+### Endpoints
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/auth/cli/login` | Verify email + PAT and return user info. |
+| `POST` | `/api/v1/auth/cli-login` | Fallback login endpoint if the first returns 404. |
+| `POST` | `/auth/verify-token` | Last-resort verification fallback. |
+| `GET` | `<repo>/refs` | List all remote branches and commit hashes. |
+| `POST` | `<repo>/refs` | Update one branch ref to a commit hash. |
+| `GET` | `<repo>/objects/<hash>/exists` | Single-object existence check. |
+| `POST` | `<repo>/objects` | Upload one object. |
+| `GET` | `<repo>/objects/<hash>` | Download one object. |
+| `POST` | `<repo>/objects/batch-check` | Batch existence check (with per-object fallback). |
+| `POST` | `<repo>/objects/batch-store` | Batch upload (with per-object fallback). |
+| `POST` | `<repo>/objects/batch-get` | Batch download (with per-object fallback). |
+
+### Authentication
+
+Every remote object/ref request includes:
+
 ```http
-Authorization: Bearer <PAT_TOKEN>
-X-Rusty-Email: <user@domain.com>
-X-Rusty-Token: <PAT_TOKEN>
+Authorization: Bearer <PAT>
+X-Rusty-Email: <email>
+X-Rusty-Token: <PAT>
+```
+
+Credentials are stored at `~/.rusty/credentials.json`:
+
+```json
+{
+  "email": "alice@example.com",
+  "token": "<PAT>",
+  "server": "http://localhost:3000",
+  "username": "alice"
+}
+```
+
+The file is written with mode `0600` on Unix. The token is a personal access token, not a password, and is sent as both a bearer token and compatibility headers.
+
+### Wire encoding
+
+Objects are sent as JSON:
+
+```json
+{
+  "type": "blob",
+  "hash": "9f86...",
+  "data": "<base64>",
+  "encoding": "base64"
+}
+```
+
+On download, Rusty decodes base64 directly when `encoding == "base64"`; otherwise it tries raw text and then base64. For unmarked payloads it verifies the decoded bytes' SHA-256 against the expected hash and refuses corrupted objects. Base64-marked payloads are currently decoded without a hash comparison — a known hardening gap, documented below.
+
+### Push, fetch, pull, and clone
+
+**Push**
+
+1. Require stored credentials and an `origin` remote.
+2. Require an attached `HEAD` with a current branch and commit.
+3. Recursively collect every object reachable from the branch tip (commit → tree + parents; tree → children).
+4. Batch-check which hashes the remote already has.
+5. Upload missing objects in chunks of 100, falling back to one-by-one if batching fails.
+6. Update the remote branch ref.
+7. Report a clear “remote has newer work, pull first” error on `409`/`400`.
+
+Push sends the entire reachable lineage, not just “new since last push.” There is no force push and no multi-branch push.
+
+**Fetch**
+
+1. Require credentials and `origin`.
+2. `GET /refs` for all remote branches.
+3. Fetch objects level by level: commits, then trees, then blobs, using batch calls with fallbacks.
+4. Update remote-tracking refs only after all objects for all branches are present.
+5. Validate every branch name before using it as a path.
+6. Prune tracking refs that no longer exist on the server.
+
+**Pull**
+
+`pull` = `fetch` + `merge origin/<current-branch>`. It requires an attached `HEAD`, refuses during an active merge, and requires the tracking branch to exist.
+
+**Clone**
+
+1. Choose the target directory (argument or last URL segment).
+2. Refuse if it exists.
+3. Create it and enter it.
+4. Run `init`, add `origin`, and `fetch`.
+5. Choose `main`, then `master`, then the first available remote branch.
+6. Check out that branch.
+
+`clone` changes the process working directory and is designed as a one-shot command.
+
+---
+
+## Testing
+
+Rusty has three test surfaces: VCS unit/integration tests, knowledge-graph tests, and scripted end-to-end/manual tests.
+
+### Automated tests
+
+```bash
+# All Rusty targets
+cargo test
+
+# With captured output
+cargo test -- --nocapture
+
+# Knowledge-graph crate
+cd kg && cargo test
+
+# A specific module or test
+cargo test merge
+cargo test reset::tests
+```
+
+Current tree counts (they move as the project grows):
+
+| Suite | Tests |
+|---|---|
+| Inline `#[test]` in `src/` | 163 |
+| Integration tests in `tests/codegraph.rs` | 23 |
+| `kg/src` + `kg/tests` | 320 |
+| Total | **506** |
+
+The suites use `tempfile` for isolated repositories and stores. Coverage includes:
+
+- ignore-rule matching (root, nested, wildcard, directory);
+- tree entry-name rejection (traversal, separators);
+- merge conflict classification and state round-trips;
+- revision parsing (`^`, `~`, errors);
+- ref validation and recovery records;
+- atomic writes and index checksums;
+- journal round-trip, rollback, roll-forward, and file↔directory transitions;
+- reset plan generation for soft/mixed/hard and path filters;
+- non-interactive confirmation refusal;
+- remote base64/legacy/corrupt object decoding;
+- lock acquisition, stale-lock reclamation, and recovery-lock bypass;
+- graph configuration precedence and invalid-config fallback;
+- hook idempotence and panic containment;
+- semantic merge conflict detection and strict-mode blocking;
+- parser coverage for Rust, Python, TypeScript/TSX, and Go;
+- query caps, symbol resolution, serializers, and MCP protocol behavior.
+
+### Manual and end-to-end testing
+
+The guides in a source checkout cover every command with expected output and failure modes (the `md/` directories are intentionally gitignored and ship with the working tree rather than the published Git history):
+
+- `md/RUSTY_MANUAL_TESTING.md` — every `rusty` command, including a local mock backend.
+- `md/KG_INTEGRATION_TESTING.md` — graph-in-Rusty integration, hooks, merge semantics, and cross-checks against `kg`.
+- `kg/md/TESTING_GUIDE.md` — parser, storage, resolver, query, and MCP verification.
+- `kg/md/MCP_MANUAL_TESTING.md` — scripted MCP sessions.
+
+### Benchmarks as tests
+
+Criterion benchmarks are tracked rather than blocking on every pull request. CI compiles and smoke-runs them; release and nightly runs are the enforcement point.
+
+```bash
+cd kg
+cargo bench --bench indexing -- --quick
+cargo bench --bench query -- --quick
+cargo run --release --example phase8_memory
 ```
 
 ---
 
-## Testing & Validation
+## Benchmarks
 
-Rusty contains an automated test suite covering unit operations, edge cases, conflict classifications, and directory ignore logic.
+Baseline from `kg/md/PHASE_8_PERFORMANCE.md`, measured on a low-power two-core AMD A9-9420 laptop APU. Absolute numbers vary by host; compare trends on the same machine.
 
-```bash
-# Run all unit and integration tests
-cargo test
+| Benchmark | Target | Measured | Status |
+|---|---:|---:|---|
+| Cold index, ~10k LOC | < 1.5 s | **329 ms** | ✅ |
+| Incremental update, one function body | < 8 ms | **16.7 ms** | ❌ missed |
+| Hash-gated no-op | < 500 µs | **18.1 µs** | ✅ |
+| 2-hop neighborhood, 5k nodes | < 300 µs | **87.5 µs** | ✅ |
+| Blast radius, 1k impacted | < 5 ms | **1.15 ms** | ✅ |
+| Overview, 500 files | < 20 ms | **3.77 ms** | ✅ |
+| Peak heap, ~50k LOC | < 30 MiB | **53.2 MiB** | ❌ missed |
 
-# Run tests with verbose output
-cargo test -- --nocapture
+**Environment:** Linux x86_64, Rust 1.98.0, `bench`/`release` profile, thin LTO, one codegen unit, Criterion 0.5.1, deterministic synthetic fixture from `kg::testing`.
+
+Two budgets are documented misses:
+
+- **Incremental update** at 16.7 ms versus an 8 ms target. The update path is correct and atomic; the follow-up work is reducing re-resolution overhead.
+- **Peak heap** at 53.2 MiB versus a 30 MiB target for ~50k LOC. The graph is bounded and released after indexing, but in-memory resolution structures dominate peak usage.
+
+These are tracked, not hidden. The benchmark suite exists so regressions are visible and the misses can be closed with evidence.
+
+---
+
+## Configuration Reference
+
+### `.rusty/config`
+
+```json
+{
+  "remotes": {
+    "origin": "http://localhost:3000/repos/alice/demo"
+  },
+  "kg": {
+    "enabled": true,
+    "required": false,
+    "store_dir": ".rusty/kg",
+    "semantic_check": "warn",
+    "semantic_check_threshold": "high",
+    "max_impact_depth": 8,
+    "max_impact_nodes": 500,
+    "ignore_files": [".kgignore", ".rustyignore"]
+  }
+}
 ```
 
-### Verified Test Matrix
-- **Ignore Engine:** Root, nested, wildcard, and directory-specific `.rustyignore` rules.
-- **Binary Detection:** Safe handling of binary blobs during 3-way merge operations.
-- **3-Way Conflict Engine:** Accurate resolution and classification of `BothModified`, `ModifyDelete`, `DeleteModify`, and `AddAdd`.
-- **Ancestor Discovery:** Lowest Common Ancestor (LCA) traversal across complex DAG histories.
-- **Merge State Serialization:** Validated `MERGE_STATE` round-trip storage and abort recovery.
-- **CLI & TUI Sandboxing:** Verified against headless pseudo-terminals (`pty`) with zero ANSI leakage.
+**Top-level keys**
+
+| Key | Type | Meaning |
+|---|---|---|
+| `remotes` | object | Remote name → URL. `origin` is assumed by most commands. |
+| `kg` | object | Knowledge-graph settings. Omit for defaults. |
+
+Unknown keys are ignored for backward compatibility. Invalid values warn and fall back to defaults.
+
+### Ignore rules
+
+`.rustyignore` understands:
+
+- blank lines and `#` comments;
+- exact file names;
+- directory rules ending in `/`;
+- `*.ext` wildcards;
+- nested paths.
+
+It does **not** support negation (`!`) or `**` globstars, and it is not `.gitignore`-compatible. The graph separately honors `.kgignore` and `.rustyignore` during discovery, configurable via `kg.ignore_files`.
+
+### Environment variables
+
+| Variable | Values | Effect |
+|---|---|---|
+| `RUSTY_KG` | `true` / `false` | Enable or disable graph integration. |
+| `RUSTY_KG_REQUIRED` | `true` / `false` | Turn graph failures into VCS failures. |
+| `RUSTY_KG_STORE_DIR` | path | Override the graph store directory. |
+
+CLI flags override environment variables, which override `.rusty/config`, which overrides defaults.
+
+---
+
+## Security
+
+Rusty's trust boundary is the repository and the remote server. The codebase applies validation at every path where untrusted names or bytes become filesystem paths or object identities.
+
+### Path validation
+
+- Rejects absolute paths where a relative repository path is expected.
+- Rejects `..` traversal and path separators in tree entry names.
+- Rejects metadata paths during reset and restore.
+- Refuses symlinks and special files during working-tree inspection, writes, and deletion.
+- Uses `safe_join` for all working-tree writes in merge, checkout, and reset.
+- Validates every downloaded object hash before using it as a filename.
+- Validates every remote branch name before creating a ref file.
+- Validates every tree entry name before flattening.
+
+### Other properties
+
+- **Atomic writes** prevent truncated refs, indexes, and journals.
+- **Checksums** on backups prevent restoring corrupted data.
+- **Hash verification** on unmarked downloads rejects content that does not match its claimed hash.
+- **Advisory locking** serializes reset and recovery operations.
+- **No shell execution** for remote operations; all HTTP uses `reqwest`.
+- **Credential permissions** are `0600` on Unix.
+- **Recovery refuses to overwrite** files it cannot prove it owns.
+- **MCP is read-only** and never returns source code.
+
+---
+
+**Useful inspection commands**
+
+```bash
+cat .rusty/HEAD
+cat .rusty/refs/heads/main
+cat .rusty/index | jq .
+cat .rusty/config | jq .
+cat .rusty/MERGE_STATE | jq .        # during a merge
+cat .rusty/ledger/operations.jsonl | jq -c .
+find .rusty/objects -type f | wc -l
+rusty graph status --stats
+```
+
+---
+
+## Design Decisions and Current Limitations
+
+### Deliberate choices
+
+| Choice | Rationale |
+|---|---|
+| **Inspectable objects and refs** | JSON trees/commits, raw blobs, plain-file refs; no proprietary binary format for history. |
+| **SHA-256 content addressing** | Strong collision resistance and a clean identity model. |
+| **Explicit reset destinations** | Reset should never guess how much state to destroy. |
+| **Derived graph** | History remains authoritative; the graph can be rebuilt at any time. |
+| **Embedded `redb`** | No daemon, no external database, atomic transactions. |
+| **Read-only MCP** | An AI client can inspect code structure without the ability to mutate history. |
+| **Bounded traversals** | Responses stay prompt-sized and predictable. |
+| **No packfiles or delta compression** | Simplicity and transparency over storage density. |
+| **Panic boundary on graph hooks** | A graph bug cannot corrupt or abort a VCS operation by default. |
+
+---
+
+## Repository Layout and Reading Order
+
+```text
+rusty/
+├── Cargo.toml                 # rusty package, default feature knowledge-graph
+├── README.md                  # this document
+├── LICENSE                    # MIT
+├── Rusty Speed Crab Logo.png  # mascot
+├── src/
+│   ├── main.rs                # CLI dispatch and default TUI
+│   ├── cli.rs                 # clap definitions for every command
+│   ├── repository.rs          # init and repo discovery
+│   ├── objects.rs             # hashing and blob storage
+│   ├── add.rs / rm.rs         # staging
+│   ├── index.rs               # JSON index
+│   ├── tree.rs                # tree construction and flattening
+│   ├── commit.rs              # commit creation
+│   ├── log.rs                 # commit walk and summaries
+│   ├── status.rs              # three-way status
+│   ├── branch.rs              # branch creation and listing
+│   ├── checkout.rs            # safe branch restore
+│   ├── merge.rs               # three-way merge
+│   ├── pull.rs / push.rs / fetch.rs / clone.rs
+│   ├── remote.rs / auth.rs    # remote config and credentials
+│   ├── reset/                 # planning, apply, recovery
+│   ├── state/                 # lock, journal, refs, atomic writes
+│   ├── fsck.rs                # integrity audit
+│   ├── ignore.rs / path_check.rs
+│   ├── tui/                   # Ratatui app, UI, state, theme, capture
+│   └── codegraph/             # config, hooks, merge, symbols, CLI graph
+├── tests/
+│   └── codegraph.rs           # graph integration tests
+├── kg/                        # embedded knowledge-graph engine
+│   ├── src/
+│   │   ├── model/             # nodes, edges, URIs
+│   │   ├── parser/            # Tree-sitter languages
+│   │   ├── graph/             # in-memory graph
+│   │   ├── storage/           # redb store, manifest, codec
+│   │   ├── engine/            # indexing, invalidation, hooks, locking
+│   │   ├── query/             # neighborhood, impact, callchain, overview
+│   │   ├── export/            # compact, JSON, DOT, Mermaid, Markdown
+│   │   └── mcp/               # protocol, server, tools, snapshot
+│   ├── benches/               # Criterion indexing and query benchmarks
+│   ├── examples/              # MCP and memory examples
+│   └── md/                    # design, testing, performance, MCP docs
+└── md/                        # Rusty architecture and manual test guides
+```
+
+### Suggested reading order
+
+1. `src/cli.rs` and `src/main.rs` — the command surface and dispatch.
+2. `src/repository.rs`, `src/objects.rs`, `src/tree.rs`, `src/commit.rs` — the object model.
+3. `src/state/` — locking, atomic writes, journals, recovery.
+4. `src/reset/` — the most safety-sensitive command.
+5. `src/merge.rs` — three-way reconciliation.
+6. `src/push.rs`, `src/fetch.rs`, `src/pull.rs`, `src/clone.rs` — the remote protocol.
+7. `src/codegraph/` — how the graph attaches to VCS lifecycle events.
+8. `kg/src/parser/`, `kg/src/engine/`, `kg/src/query/` — graph construction and traversal.
+9. `kg/src/mcp/` — the read-only protocol server.
+
+### How to add a command
+
+1. Add a variant to `Commands` in `src/cli.rs`.
+2. Add a module and handler in `src/`.
+3. Dispatch it in `src/main.rs`.
+4. Add unit tests in the module and an end-to-end case to `md/RUSTY_MANUAL_TESTING.md`.
+
+### How to add a graph query
+
+1. Add the query type to `kg/src/query/`.
+2. Add a serializer for each supported output format.
+3. Expose it through `kg`'s CLI and `rusty graph query`.
+4. If it should be agent-facing, add a tool descriptor and handler in `kg/src/mcp/tools.rs`.
 
 ---
 
 ## Contributing
 
-Contributions, issues, and feature requests are welcome:
+Contributions are welcome. Before opening a pull request:
 
-1. Fork the project
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'feat: add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+```bash
+cargo fmt --all
+cargo clippy --all-targets --all-features
+cargo test
+cd kg && cargo test && cargo clippy --all-targets --all-features
+```
+
+Guidelines:
+
+- Keep history formats inspectable. If you add a new object type, document its JSON shape.
+- Route every working-tree write through the existing safety helpers (`safe_join`, path validation, atomic writes).
+- Never let the graph become a prerequisite for core VCS correctness unless `kg.required` is explicitly set.
+- Add tests for both the success path and the failure mode.
+- Update the relevant guide under `md/` or `kg/md/` when behavior changes.
+- Keep query traversals bounded; add caps when introducing a new traversal.
+- Prefer clear errors over silent fallbacks in user-facing commands.
+
+Bug reports should include:
+
+- the exact command and working directory;
+- `rusty --version` and `rustc --version`;
+- whether the build used default features;
+- relevant `.rusty/config` (redact remotes and credentials);
+- `rusty fsck --json` output when history integrity is in question;
+- `rusty graph status --stats` when the graph is involved.
 
 ---
 
 ## License
 
-Distributed under the MIT License. See [`LICENSE`](./LICENSE) for full details.
+Rusty is released under the **MIT License**. See [`LICENSE`](./LICENSE).
+
+
+---
+
+<div align="center">
+
+**Rusty** — history you can read, structure you can query, and a crab that moves fast.
+
+<img src="./Rusty%20Speed%20Crab%20Logo.png" alt="Rusty the speed crab" width="96" />
+
+</div>
