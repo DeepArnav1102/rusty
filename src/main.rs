@@ -17,6 +17,7 @@ mod objects;
 mod path_check;
 mod pull;
 mod push;
+mod rebase;
 mod remote;
 mod repository;
 mod reset;
@@ -363,6 +364,27 @@ fn main() -> Result<()> {
                 json,
             };
             blame::run_blame(&repo_path, &options)?;
+        }
+        Commands::Rebase {
+            upstream,
+            onto,
+            continue_rebase,
+            skip,
+            abort,
+            dry_run,
+            json,
+        } => {
+            let repo_path = find_repo_path()?;
+            let options = rebase::RebaseOptions {
+                upstream,
+                onto,
+                continue_rebase,
+                skip,
+                abort,
+                dry_run,
+                json,
+            };
+            rebase::run_rebase(&repo_path, &options)?;
         }
     }
 
