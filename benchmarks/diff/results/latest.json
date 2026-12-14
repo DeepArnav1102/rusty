@@ -1,0 +1,79 @@
+{
+  "generated_at": "2026-12-12T13:53:20+0530",
+  "rusty": "/tmp/opencode/rusty-release-target/release/rusty",
+  "git": "git",
+  "platform": "Linux-7.3.7-arch1-1-x86_64-with-glibc2.44",
+  "python": "3.14.10",
+  "cpu_count": 2,
+  "repeats": 5,
+  "warm_cache": true,
+  "results": [
+    {
+      "scenario": "small-worktree",
+      "description": "40 small files, 4 edited in the working tree",
+      "files": 40,
+      "lines_per_file": 80,
+      "changed": 4,
+      "commit_range": false,
+      "rusty_ms": 5.12,
+      "rusty_peak_rss_mb": null,
+      "git_ms": 3.71,
+      "git_peak_rss_mb": null,
+      "speedup": 0.72,
+      "numstat_match": true
+    },
+    {
+      "scenario": "many-unchanged",
+      "description": "1500 files between two commits, 8 edited (hash-gated blobs)",
+      "files": 1500,
+      "lines_per_file": 16,
+      "changed": 8,
+      "commit_range": true,
+      "rusty_ms": 10.84,
+      "rusty_peak_rss_mb": null,
+      "git_ms": 4.77,
+      "git_peak_rss_mb": null,
+      "speedup": 0.44
+    },
+    {
+      "scenario": "single-large-file",
+      "description": "one 60k-line file with 120 edited lines",
+      "files": 1,
+      "lines_per_file": 60000,
+      "changed": 120,
+      "commit_range": false,
+      "rusty_ms": 64.43,
+      "rusty_peak_rss_mb": null,
+      "git_ms": 53.26,
+      "git_peak_rss_mb": null,
+      "speedup": 0.83,
+      "numstat_match": true
+    },
+    {
+      "scenario": "rename-heavy",
+      "description": "120 files, 30 renamed with a one-line edit",
+      "files": 120,
+      "lines_per_file": 40,
+      "changed": 30,
+      "commit_range": false,
+      "rusty_ms": 10.37,
+      "rusty_peak_rss_mb": null,
+      "git_ms": 5.97,
+      "git_peak_rss_mb": null,
+      "speedup": 0.58
+    },
+    {
+      "scenario": "mixed-commit-range",
+      "description": "300 files between two commits: edits, adds, deletes",
+      "files": 300,
+      "lines_per_file": 30,
+      "changed": 20,
+      "commit_range": true,
+      "rusty_ms": 6.03,
+      "rusty_peak_rss_mb": null,
+      "git_ms": 5.11,
+      "git_peak_rss_mb": null,
+      "speedup": 0.85
+    }
+  ]
+}
