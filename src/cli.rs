@@ -215,6 +215,35 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Reapply commits on top of another base tip
+    Rebase {
+        /// Upstream branch or commit to rebase onto (prompts interactively if omitted)
+        upstream: Option<String>,
+
+        /// Replay commits onto this base instead of <upstream>
+        #[arg(long)]
+        onto: Option<String>,
+
+        /// Continue an in-progress rebase after resolving conflicts
+        #[arg(long = "continue")]
+        continue_rebase: bool,
+
+        /// Skip the current conflicting commit and continue rebasing
+        #[arg(long)]
+        skip: bool,
+
+        /// Abort the in-progress rebase and restore the original branch and working tree
+        #[arg(long)]
+        abort: bool,
+
+        /// Preview the commits that would be replayed without modifying state
+        #[arg(long)]
+        dry_run: bool,
+
+        /// Output rebase plan or result as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
