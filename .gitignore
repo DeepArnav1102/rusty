@@ -16,6 +16,7 @@ target/
 
 # Ignore all Markdown files except README.md
 *.md
+md/
 !README.md
 
 # Local knowledge graph index

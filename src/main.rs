@@ -7,6 +7,7 @@ mod cli;
 mod clone;
 mod codegraph;
 mod commit;
+mod diff;
 mod fetch;
 mod fsck;
 mod ignore;
@@ -137,6 +138,55 @@ fn main() -> Result<()> {
             let repo_path = find_repo_path()?;
 
             fetch::fetch(&repo_path)?;
+        }
+
+        Commands::Diff {
+            from,
+            to,
+            cached,
+            pathspec,
+            algorithm,
+            context,
+            find_renames,
+            rename_similarity,
+            minimal,
+            ignore_whitespace,
+            semantic,
+            format,
+            stat,
+            numstat,
+            json,
+            color,
+        } => {
+            let repo_path = find_repo_path()?;
+
+            let format = if json {
+                diff::renderer::DiffFormat::Json
+            } else if stat {
+                diff::renderer::DiffFormat::Stat
+            } else if numstat {
+                diff::renderer::DiffFormat::Numstat
+            } else {
+                format.unwrap_or_default()
+            };
+
+            let args = diff::DiffArgs {
+                from,
+                to,
+                cached,
+                pathspec,
+                algorithm,
+                context,
+                find_renames,
+                rename_similarity,
+                minimal,
+                ignore_whitespace,
+                semantic,
+                format,
+                color,
+            };
+
+            diff::run_diff(&repo_path, &args, &mut std::io::stdout())?;
         }
 
         Commands::Clone { url, directory } => {

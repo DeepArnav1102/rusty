@@ -1,10 +1,13 @@
 use clap::{Parser, Subcommand};
 
 use crate::codegraph::SemanticCheck;
+use crate::diff::differ::DiffAlgorithm;
+use crate::diff::renderer::{ColorChoice, DiffFormat};
 
 #[derive(Parser, Debug)]
 #[command(name = "rusty")]
-#[command(about = "Git like version control")]
+#[command(version)]
+#[command(about = "A content-addressed, crash-safe VCS with a code knowledge graph")]
 pub struct Cli {
     /// Disable knowledge-graph updates for this invocation
     #[arg(long, global = true)]
@@ -51,6 +54,77 @@ pub enum Commands {
     Log,
     Push,
     Fetch,
+    /// Show changes between commits, the index, or the working tree
+    Diff {
+        /// Old side: commit, branch, revision, `index`, or `worktree`
+        /// (default: HEAD)
+        from: Option<String>,
+        /// New side: commit, branch, revision, `index`, or `worktree`
+        /// (default: worktree)
+        to: Option<String>,
+
+        /// Compare the index against HEAD (staged changes only)
+        #[arg(long)]
+        cached: bool,
+
+        /// Only show changes for these paths (repeatable)
+        #[arg(last = true)]
+        pathspec: Vec<String>,
+
+        /// Diff algorithm: myers, patience, histogram, minimal, auto
+        #[arg(
+            long,
+            visible_alias = "diff-algorithm",
+            value_enum,
+            default_value = "myers"
+        )]
+        algorithm: DiffAlgorithm,
+
+        /// Number of context lines to show around each hunk
+        #[arg(long, short = 'u', default_value = "3")]
+        context: usize,
+
+        /// Detect renames between added and deleted files
+        #[arg(long)]
+        find_renames: bool,
+
+        /// Similarity threshold for rename detection (0-100)
+        #[arg(long, default_value = "50")]
+        rename_similarity: u8,
+
+        /// Produce a minimal diff (slower)
+        #[arg(long)]
+        minimal: bool,
+
+        /// Ignore changes in whitespace when comparing lines
+        #[arg(long)]
+        ignore_whitespace: bool,
+
+        /// Annotate changed definitions and caller impact (knowledge graph)
+        #[arg(long)]
+        semantic: bool,
+
+        /// Output format: unified, side-by-side, json, stat, numstat
+        /// (default: unified)
+        #[arg(long, value_enum, conflicts_with_all = ["stat", "numstat", "json"])]
+        format: Option<DiffFormat>,
+
+        /// Show a diffstat summary (shorthand for `--format stat`)
+        #[arg(long, conflicts_with_all = ["format", "numstat", "json"])]
+        stat: bool,
+
+        /// Show added/deleted counts per file (shorthand for `--format numstat`)
+        #[arg(long, conflicts_with_all = ["format", "stat", "json"])]
+        numstat: bool,
+
+        /// Emit the diff as JSON with a stable schema (shorthand for `--format json`)
+        #[arg(long, conflicts_with_all = ["format", "stat", "numstat"])]
+        json: bool,
+
+        /// Colour output: auto, always, never
+        #[arg(long, value_enum, default_value = "auto")]
+        color: ColorChoice,
+    },
     Clone {
         url: String,
         directory: Option<String>,
