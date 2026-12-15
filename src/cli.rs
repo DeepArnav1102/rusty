@@ -289,6 +289,15 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Save and restore uncommitted changes
+    Stash {
+        /// Optional message describing the stash
+        #[arg(short, long)]
+        message: Option<String>,
+
+        #[command(subcommand)]
+        command: Option<StashCommands>,
+    },
     /// Reapply commits on top of another base tip
     Rebase {
         /// Upstream branch or commit to rebase onto (prompts interactively if omitted)
@@ -520,6 +529,43 @@ pub enum RecoverCommands {
         /// Confirm restoration without interactive prompt
         #[arg(short, long)]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StashCommands {
+    /// Save current changes (same as `rusty stash`)
+    Push {
+        /// Optional message describing the stash
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// Show all saved stashes
+    List,
+    /// Restore and remove the latest stash
+    Pop {
+        /// Stash to restore (defaults to stash@{0})
+        stash: Option<String>,
+    },
+    /// Restore a stash but keep it in the stash list
+    Apply {
+        /// Stash to apply (defaults to stash@{0})
+        stash: Option<String>,
+    },
+    /// Delete the latest stash (or a specific stash entry)
+    Drop {
+        /// Stash to delete (defaults to stash@{0})
+        stash: Option<String>,
+    },
+    /// Delete all stash entries
+    Clear,
+    /// Show a summary or patch of the latest stash
+    Show {
+        /// Show the actual code differences
+        #[arg(short = 'p', long = "patch")]
+        patch: bool,
+        /// Stash to show (defaults to stash@{0})
+        stash: Option<String>,
     },
 }
 

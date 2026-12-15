@@ -23,6 +23,7 @@ mod remote;
 mod repository;
 mod reset;
 mod rm;
+mod stash;
 mod state;
 mod status;
 mod tree;
@@ -414,6 +415,10 @@ fn main() -> Result<()> {
                 json,
             };
             blame::run_blame(&repo_path, &options)?;
+        }
+        Commands::Stash { message, command } => {
+            let repo_path = find_repo_path()?;
+            stash::run_stash(&repo_path, message, command)?;
         }
         Commands::Rebase {
             upstream,
