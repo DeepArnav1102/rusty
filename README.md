@@ -34,9 +34,12 @@
 4. [Installation](#installation)
 5. [Quick Start](#quick-start)
 6. [CLI Reference](#cli-reference)
+   - [Command and flag shortcuts](#command-and-flag-shortcuts)
    - [Repository setup and inspection](#repository-setup-and-inspection)
    - [Staging and committing](#staging-and-committing)
+   - [Comparing changes](#comparing-changes)
    - [Branching, checkout, and merging](#branching-checkout-and-merging)
+   - [Blame, stash, and rebase](#blame-stash-and-rebase)
    - [Reset and recovery](#reset-and-recovery)
    - [Integrity auditing](#integrity-auditing)
    - [Remote and account](#remote-and-account)
@@ -78,7 +81,7 @@ Rusty is deliberately transparent. Every object is stored as human-readable JSON
 
 The knowledge graph is **derived state**, not source of truth. It lives beside history under `.rusty/kg`, is rebuilt from the working tree on demand, and is kept in sync by the same lifecycle hooks that write commits and restore checkouts. If the graph fails, your history does not. If you do not want it, one flag turns it off.
 
-Rusty ships as a single `rusty` binary. The graph engine is an embedded crate (`kg`) with an optional standalone `kg` binary for benchmarking, standalone use, and MCP serving.
+**`rusty` is the primary command.** Use `rty` as a shorter name for the same CLI, including the TUI and knowledge graph. The embedded graph engine (`kg`) also has an optional standalone binary for benchmarking, standalone use, and MCP serving.
 
 > **Design center:** correctness over cleverness, explainability over compression, and semantic context over raw line diffs.
 
@@ -128,7 +131,7 @@ Rusty ships as a single `rusty` binary. The graph engine is an embedded crate (`
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────┐
-│                              rusty CLI                               │
+│                           rusty / rty CLI                            │
 │  clap parser · global --no-graph · subcommand dispatch               │
 └───────────────┬──────────────────────────────────┬───────────────────┘
                 │                                  │
@@ -305,9 +308,10 @@ git clone https://github.com/DeepArnav1102/rusty.git
 cd rusty
 cargo install --path . --locked
 rusty --help
+rty --help
 ```
 
-The binary is installed to `~/.cargo/bin/rusty` (or your Cargo bin directory).
+Cargo installs both `rusty` and `rty` in its bin directory (usually `~/.cargo/bin`). If you're upgrading an existing install, run `cargo install --path . --locked --force` from the project root. If your shell can't find either command, add `export PATH="$HOME/.cargo/bin:$PATH"` to your shell profile and open a new terminal.
 
 ### Build without the knowledge graph
 
@@ -332,17 +336,21 @@ This is useful for benchmarking, graph-only workflows, and serving MCP without R
 
 ### Run from the source tree
 
+`cargo run` defaults to `rusty`. Select `rty` explicitly with `--bin`:
+
 ```bash
 cargo run -- --help
 cargo run -- init
 cargo run -- graph status --stats
+cargo run --bin rty -- status
 ```
 
 ### Verify the installation
 
 ```bash
 rusty --version
-rusty --help
+rty --version
+rty add --help
 rusty graph --help
 ```
 
@@ -418,20 +426,62 @@ A local mock backend ships as `md/mock_rusty_server.py` in a source checkout for
 
 ## CLI Reference
 
-All commands accept the global flag:
+### Command and flag shortcuts
 
-```text
---no-graph    Disable knowledge-graph updates for this invocation
+Replace `rusty` with `rty` in any example. Both commands use the same `.rusty` repository, index, configuration, and graph. Running either name without a subcommand opens the TUI.
+
+```bash
+rty init
+printf 'Build passed\n' > build.log
+rty status
+rty add --f build.log             # rusty add --force build.log
+rty commit --m "Track build log"  # rusty commit --message "Track build log"
+printf 'Tests passed\n' >> build.log
+rusty add build.log
+rty diff -c --j                   # rusty diff --cached --json
+rty graph status --s              # rusty graph status --stats
 ```
 
-Running `rusty` with no subcommand launches the TUI. Every command below is available from any directory inside a repository; Rusty walks upward until it finds `.rusty`.
+Each shortcut below works with **one or two dashes**: `-f`, `--f`, and `--force` are equivalent on `add`. Letters are case-sensitive and scoped to the command: `diff -s` shows statistics, while `diff -S` shows semantic changes. Run `rty <command> --help` for values and defaults. Help and version use the standard `-h` / `--help` and `-V` / `--version` forms.
+
+| Command | Shortcuts (letter → long option) |
+|---|---|
+| All commands | `g` → `--no-graph` (disable graph updates for this invocation) |
+| `add`, `graph update` | `f` → `--force` |
+| `status` / `check-ignore` | `i` → `--ignored` / `v` → `--verbose` |
+| `commit`, `stash`, `stash push` | `m` → `--message` |
+| `rm` | `c` → `--cached`, `r` → `--recursive` |
+| `branch` | `a` → `--all`, `r` → `--remote` |
+| `login` | `s` → `--server` |
+| `diff` | `c` → `--cached`, `a` → `--algorithm`, `u` → `--context`, `M` → `--find-renames`, `r` → `--rename-similarity`, `m` → `--minimal`, `w` → `--ignore-whitespace`, `S` → `--semantic` |
+| `diff` output | `f` → `--format`, `s` → `--stat`, `n` → `--numstat`, `j` → `--json`, `C` → `--color` |
+| `merge` | `a` → `--abort`, `s` → `--semantic-check`, `m` → `--allow-missing-graph` |
+| `blame` | `L` → `--line-range`, `f` → `--first-parent`, `s` → `--short`, `m` → `--show-message`, `w` → `--working-tree`, `j` → `--json` |
+| `stash show` | `p` → `--patch` |
+| `rebase` | `o` → `--onto`, `c` → `--continue`, `s` → `--skip`, `a` → `--abort`, `n` → `--dry-run`, `j` → `--json` |
+| `reset` | `r` → `--move-ref`, `i` → `--index`, `w` → `--worktree`, `s` → `--soft`, `m` → `--mixed`, `H` → `--hard` |
+| `reset`, `recover reset` | `n` → `--dry-run`, `j` → `--json`, `y` → `--yes` |
+| `fsck` | `d` → `--dangling`, `u` → `--unreachable`, `c` → `--connectivity-only`, `s` → `--strict`, `l` → `--lost-found`, `j` → `--json` |
+| `graph status` | `s` → `--stats`, `j` → `--json` |
+| `graph index` | `i` → `--no-ignore` |
+| `graph hook` | `c` → `--commit`, `f` → `--file`, `s` → `--stdin` |
+| `graph export`, `graph mcp` | `f` → `--format`, `n` → `--max-nodes`; export also accepts `e` → `--edges`, `E` → `--max-edges` |
+| `graph query neighborhood`, `graph query impact` | `d` → `--depth`, `n` → `--max-nodes`, `f` → `--format`, `p` → `--pick`, `a` → `--all` |
+| `graph query neighborhood` | `D` → `--direction`, `e` → `--edges` |
+| `graph query impact` | `s` → `--include-structural` |
+| `graph query overview` | `m` → `--max-modules`, `f` → `--format` |
+| `graph query callchain` | `F` → `--from`, `t` → `--to`, `d` → `--max-depth`, `p` → `--max-paths`, `f` → `--format` |
 
 ### Repository setup and inspection
+
+From inside a repository, both commands walk upward to find `.rusty`.
 
 | Command | Description |
 |---|---|
 | `rusty init` | Create `.rusty/` in the current directory, plus `.rusty/kg` with the default feature set. Refuses if already initialized. |
 | `rusty status` | Compare `HEAD`, the index, and the working tree. Shows staged, unstaged, untracked, and merge/conflict state. |
+| `rusty status --ignored` | Also show ignored paths and tracked files matching ignore rules. |
+| `rusty check-ignore -v <path>...` | Show the ignore rule and source file for matching paths. |
 | `rusty hash-object <file>` | Hash a file with SHA-256, store it as a blob, and print the hash. |
 | `rusty write-tree` | Convert the index into tree objects and print the root tree hash. |
 
@@ -446,6 +496,7 @@ Running `rusty` with no subcommand launches the TUI. Every command below is avai
 |---|---|
 | `rusty add <path>` | Stage a file or directory, or stage a deletion. |
 | `rusty add .` | Stage everything under the current directory, respecting `.rustyignore`. |
+| `rusty add --force <path>` | Stage an ignored file explicitly. |
 | `rusty rm --cached <path>` | Remove a path from the index while leaving the working-tree file untouched. |
 | `rusty commit -m "<message>"` | Create a commit from the index and advance the current branch. Completes an in-progress merge when conflicts are resolved. |
 | `rusty log` | Show up to five commits from `HEAD`, with merge markers and compact line-change stats. On a TTY, offers interactive commit search and optional per-commit change views. |
@@ -539,7 +590,19 @@ rusty merge feature/x --allow-missing-graph
 
 Rusty performs a three-way merge using a BFS common ancestor. It classifies conflicts as both-modified, modify-delete, both-added, and binary. Text conflicts are written with conflict markers and recorded in `MERGE_STATE`; binary conflicts keep “ours.” Resolve files, stage them, then commit.
 
-`rusty checkout` refuses to overwrite dirty tracked files or colliding untracked files. There is no stash command.
+`rusty checkout` refuses to overwrite dirty tracked files or colliding untracked files. Use `rusty stash` to save tracked changes before switching branches.
+
+### Blame, stash, and rebase
+
+| Command | Description |
+|---|---|
+| `rusty blame -L 10,20 <file> [rev]` | Show who last changed lines 10–20, defaulting to `HEAD`. |
+| `rusty stash push -m "Work in progress"` | Save staged and working-tree changes to tracked files. `rusty stash` also saves changes. |
+| `rusty stash list` / `rusty stash show -p` | List saved stashes or inspect the latest patch. |
+| `rusty stash apply` / `rusty stash pop` | Restore a stash; `pop` also removes it on success. |
+| `rusty stash drop` / `rusty stash clear` | Delete one stash or all stashes. |
+| `rusty rebase <upstream> --dry-run` | Preview the commits to replay. Omit `--dry-run` to start the rebase. |
+| `rusty rebase --continue` / `--skip` / `--abort` | Continue after resolving conflicts, skip a commit, or restore the original branch. |
 
 ### Reset and recovery
 
@@ -613,7 +676,7 @@ rusty recover reset --dry-run
 | Command | Description |
 |---|---|
 | `rusty graph init` | Create the graph store without touching VCS metadata. |
-| `rusty graph status [--stats]` | Report whether the store exists and is usable; `--stats` adds node/edge/file counts by kind. |
+| `rusty graph status [--stats] [--json]` | Report whether the store exists and is usable; `--stats` adds node/edge/file counts by kind. |
 | `rusty graph index [--no-ignore]` | Rebuild the graph from the current working tree. |
 | `rusty graph update [--force] <files...>` | Incrementally update one or more files. `--force` bypasses the content-hash gate. |
 | `rusty graph remove <files...>` | Remove files and their symbols from the graph. |
@@ -1106,28 +1169,24 @@ Rusty has three test surfaces: VCS unit/integration tests, knowledge-graph tests
 # All Rusty targets
 cargo test
 
-# With captured output
-cargo test -- --nocapture
-
-# Knowledge-graph crate
-cd kg && cargo test
+# Shared CLI and cross-command integration
+cargo test --lib
+cargo test --test cli
 
 # A specific module or test
 cargo test merge
 cargo test reset::tests
+
+# With captured output
+cargo test -- --nocapture
+
+# Knowledge-graph crate
+cargo test --manifest-path kg/Cargo.toml
 ```
-
-Current tree counts (they move as the project grows):
-
-| Suite | Tests |
-|---|---|
-| Inline `#[test]` in `src/` | 163 |
-| Integration tests in `tests/codegraph.rs` | 23 |
-| `kg/src` + `kg/tests` | 320 |
-| Total | **506** |
 
 The suites use `tempfile` for isolated repositories and stores. Coverage includes:
 
+- shared repository state and flag aliases across `rusty` and `rty`;
 - ignore-rule matching (root, nested, wildcard, directory);
 - tree entry-name rejection (traversal, separators);
 - merge conflict classification and state round-trips;
@@ -1333,7 +1392,8 @@ rusty/
 ├── LICENSE                    # MIT
 ├── Rusty Speed Crab Logo.png  # mascot
 ├── src/
-│   ├── main.rs                # CLI dispatch and default TUI
+│   ├── main.rs / bin/rty.rs   # rusty and rty entry points
+│   ├── lib.rs                 # shared CLI dispatch and default TUI
 │   ├── cli.rs                 # clap definitions for every command
 │   ├── repository.rs          # init and repo discovery
 │   ├── objects.rs             # hashing and blob storage
@@ -1359,6 +1419,7 @@ rusty/
 │   ├── kg_tokens/             # graph context/token benchmarks
 │   └── diff/                  # rusty diff vs git diff benchmark harness
 ├── tests/
+│   ├── cli.rs                 # rusty and rty interoperability
 │   ├── codegraph.rs           # graph integration tests
 │   ├── diff.rs                # CLI diff integration and parity tests
 │   └── ignore.rs              # ignore-rule integration tests
@@ -1380,7 +1441,7 @@ rusty/
 
 ### Suggested reading order
 
-1. `src/cli.rs` and `src/main.rs` — the command surface and dispatch.
+1. `src/cli.rs` and `src/lib.rs` — the command surface and shared dispatch.
 2. `src/repository.rs`, `src/objects.rs`, `src/tree.rs`, `src/commit.rs` — the object model.
 3. `src/state/` — locking, atomic writes, journals, recovery.
 4. `src/reset/` — the most safety-sensitive command.
@@ -1395,7 +1456,7 @@ rusty/
 
 1. Add a variant to `Commands` in `src/cli.rs`.
 2. Add a module and handler in `src/`.
-3. Dispatch it in `src/main.rs`.
+3. Dispatch it in `src/lib.rs` so both `rusty` and `rty` support it.
 4. Add unit tests in the module and an end-to-end case to `md/RUSTY_MANUAL_TESTING.md`.
 
 ### How to add a graph query
