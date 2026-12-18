@@ -10,7 +10,7 @@
 
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust&style=flat-square)](https://www.rust-lang.org/)
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-blue?style=flat-square)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg?style=flat-square)](./LICENSE)
+[![License: Permission required](https://img.shields.io/badge/License-Permission%20required-orange.svg?style=flat-square)](./LICENSE)
 [![TUI](https://img.shields.io/badge/TUI-Ratatui%200.30-purple?style=flat-square)](https://github.com/ratatui-org/ratatui)
 [![Storage](https://img.shields.io/badge/Graph-redb-9cf?style=flat-square)](https://github.com/cberner/redb)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2F%20JSON--RPC-ff69b4?style=flat-square)](https://modelcontextprotocol.io/)
@@ -302,6 +302,8 @@ rusty reset --worktree -- <paths>
 Rusty builds and runs on Linux, macOS, and Windows. The TUI is fully functional on Unix; stdout capture for the TUI's command console is Unix-specific, so non-Unix platforms run backend commands directly without capture. The remote client uses `reqwest` and does not depend on external tools.
 
 ### Install from source
+
+Obtain [written permission](#license) before cloning or using Rusty under the current terms.
 
 ```bash
 git clone https://github.com/DeepArnav1102/rusty.git
@@ -1389,7 +1391,7 @@ rusty graph status --stats
 rusty/
 ├── Cargo.toml                 # rusty package, default feature knowledge-graph
 ├── README.md                  # this document
-├── LICENSE                    # MIT
+├── LICENSE                    # written permission and usage terms
 ├── Rusty Speed Crab Logo.png  # mascot
 ├── src/
 │   ├── main.rs / bin/rty.rs   # rusty and rty entry points
@@ -1502,7 +1504,9 @@ Bug reports should include:
 
 ## License
 
-Rusty is released under the **MIT License**. See [`LICENSE`](./LICENSE).
+Rusty requires **prior written permission** to use, copy, modify, or redistribute its code or documentation. Permission does not allow you to use these materials as a blueprint for a clone. To request permission, contact the project maintainers through this repository and describe your intended use.
+
+See [`LICENSE`](./LICENSE) for the full terms. Earlier releases and separately licensed components such as [`kg`](./kg/Cargo.toml) retain their original licenses.
 
 
 ---
