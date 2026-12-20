@@ -2,7 +2,9 @@
 
 **Final verdict at `dcff087`: hold the release.** Both Rusty configurations passed. Standalone KG failed the same MCP lock-retry test in two full runs. The primary matrix recorded **921 passes, 1 failure and 0 ignored**. All six critical data-preservation, remote-integrity and credential findings were open at that commit. A passing failure-injection test also confirms that an interrupted graph rebuild can leave partial data marked fresh. See §9 for the results and §15 for release criteria.
 
-**Phase 0 follow-up (working tree):** [Phase 0 decisions and verification](PHASE_0_DECISIONS.md) records the implementation for P0-01 through P0-06, including the trade-offs and regression coverage. The source locations, test counts and findings below describe the audited commit unless explicitly marked as follow-up.
+**Phase 0 follow-up (`e411ed5`):** [Phase 0 decisions and verification](PHASE_0_DECISIONS.md) covers P0-01 through P0-06. Rusty passed 333 default and 248 graph-disabled tests. Standalone KG reproduced the baseline lock-retry failure.
+
+**Phase 1 follow-up:** [Repository reliability decisions and verification](PHASE_1_DECISIONS.md) covers the six Phase 1 goals in §14, including the new `rusty recover operation` command. The final matrix passed **986** tests: 350 Rusty default, 265 graph-disabled and 371 standalone KG, with no failures or ignored tests. The intermittent KG lock test passed this time; P2-55 and P1-44 remain open. The source locations, test counts and findings below describe the audited commit unless explicitly marked as follow-up.
 
 ## 1. Audit overview
 
@@ -907,7 +909,7 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 
 ### Phase 0 — Protect user data
 
-**Working-tree implementation:** [decisions, before/after comparisons, trade-offs and tests](PHASE_0_DECISIONS.md).
+**Implementation at `e411ed5`:** [decisions, before/after comparisons, trade-offs and tests](PHASE_0_DECISIONS.md).
 
 1. Prevent staged checkout loss.
 2. Protect every merge and rebase destination.
@@ -919,6 +921,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 **Completion criterion:** Ordinary operations and interrupted transfers cannot silently discard existing user work or publish unverified repository state.
 
 ### Phase 1 — Repository reliability
+
+**Implementation:** [decisions, commit points, recovery procedures and tests](PHASE_1_DECISIONS.md).
 
 1. Introduce shared repository mutation guards.
 2. Standardize atomic object and reference publication.

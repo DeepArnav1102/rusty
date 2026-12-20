@@ -19,7 +19,7 @@ pub fn serialize_index(index: &Index) -> Result<Vec<u8>> {
 /// An empty file is treated as a valid empty index by [`Index::load`], but it
 /// is still returned here so callers can back up the exact bytes they saw.
 pub fn read_index_bytes(repo_path: &Path) -> Result<Option<Vec<u8>>> {
-    let index_path = repo_path.join("index");
+    let index_path = crate::path_check::safe_join(repo_path, "index")?;
     match fs::read(&index_path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -50,7 +50,7 @@ pub fn checksum_bytes(bytes: Option<&[u8]>) -> Option<String> {
 /// and renaming over `index`.
 pub fn save_index_atomic(index: &Index, repo_path: &Path) -> Result<()> {
     let bytes = serialize_index(index)?;
-    write_bytes_atomic(&repo_path.join("index"), &bytes)
+    write_bytes_atomic(&crate::path_check::safe_join(repo_path, "index")?, &bytes)
 }
 
 /// Atomically replace `path` with `bytes`.

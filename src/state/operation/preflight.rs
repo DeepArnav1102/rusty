@@ -51,6 +51,7 @@ fn check_index(repo: &Repository, dir: &Path, journal: &OperationJournal) -> Res
         }
     }
     for path in &update.entries_to_remove {
+        crate::path_check::validate_worktree_path(path)?;
         if !paths.insert(path) {
             bail!("Conflicting index update for {path}");
         }
@@ -153,6 +154,11 @@ pub(super) fn validate(
     }
     check_index(repo, dir, journal)?;
     check_ref(repo, dir, journal, forward)?;
+    if forward && let Some(update) = &plan.index_update {
+        for (_, hash) in &update.entries_to_add_or_update {
+            crate::objects::verify(&repo.rusty_dir, "blobs", hash)?;
+        }
+    }
 
     let mut changes = BTreeMap::new();
     for change in &plan.worktree_changes {

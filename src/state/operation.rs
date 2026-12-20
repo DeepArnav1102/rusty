@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::index::Index;
 use crate::path_check::safe_join;
-use crate::reset::plan::{ChangeKind, IndexUpdatePlan, ResetDestinations, ResetPlan};
+use crate::reset::plan::{ChangeKind, ResetDestinations, ResetPlan};
 use crate::state::index::{
     checksum_bytes, fsync_dir_best_effort, parse_index_bytes, read_index_bytes, save_index_atomic,
     write_bytes_atomic,
@@ -139,6 +139,7 @@ pub fn active_journal_path(repo: &Repository) -> PathBuf {
     operations_dir(repo).join("active.json")
 }
 
+#[cfg(test)]
 pub fn ledger_path(repo: &Repository) -> PathBuf {
     repo.rusty_dir.join("ledger").join("operations.jsonl")
 }
@@ -364,7 +365,7 @@ pub fn restore_index(repo: &Repository, op_dir: &Path, backup: &IndexBackup) -> 
 
 /// Back up the previous last-reset recovery pointer, if any.
 pub fn backup_recovery_record(repo: &Repository, op_dir: &Path) -> Result<RecoveryBackup> {
-    let path = recovery_record_path(repo);
+    let path = recovery_record_path(repo)?;
 
     match fs::read(&path) {
         Ok(data) => {
@@ -389,7 +390,7 @@ pub fn restore_recovery_backup(
     op_dir: &Path,
     backup: &RecoveryBackup,
 ) -> Result<()> {
-    let path = recovery_record_path(repo);
+    let path = recovery_record_path(repo)?;
 
     if backup.existed {
         let rel = backup
@@ -563,21 +564,10 @@ pub fn build_planned_index(op_dir: &Path, journal: &OperationJournal) -> Result<
         Index::new()
     };
 
-    let mut index = base;
-    if let Some(IndexUpdatePlan {
-        entries_to_add_or_update,
-        entries_to_remove,
-    }) = &journal.plan.index_update
-    {
-        for (path, blob_hash) in entries_to_add_or_update {
-            index.add(path.clone(), blob_hash.clone());
-        }
-        for path in entries_to_remove {
-            index.remove(path);
-        }
+    match &journal.plan.index_update {
+        Some(update) => update.apply_to(base),
+        None => Ok(base),
     }
-
-    Ok(index)
 }
 
 /// Clear the active journal and operation directory after the ledger record
@@ -800,7 +790,7 @@ pub fn ledger_record_from_journal(
 }
 
 fn ledger_records(repo: &Repository) -> Result<Vec<serde_json::Value>> {
-    let path = ledger_path(repo);
+    let path = safe_join(&repo.rusty_dir, "ledger/operations.jsonl")?;
     let content = match fs::read_to_string(&path) {
         Ok(content) => content,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -852,7 +842,7 @@ pub fn append_ledger(repo: &Repository, record: &LedgerRecord) -> Result<()> {
         return Ok(());
     }
 
-    let path = ledger_path(repo);
+    let path = safe_join(&repo.rusty_dir, "ledger/operations.jsonl")?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create '{}'", parent.display()))?;
@@ -909,6 +899,9 @@ pub fn recover_if_needed(repo: &Repository) -> Result<Option<RecoveryOutcome>> {
     }
 
     let _lock = repo.lock_for_recovery()?;
+    if safe_join(&repo.rusty_dir, super::transaction::ACTIVE)?.try_exists()? {
+        bail!("Conflicting active journals; refusing automatic recovery");
+    }
 
     // Another process may have recovered while we waited for the lock.
     let Some(journal) = load_active_journal(repo)? else {
@@ -1153,6 +1146,23 @@ mod tests {
             },
             conflicts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn fsck_retains_staged_blob_from_interrupted_reset() {
+        let f = fixture();
+        let path = &f.repo.rusty_dir;
+        let staged = write_blob(path, b"only in index backup");
+        let mut index = Index::new();
+        index.add("file.txt".into(), staged.clone());
+        index.save(path).unwrap();
+        let journal = prepare_journal(&f.repo, &plan_for(&f, true, false), vec![]).unwrap();
+        write_journal(&f.repo, &journal).unwrap();
+        Index::new().save(path).unwrap();
+        let report = crate::fsck::run_fsck(path, &Default::default()).unwrap();
+        assert!(report.is_clean, "{:?}", report.problems);
+        assert_eq!(report.stats.unreachable_objects_count, 0);
+        assert!(active_journal_path(&f.repo).exists());
     }
 
     #[test]

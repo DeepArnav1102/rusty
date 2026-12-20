@@ -4,7 +4,7 @@
 
 Phase 0 gives each operation a point at which it must stop rather than guess. Checkout checks staged work before switching. Merge and rebase check the paths they will actually write. Fetch verifies the reachable object graph before publishing refs. Reset recovery checks its evidence before restoring anything. Authenticated requests check their destination before attaching credentials.
 
-The **before** columns describe the audited source at `dcff087`. The **after** columns describe the implementation in this working tree. The evidence below comes from regression tests in isolated repositories, with loopback servers for network tests.
+The **before** columns describe the audited source at `dcff087`. The **after** columns describe Phase 0 at `e411ed5`. The evidence below comes from regression tests in isolated repositories, with loopback servers for network tests. [Phase 1](PHASE_1_DECISIONS.md) extends these protections to multi-file publication and recovery.
 
 ## P0-01 — Refuse checkout when the index differs from HEAD
 
@@ -114,6 +114,8 @@ The **before** columns describe the audited source at `dcff087`. The **after** c
 **Evidence.** `src/auth.rs` tests normalization, port and scheme changes, lookalike hosts and loopback exceptions. `tests/phase0.rs` uses separate listeners to check mismatched push/fetch destinations and HTTP 307 redirects of both authenticated fetch and login. Implementation: `src/auth.rs`, `src/remote.rs`, `src/fetch.rs`, `src/push.rs`.
 
 ## Verification
+
+At `e411ed5` the default Rusty suite passed **333** tests and the graph-disabled suite passed **248**, including all seven Phase 0 CLI regressions in each configuration. Standalone KG passed **370** and failed **1**. There were no ignored tests. The failure was the same `Busy` error at `kg/tests/phase3_regressions.rs:411` in `mcp_query_retries_through_transient_writer_lock` as at `dcff087`.
 
 Run the suites sequentially from the repository root:
 
