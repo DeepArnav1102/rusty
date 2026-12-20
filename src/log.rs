@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
-use crate::commit::{get_commit, Commit};
+use crate::commit::{Commit, get_commit};
 use crate::repository::get_head_commit;
 use crate::tree::load_tree_files;
 
@@ -461,8 +461,7 @@ mod tests {
         write_commit(repo_path, "c6", "sixth", vec!["c5"]);
 
         let (entries, has_more) =
-            collect_matching_commits(repo_path, "c6", None, Some(DEFAULT_MAX_LOG_COMMITS))
-                .unwrap();
+            collect_matching_commits(repo_path, "c6", None, Some(DEFAULT_MAX_LOG_COMMITS)).unwrap();
 
         assert!(has_more);
         assert_eq!(entries.len(), 5);

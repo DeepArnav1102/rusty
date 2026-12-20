@@ -50,11 +50,7 @@ fn store_catch_up_progress(engine: &kg::Engine, plan: &CatchUpPlan) -> Result<()
     Ok(())
 }
 
-fn finish_catch_up(
-    engine: &kg::Engine,
-    target_commit: &str,
-    stale: bool,
-) -> Result<()> {
+fn finish_catch_up(engine: &kg::Engine, target_commit: &str, stale: bool) -> Result<()> {
     let mut batch = kg::WriteBatch::new();
     batch.set_meta(kg::META_LAST_COMMIT, target_commit);
     batch.set_meta(kg::META_GRAPH_STALE, if stale { "true" } else { "false" });
@@ -117,7 +113,10 @@ pub fn on_init(repo_root: &Path, config: &KgConfig) -> Result<()> {
 }
 
 pub(super) fn stale_sentinel_path(repo_root: &Path, config: &KgConfig) -> std::path::PathBuf {
-    config.engine_config().resolve_store_dir(repo_root).join("STALE")
+    config
+        .engine_config()
+        .resolve_store_dir(repo_root)
+        .join("STALE")
 }
 
 fn record_stale_sentinel(repo_root: &Path, config: &KgConfig) {
@@ -229,10 +228,7 @@ pub(crate) fn reconcile_to_commit_with_limit(
         return Ok(());
     }
 
-    let selected: BTreeSet<String> = pending
-        .into_iter()
-        .take(max_files_per_run)
-        .collect();
+    let selected: BTreeSet<String> = pending.into_iter().take(max_files_per_run).collect();
     let chunk_diff = changes::TreeDiff {
         deleted: diff
             .deleted
@@ -273,8 +269,8 @@ pub(crate) fn reconcile_to_commit_with_limit(
     if has_changes {
         // Deliberately omit `with_commit`: the cursor advances only when the
         // complete catch-up plan has been applied.
-        let request = kg::HookRequest::new(kg::VcsKind::Rusty, event)
-            .with_changes(change_set.changes);
+        let request =
+            kg::HookRequest::new(kg::VcsKind::Rusty, event).with_changes(change_set.changes);
         let report = engine.run_hook(&request)?;
         for failure in &report.failures {
             failed_paths.insert(failure.path.clone());
@@ -704,7 +700,9 @@ mod tests {
         fs::write(repo_path.join("config"), "{\n    \"remotes\": {}\n}\n").unwrap();
     }
 
-    fn create_gap_repo(new_files: usize) -> (tempfile::TempDir, std::path::PathBuf, String, String) {
+    fn create_gap_repo(
+        new_files: usize,
+    ) -> (tempfile::TempDir, std::path::PathBuf, String, String) {
         let dir = tempdir().unwrap();
         let repo_path = crate::repository::init_at(dir.path()).unwrap();
         write_and_stage(dir.path(), &repo_path, "src/base.rs", "pub fn alpha() {}\n");
@@ -736,14 +734,8 @@ mod tests {
         let config = KgConfig::default();
 
         // First invocation applies only the first chunk and stays stale.
-        reconcile_to_commit_with_limit(
-            &repo_path,
-            &second,
-            kg::HookEvent::PostCommit,
-            &config,
-            2,
-        )
-        .unwrap();
+        reconcile_to_commit_with_limit(&repo_path, &second, kg::HookEvent::PostCommit, &config, 2)
+            .unwrap();
         {
             let eng = engine(dir.path(), &config);
             assert_eq!(
@@ -765,11 +757,7 @@ mod tests {
         let mut calls = 1;
         loop {
             let eng = engine(dir.path(), &config);
-            let done = eng
-                .store()
-                .get_meta(CATCH_UP_META_KEY)
-                .unwrap()
-                .is_none();
+            let done = eng.store().get_meta(CATCH_UP_META_KEY).unwrap().is_none();
             drop(eng);
             if done {
                 break;

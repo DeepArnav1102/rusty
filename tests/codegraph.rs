@@ -1062,15 +1062,27 @@ mod graph_tests {
         assert_rusty_ok(repo.path(), &["commit", "-m", "base"], "rusty commit base");
 
         assert_rusty_ok(repo.path(), &["branch", "feature"], "rusty branch feature");
-        assert_rusty_ok(repo.path(), &["checkout", "feature"], "rusty checkout feature");
+        assert_rusty_ok(
+            repo.path(),
+            &["checkout", "feature"],
+            "rusty checkout feature",
+        );
         write_file(repo.path(), "src/lib.rs", "pub fn shared() -> i32 { 2 }\n");
         assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add feature");
-        assert_rusty_ok(repo.path(), &["commit", "-m", "feature"], "rusty commit feature");
+        assert_rusty_ok(
+            repo.path(),
+            &["commit", "-m", "feature"],
+            "rusty commit feature",
+        );
 
         assert_rusty_ok(repo.path(), &["checkout", "main"], "rusty checkout main");
         write_file(repo.path(), "src/lib.rs", "pub fn shared() -> i32 { 3 }\n");
         assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add master");
-        assert_rusty_ok(repo.path(), &["commit", "-m", "master"], "rusty commit master");
+        assert_rusty_ok(
+            repo.path(),
+            &["commit", "-m", "master"],
+            "rusty commit master",
+        );
 
         let out = run_rusty_output(
             repo.path(),
@@ -1121,21 +1133,25 @@ mod graph_tests {
         assert_rusty_ok(repo.path(), &["commit", "-m", "base"], "rusty commit base");
 
         assert_rusty_ok(repo.path(), &["branch", "feature"], "rusty branch feature");
-        assert_rusty_ok(repo.path(), &["checkout", "feature"], "rusty checkout feature");
+        assert_rusty_ok(
+            repo.path(),
+            &["checkout", "feature"],
+            "rusty checkout feature",
+        );
         write_file(
             repo.path(),
             "src/z_caller.rs",
             "pub fn run_on_theirs() { save(); }\n",
         );
         assert_rusty_ok(repo.path(), &["add", "src/z_caller.rs"], "rusty add caller");
-        assert_rusty_ok(repo.path(), &["commit", "-m", "feature"], "rusty commit feature");
+        assert_rusty_ok(
+            repo.path(),
+            &["commit", "-m", "feature"],
+            "rusty commit feature",
+        );
 
         assert_rusty_ok(repo.path(), &["checkout", "main"], "rusty checkout main");
-        write_file(
-            repo.path(),
-            "src/target.rs",
-            "pub fn save(_x: i32) {}\n",
-        );
+        write_file(repo.path(), "src/target.rs", "pub fn save(_x: i32) {}\n");
         assert_rusty_ok(repo.path(), &["add", "src/target.rs"], "rusty add main");
         assert_rusty_ok(repo.path(), &["commit", "-m", "main"], "rusty commit main");
 
@@ -1166,10 +1182,18 @@ mod graph_tests {
         assert_rusty_ok(repo.path(), &["commit", "-m", "base"], "rusty commit base");
 
         assert_rusty_ok(repo.path(), &["branch", "feature"], "rusty branch feature");
-        assert_rusty_ok(repo.path(), &["checkout", "feature"], "rusty checkout feature");
+        assert_rusty_ok(
+            repo.path(),
+            &["checkout", "feature"],
+            "rusty checkout feature",
+        );
         write_file(repo.path(), "src/target.rs", "pub fn other() {}\n");
         assert_rusty_ok(repo.path(), &["add", "src/target.rs"], "rusty add deletion");
-        assert_rusty_ok(repo.path(), &["commit", "-m", "feature"], "rusty commit feature");
+        assert_rusty_ok(
+            repo.path(),
+            &["commit", "-m", "feature"],
+            "rusty commit feature",
+        );
 
         assert_rusty_ok(repo.path(), &["checkout", "main"], "rusty checkout main");
         write_file(repo.path(), "src/main.rs", "pub fn run() { helper(); }\n");
@@ -1244,11 +1268,7 @@ mod graph_tests {
             "pub fn feature_fn() { load(); }\n",
         );
         assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add lib feature");
-        assert_rusty_ok(
-            repo.path(),
-            &["add", "src/feature.rs"],
-            "rusty add feature",
-        );
+        assert_rusty_ok(repo.path(), &["add", "src/feature.rs"], "rusty add feature");
         commit(repo.path(), "feature");
 
         assert_rusty_ok(repo.path(), &["checkout", "main"], "rusty checkout main");
@@ -1257,7 +1277,11 @@ mod graph_tests {
             "src/main.rs",
             "pub fn run() { load(); }\npub fn main() { run(); }\n",
         );
-        assert_rusty_ok(repo.path(), &["add", "src/main.rs"], "rusty add main change");
+        assert_rusty_ok(
+            repo.path(),
+            &["add", "src/main.rs"],
+            "rusty add main change",
+        );
         commit(repo.path(), "main advance");
 
         // Rebuild the same committed working tree in an isolated repository
@@ -1295,9 +1319,7 @@ mod graph_tests {
 
         let sorted_graph = |engine: &Engine| {
             let (mut nodes, mut edges) = engine.store().load_all().unwrap();
-            nodes.sort_by(|left, right| {
-                left.uri().as_str().cmp(right.uri().as_str())
-            });
+            nodes.sort_by(|left, right| left.uri().as_str().cmp(right.uri().as_str()));
             edges.sort_by(|left, right| {
                 (
                     left.source_uri().as_str(),
@@ -1318,7 +1340,9 @@ mod graph_tests {
         let fresh_query = fresh.query();
         assert_eq!(
             query.overview(kg::OverviewOptions::default()).unwrap(),
-            fresh_query.overview(kg::OverviewOptions::default()).unwrap()
+            fresh_query
+                .overview(kg::OverviewOptions::default())
+                .unwrap()
         );
         assert_eq!(
             query
@@ -1471,10 +1495,7 @@ mod graph_tests {
             "store_dir outside the repository must not be created"
         );
         assert!(
-            repo.path()
-                .join(STORE_DIR)
-                .join("graph.redb")
-                .is_file(),
+            repo.path().join(STORE_DIR).join("graph.redb").is_file(),
             "unsafe store_dir must fall back to .rusty/kg"
         );
         assert!(graph_has_symbol(repo.path(), "src/lib.rs", "safe_store"));
@@ -1554,10 +1575,26 @@ mod graph_tests {
         assert_eq!(report["token_queries"]["store_backed"], true);
         assert_eq!(report["token_queries"]["graph_loaded_after"], false);
         assert_eq!(report["token_queries"]["all_deterministic"], true);
-        assert_eq!(report["token_queries"]["all_expected_symbols_present"], true);
-        assert_eq!(report["token_queries"]["entries"].as_array().unwrap().len(), 16);
-        assert!(report["token_queries"]["total_oracle_raw_tokens"].as_u64().unwrap() > 0);
-        assert!(report["token_queries"]["total_kg_tokens_llm"].as_u64().unwrap() > 0);
+        assert_eq!(
+            report["token_queries"]["all_expected_symbols_present"],
+            true
+        );
+        assert_eq!(
+            report["token_queries"]["entries"].as_array().unwrap().len(),
+            16
+        );
+        assert!(
+            report["token_queries"]["total_oracle_raw_tokens"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            report["token_queries"]["total_kg_tokens_llm"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
         for metric in [
             "hook_1_file_ms",
             "hook_10_files_ms",
@@ -1600,6 +1637,121 @@ mod graph_tests {
             !repo.path().join("src/rust/mod_0.rs").exists(),
             "benchmark fixture must stay in its temporary directory"
         );
+    }
+
+    #[test]
+    fn f8_graph_bench_repo_mode_benchmarks_working_tree_without_mutating_it() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+        write_file(
+            repo.path(),
+            "src/lib.rs",
+            "pub fn bench_caller() { bench_target(); }\n",
+        );
+        write_file(
+            repo.path(),
+            "src/target.rs",
+            "pub fn bench_target() -> u32 { 42 }\n",
+        );
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+        assert_rusty_ok(repo.path(), &["add", "src/target.rs"], "rusty add");
+        commit(repo.path(), "base");
+        let before_cursor = last_commit(repo.path());
+        let graph_path = repo.path().join(STORE_DIR).join("graph.redb");
+        let before_bytes = fs::read(&graph_path).unwrap();
+
+        let out = run_rusty_output(
+            repo.path(),
+            &[
+                "graph",
+                "bench",
+                "--repo",
+                ".",
+                "--json",
+                "--iterations",
+                "2",
+                "--warmup",
+                "0",
+                "--chunk-size",
+                "16",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "graph bench --repo failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .expect("graph bench --repo --json must emit only valid JSON");
+        assert_eq!(report["schema_version"], 1);
+        let expected_name = repo.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(report["repo_name"], expected_name);
+        assert_eq!(report["source_files"], 2);
+        assert_eq!(report["indexed_files"], 2);
+        assert_eq!(report["source_files_match"], true);
+        assert!(report["repo_raw_bytes"].as_u64().unwrap() > 0);
+        assert!(report["repo_raw_tokens"].as_u64().unwrap() > 0);
+        assert!(report["graph_nodes"].as_u64().unwrap() > 0);
+        assert!(report["graph_edges"].as_u64().unwrap() > 0);
+        assert!(report["store_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(report["store_verified"], true);
+        assert_eq!(report["index_repository_ms"]["samples"], 2);
+        assert_eq!(report["index_repository_ms"]["ops_per_sample"], 1);
+        assert!(report["peak_rss_bytes"].is_u64() || report["peak_rss_bytes"].is_null());
+        assert_eq!(report["store_backed"], true);
+        assert_eq!(report["graph_loaded_after"], false);
+        assert_eq!(report["all_deterministic"], true);
+        assert_eq!(report["all_expected_content_present"], true);
+        assert_eq!(report["all_json_valid"], true);
+        assert_eq!(report["token_estimator"], "bytes_div_ceil_4");
+        assert!(report["total_oracle_raw_tokens"].as_u64().unwrap() > 0);
+        assert!(report["total_kg_tokens_llm"].as_u64().unwrap() > 0);
+        assert!(
+            report["task_targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|target| target["primary_uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.starts_with("sym://")))
+        );
+        let entries = report["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 16);
+        for entry in entries {
+            let queries = entry["queries"].as_u64().unwrap();
+            assert!(queries > 0);
+            assert!(entry["warm_query_render_ms"]["samples"].as_u64().unwrap() >= queries * 2);
+            assert!(
+                entry["cold_open_query_render_ms"]["samples"]
+                    .as_u64()
+                    .unwrap()
+                    >= queries * 2
+            );
+            assert_eq!(entry["warm_query_render_ms"]["ops_per_sample"], 1);
+            assert_eq!(entry["cold_open_query_render_ms"]["ops_per_sample"], 1);
+            assert!(
+                entry["warm_query_render_ms"]["p99_ms"].as_f64().unwrap()
+                    >= entry["warm_query_render_ms"]["p95_ms"].as_f64().unwrap()
+            );
+            assert!(
+                entry["cold_open_query_render_ms"]["p99_ms"]
+                    .as_f64()
+                    .unwrap()
+                    >= entry["cold_open_query_render_ms"]["p95_ms"]
+                        .as_f64()
+                        .unwrap()
+            );
+            assert!(entry["output_bytes"].as_u64().unwrap() > 0);
+            assert!(entry["estimated_tokens"].as_u64().unwrap() > 0);
+            assert!(entry["oracle_files"].as_u64().unwrap() > 0);
+            assert!(entry["oracle_raw_tokens"].as_u64().unwrap() > 0);
+            assert_eq!(entry["deterministic"], true);
+            assert_eq!(entry["expected_content_present"], true);
+            assert_eq!(entry["json_valid"], true);
+        }
+
+        assert_eq!(fs::read(&graph_path).unwrap(), before_bytes);
+        assert_eq!(last_commit(repo.path()), before_cursor);
     }
 
     #[test]
@@ -1666,11 +1818,7 @@ mod graph_tests {
 
         let rejected = run_rusty_output(
             repo.path(),
-            &[
-                common.as_slice(),
-                &["--baseline", baseline_arg.as_str()],
-            ]
-            .concat(),
+            &[common.as_slice(), &["--baseline", baseline_arg.as_str()]].concat(),
         );
         assert!(
             !rejected.status.success(),
