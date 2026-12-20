@@ -155,11 +155,7 @@ pub fn run_recover_reset(repo: &Repository, options: &RecoverOptions) -> Result<
     append_recovery_ledger(repo, &record)?;
 
     let kg_config = crate::codegraph::config::KgConfig::load(&repo.rusty_dir);
-    crate::codegraph::on_reset(
-        &repo.rusty_dir,
-        record.from_commit.as_deref(),
-        &kg_config,
-    )?;
+    crate::codegraph::on_reset(&repo.rusty_dir, record.from_commit.as_deref(), &kg_config)?;
 
     println!(
         "Restored {} to {} (was {}).",

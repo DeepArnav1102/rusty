@@ -242,9 +242,7 @@ pub fn symbols_in_tree_files_with_skipped(
     repo_name: &str,
 ) -> (BTreeMap<String, SymbolInfo>, Vec<String>) {
     let cache = SymbolParseCache::new();
-    symbols_in_tree_files_with_skipped_cached(
-        repo_path, files, paths, registry, repo_name, &cache,
-    )
+    symbols_in_tree_files_with_skipped_cached(repo_path, files, paths, registry, repo_name, &cache)
 }
 
 /// Compare the base and one side for a set of changed paths.
@@ -441,20 +439,10 @@ mod tests {
         .map(str::to_string)
         .collect();
 
-        let (first_symbols, first_skipped) = symbols_in_tree_files_with_skipped(
-            dir.path(),
-            &files,
-            &paths,
-            &registry,
-            "repo",
-        );
-        let (second_symbols, second_skipped) = symbols_in_tree_files_with_skipped(
-            dir.path(),
-            &files,
-            &paths,
-            &registry,
-            "repo",
-        );
+        let (first_symbols, first_skipped) =
+            symbols_in_tree_files_with_skipped(dir.path(), &files, &paths, &registry, "repo");
+        let (second_symbols, second_skipped) =
+            symbols_in_tree_files_with_skipped(dir.path(), &files, &paths, &registry, "repo");
 
         assert_eq!(first_symbols, second_symbols);
         assert_eq!(first_skipped, second_skipped);
@@ -507,13 +495,8 @@ mod tests {
         assert!(second_skipped.is_empty());
 
         // Without a cache the missing blob is reported as skipped.
-        let (uncached_symbols, uncached_skipped) = symbols_in_tree_files_with_skipped(
-            dir.path(),
-            &files,
-            &paths,
-            &registry,
-            "repo",
-        );
+        let (uncached_symbols, uncached_skipped) =
+            symbols_in_tree_files_with_skipped(dir.path(), &files, &paths, &registry, "repo");
         assert!(uncached_symbols.is_empty());
         assert_eq!(uncached_skipped, paths);
     }
@@ -601,8 +584,10 @@ mod tests {
             &cache,
         );
         assert!(skipped.is_empty());
-        assert!(other_repo
-            .values()
-            .all(|info| info.uri.starts_with("sym://other/")));
+        assert!(
+            other_repo
+                .values()
+                .all(|info| info.uri.starts_with("sym://other/"))
+        );
     }
 }

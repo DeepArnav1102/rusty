@@ -37,11 +37,14 @@ use std::path::{Path, PathBuf};
 
 /// Options for the isolated `rusty graph bench` harness.
 ///
-/// The harness always builds its own temporary fixture and never mutates the
-/// repository it is invoked from.
+/// The harness either builds its own temporary synthetic fixture or, when
+/// [`BenchOptions::repo`] is set, indexes that repository into an isolated
+/// temporary store. It never mutates the repository it is invoked from.
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
     pub json: bool,
+    /// When set, benchmark this repository read-only instead of a synthetic fixture.
+    pub repo: Option<PathBuf>,
     pub iterations: usize,
     pub files: usize,
     pub functions: usize,
@@ -68,6 +71,7 @@ impl Default for BenchOptions {
     fn default() -> Self {
         Self {
             json: false,
+            repo: None,
             iterations: 5,
             files: 1000,
             functions: 3,
@@ -150,11 +154,7 @@ pub fn on_reset(
 
 /// No-op when the `knowledge-graph` feature is compiled out.
 #[cfg(not(feature = "knowledge-graph"))]
-pub fn on_rebase(
-    _repo_path: &Path,
-    _target_hash: &str,
-    _config: &config::KgConfig,
-) -> Result<()> {
+pub fn on_rebase(_repo_path: &Path, _target_hash: &str, _config: &config::KgConfig) -> Result<()> {
     Ok(())
 }
 
@@ -172,11 +172,7 @@ pub fn on_cherry_pick(
 /// No-op when the `knowledge-graph` feature is compiled out.
 #[cfg(not(feature = "knowledge-graph"))]
 #[allow(dead_code)]
-pub fn on_tag(
-    _repo_path: &Path,
-    _target_hash: &str,
-    _config: &config::KgConfig,
-) -> Result<()> {
+pub fn on_tag(_repo_path: &Path, _target_hash: &str, _config: &config::KgConfig) -> Result<()> {
     Ok(())
 }
 
@@ -233,7 +229,9 @@ pub struct GraphStatusReport {
 }
 
 #[cfg(feature = "knowledge-graph")]
-pub(crate) fn status_report(repo_path: &Path) -> Result<Option<(GraphStatusReport, Option<kg::Engine>)>> {
+pub(crate) fn status_report(
+    repo_path: &Path,
+) -> Result<Option<(GraphStatusReport, Option<kg::Engine>)>> {
     let config = requested_config(repo_path);
     if !config.enabled {
         return Ok(None);
@@ -732,7 +730,10 @@ pub fn run_mcp(
 }
 
 #[cfg(feature = "knowledge-graph")]
-fn open_existing_readonly_engine(repo_path: &Path, config: &config::KgConfig) -> Result<kg::Engine> {
+fn open_existing_readonly_engine(
+    repo_path: &Path,
+    config: &config::KgConfig,
+) -> Result<kg::Engine> {
     let root = repo_root(repo_path);
     match kg::status_kg_repository_with_store(root, Some(&config.store_dir))? {
         kg::StatusOutcome::NotInitialized { .. } => {

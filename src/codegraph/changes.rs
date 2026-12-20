@@ -126,9 +126,8 @@ pub fn build_hook_changes_from_files(
     new_tree: &str,
     new_files: &BTreeMap<String, String>,
 ) -> Result<HookChangeSet> {
-    let mut changes = Vec::with_capacity(
-        diff.added.len() + diff.modified.len() + diff.deleted.len(),
-    );
+    let mut changes =
+        Vec::with_capacity(diff.added.len() + diff.modified.len() + diff.deleted.len());
     let mut skipped_non_utf8 = Vec::new();
 
     for path in &diff.deleted {
@@ -140,9 +139,9 @@ pub fn build_hook_changes_from_files(
             changes.push(kg::FileChange::added_with_content(path, ""));
             continue;
         }
-        let blob_hash = new_files
-            .get(path)
-            .ok_or_else(|| anyhow::anyhow!("missing blob for added path '{path}' in tree {new_tree}"))?;
+        let blob_hash = new_files.get(path).ok_or_else(|| {
+            anyhow::anyhow!("missing blob for added path '{path}' in tree {new_tree}")
+        })?;
         let bytes = crate::state::worktree::read_blob(repo_path, blob_hash)?;
         let Ok(content) = String::from_utf8(bytes) else {
             skipped_non_utf8.push(path.clone());
@@ -156,9 +155,9 @@ pub fn build_hook_changes_from_files(
             changes.push(kg::FileChange::modified(path));
             continue;
         }
-        let blob_hash = new_files
-            .get(path)
-            .ok_or_else(|| anyhow::anyhow!("missing blob for modified path '{path}' in tree {new_tree}"))?;
+        let blob_hash = new_files.get(path).ok_or_else(|| {
+            anyhow::anyhow!("missing blob for modified path '{path}' in tree {new_tree}")
+        })?;
         let bytes = crate::state::worktree::read_blob(repo_path, blob_hash)?;
         let Ok(content) = String::from_utf8(bytes) else {
             skipped_non_utf8.push(path.clone());

@@ -118,13 +118,8 @@ pub fn merge_precheck(
         }
 
         let live_engine = open_engine(root, config)?;
-        let live_matches_ours = live_engine
-            .store()
-            .last_commit()
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some(ours_hash);
+        let live_matches_ours =
+            live_engine.store().last_commit().ok().flatten().as_deref() == Some(ours_hash);
 
         if live_matches_ours {
             run_precheck(
@@ -266,12 +261,7 @@ pub fn on_merge_abort(repo_path: &Path, head_hash: &str, config: &KgConfig) -> R
     }
 
     guarded("merge abort", config.required, || {
-        super::hooks::reconcile_to_commit(
-            repo_path,
-            head_hash,
-            HookEvent::PostCheckout,
-            config,
-        )
+        super::hooks::reconcile_to_commit(repo_path, head_hash, HookEvent::PostCheckout, config)
     })?;
 
     Ok(())
@@ -1120,8 +1110,7 @@ mod tests {
         assert!(err.to_string().contains("unsafe object hash"));
 
         let (engine, scratch_dir) =
-            build_scratch_engine_for_commit(dir.path(), &repo_path, &commit_hash, &config)
-                .unwrap();
+            build_scratch_engine_for_commit(dir.path(), &repo_path, &commit_hash, &config).unwrap();
         let scratch_path = scratch_dir.path().to_path_buf();
         assert!(scratch_path.exists());
         drop(engine);
@@ -1144,7 +1133,8 @@ mod tests {
             "src/lib.rs",
             "pub fn save(x: u32) {}\n",
         );
-        let ours = crate::commit::create_commit(&repo_path, "ours modifies save".to_string()).unwrap();
+        let ours =
+            crate::commit::create_commit(&repo_path, "ours modifies save".to_string()).unwrap();
 
         crate::checkout::checkout(&repo_path, "feature").unwrap();
         write_and_stage(
@@ -1221,8 +1211,7 @@ mod tests {
 
         crate::checkout::checkout(&repo_path, "feature").unwrap();
         write_and_stage(dir.path(), &repo_path, "src/lib.rs", "pub fn two() {}\n");
-        let feature_head =
-            crate::commit::create_commit(&repo_path, "feature".to_string()).unwrap();
+        let feature_head = crate::commit::create_commit(&repo_path, "feature".to_string()).unwrap();
 
         crate::checkout::checkout(&repo_path, "main").unwrap();
         let config = KgConfig::default();
