@@ -70,20 +70,20 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
     let temp_path = temp_sibling(path);
 
+    // Never unlink a pre-existing sibling if exclusive creation fails.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .with_context(|| format!("Failed to create temporary file '{}'", temp_path.display()))?;
     let write_result = (|| -> Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .with_context(|| {
-                format!("Failed to create temporary file '{}'", temp_path.display())
-            })?;
         file.write_all(bytes)
             .with_context(|| format!("Failed to write temporary file '{}'", temp_path.display()))?;
         file.sync_all()
             .with_context(|| format!("Failed to fsync temporary file '{}'", temp_path.display()))?;
         Ok(())
     })();
+    drop(file);
 
     if let Err(e) = write_result {
         let _ = fs::remove_file(&temp_path);

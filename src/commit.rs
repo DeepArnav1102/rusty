@@ -64,10 +64,7 @@ pub fn get_commit(repo_path: &Path, commit_hash: &str) -> Result<Commit> {
     Ok(commit)
 }
 
-pub fn get_commit_details(
-    repo_path: &Path,
-    commit_hash: &str,
-) -> Result<(Commit, CommitMetadata)> {
+pub fn get_commit_details(repo_path: &Path, commit_hash: &str) -> Result<(Commit, CommitMetadata)> {
     crate::path_check::validate_object_hash(commit_hash)?;
     let commit_path = repo_path.join("objects").join("commits").join(commit_hash);
 
@@ -76,8 +73,11 @@ pub fn get_commit_details(
     }
 
     let data = fs::read(&commit_path)?;
+    parse_commit(&data, commit_hash)
+}
 
-    let legacy: LegacyCommit = serde_json::from_slice(&data)
+pub(crate) fn parse_commit(data: &[u8], commit_hash: &str) -> Result<(Commit, CommitMetadata)> {
+    let legacy: LegacyCommit = serde_json::from_slice(data)
         .with_context(|| format!("Invalid commit object {}", commit_hash))?;
 
     let mut parents = legacy.parents;

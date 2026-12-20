@@ -9,11 +9,10 @@ use crate::remote;
 use crate::tree::Tree;
 
 pub fn push(repo_path: &Path) -> Result<()> {
-    let creds = auth::require_auth()?;
+    let origin = remote::get_remote(repo_path, "origin")?;
+    let creds = auth::require_auth(&origin)?;
 
     println!("Authenticated as: {}", creds.email);
-
-    let origin = remote::get_remote(repo_path, "origin")?;
 
     let head_path = repo_path.join("HEAD");
     let head = fs::read_to_string(head_path)?;

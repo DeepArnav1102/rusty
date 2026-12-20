@@ -10,6 +10,9 @@ use crate::index::Index;
 use crate::objects;
 use crate::path_check::safe_join;
 use crate::repository::get_head_commit;
+use crate::state::worktree::{
+    check_destinations, restore_working_tree, write_blob_to_worktree, write_bytes_to_worktree,
+};
 use crate::tree::load_tree_files;
 
 // ============================================================================
@@ -128,6 +131,7 @@ pub fn read_merge_head(repo_path: &Path) -> Result<Option<String>> {
 // ============================================================================
 
 pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Result<()> {
+    let _lock = crate::state::lock::RepoLock::acquire(repo_path)?;
     // ------------------------------------------------------------
     // 0. Block if another merge is in progress
     // ------------------------------------------------------------
@@ -214,9 +218,9 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
 
         let target_files = load_tree_files(repo_path, &target_commit.tree)?;
 
-        check_untracked_overwrites(repo_path, &target_files)?;
+        check_destinations(repo_path, target_files.keys())?;
 
-        apply_tree(repo_path, &target_files)?;
+        restore_working_tree(repo_path, &target_files)?;
 
         let mut index = Index::new();
 
@@ -282,15 +286,23 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
     // 10. Prevent untracked files from being overwritten
     // ------------------------------------------------------------
 
-    let mut all_paths_to_write: BTreeMap<String, String> = plan.files.clone();
-
-    for conflict in &plan.conflicts {
-        if let Some(ours_hash) = ours_files.get(&conflict.path) {
-            all_paths_to_write.insert(conflict.path.clone(), ours_hash.clone());
-        }
+    check_destinations(
+        repo_path,
+        plan.files
+            .keys()
+            .chain(plan.conflicts.iter().map(|c| &c.path)),
+    )?;
+    for hash in plan
+        .files
+        .values()
+        .chain(plan.conflicts.iter().flat_map(|c| {
+            [ours_files.get(&c.path), theirs_files.get(&c.path)]
+                .into_iter()
+                .flatten()
+        }))
+    {
+        crate::state::worktree::blob_path(repo_path, hash)?;
     }
-
-    check_untracked_overwrites(repo_path, &all_paths_to_write)?;
 
     // ------------------------------------------------------------
     // 11. Write MERGE_HEAD
@@ -323,20 +335,7 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
 
     // Write clean merged files.
     for (path, blob_hash) in &plan.files {
-        let full_path = safe_join(&repo_root, path)?;
-
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let blob_path = repo_path.join("objects").join("blobs").join(blob_hash);
-
-        if !blob_path.exists() {
-            anyhow::bail!("Blob object not found: {}", blob_hash);
-        }
-
-        let data = fs::read(&blob_path)?;
-        fs::write(&full_path, data)?;
+        write_blob_to_worktree(repo_path, &repo_root, path, blob_hash, "merge", None)?;
     }
 
     // ------------------------------------------------------------
@@ -345,70 +344,31 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
 
     for conflict in &plan.conflicts {
         let path = &conflict.path;
-        let full_path = safe_join(&repo_root, path)?;
-
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
         match conflict.kind {
             MergeConflictKind::ModifyDelete => {
-                if let Some(ours_hash) = ours_files.get(path) {
-                    let blob_path = repo_path.join("objects").join("blobs").join(ours_hash);
-
-                    if blob_path.exists() {
-                        let data = fs::read(&blob_path)?;
-                        fs::write(&full_path, data)?;
-                    }
-                }
-
+                // The clean working file is already ours.
                 println!("CONFLICT (modify/delete): {}", path);
             }
 
             MergeConflictKind::DeleteModify => {
-                if let Some(theirs_hash) = theirs_files.get(path) {
-                    let blob_path = repo_path.join("objects").join("blobs").join(theirs_hash);
-
-                    if blob_path.exists() {
-                        let data = fs::read(&blob_path)?;
-                        fs::write(&full_path, data)?;
-                    }
-                }
+                write_blob_to_worktree(
+                    repo_path,
+                    &repo_root,
+                    path,
+                    &theirs_files[path],
+                    "merge",
+                    None,
+                )?;
 
                 println!("CONFLICT (delete/modify): {}", path);
             }
 
             MergeConflictKind::BothModified | MergeConflictKind::AddAdd => {
-                let ours_hash = ours_files.get(path);
-                let theirs_hash = theirs_files.get(path);
-
-                let ours_bytes = if let Some(h) = ours_hash {
-                    let bp = repo_path.join("objects").join("blobs").join(h);
-
-                    if bp.exists() {
-                        fs::read(&bp)?
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                };
-
-                let theirs_bytes = if let Some(h) = theirs_hash {
-                    let bp = repo_path.join("objects").join("blobs").join(h);
-
-                    if bp.exists() {
-                        fs::read(&bp)?
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                };
+                let ours_bytes = crate::state::worktree::read_blob(repo_path, &ours_files[path])?;
+                let theirs_bytes =
+                    crate::state::worktree::read_blob(repo_path, &theirs_files[path])?;
 
                 if is_binary(&ours_bytes) || is_binary(&theirs_bytes) {
-                    fs::write(&full_path, &ours_bytes)?;
-
                     println!("CONFLICT (binary): {}", path);
                 } else {
                     let ours_str = String::from_utf8_lossy(&ours_bytes);
@@ -420,7 +380,13 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
                         ours_str, theirs_str
                     );
 
-                    fs::write(&full_path, conflict_content.as_bytes())?;
+                    write_bytes_to_worktree(
+                        &repo_root,
+                        path,
+                        conflict_content.as_bytes(),
+                        "merge",
+                        None,
+                    )?;
 
                     println!("CONFLICT (content): {}", path);
                 }
@@ -497,6 +463,7 @@ pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Resul
 // ============================================================================
 
 pub fn merge_abort(repo_path: &Path) -> Result<()> {
+    let _lock = crate::state::lock::RepoLock::acquire(repo_path)?;
     if !is_merge_in_progress(repo_path) {
         println!("No merge in progress.");
         return Ok(());
@@ -510,6 +477,7 @@ pub fn merge_abort(repo_path: &Path) -> Result<()> {
 
     let head_files = load_tree_files(repo_path, &current_commit.tree)?;
 
+    check_destinations(repo_path, head_files.keys())?;
     restore_working_tree(repo_path, &head_files)?;
 
     let mut index = Index::new();
@@ -612,48 +580,6 @@ fn classify_conflict(
 
         _ => Ok(MergeConflictKind::BothModified),
     }
-}
-
-// ============================================================================
-// RESTORE WORKING TREE
-// ============================================================================
-
-fn restore_working_tree(repo_path: &Path, files: &BTreeMap<String, String>) -> Result<()> {
-    let repo_root = repo_path
-        .parent()
-        .context("Invalid repository path")?
-        .canonicalize()?;
-
-    let current_index = Index::load(repo_path)?;
-
-    for path in current_index.entries.keys() {
-        if !files.contains_key(path) {
-            let file_path = safe_join(&repo_root, path)?;
-
-            if file_path.exists() {
-                fs::remove_file(&file_path)?;
-            }
-        }
-    }
-
-    for (path, blob_hash) in files {
-        let file_path = safe_join(&repo_root, path)?;
-
-        if let Some(parent) = file_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let blob_path = repo_path.join("objects").join("blobs").join(blob_hash);
-
-        if !blob_path.exists() {
-            anyhow::bail!("Missing blob object {}", blob_hash);
-        }
-
-        let data = fs::read(&blob_path)?;
-        fs::write(&file_path, data)?;
-    }
-
-    Ok(())
 }
 
 // ============================================================================
@@ -802,7 +728,7 @@ fn ensure_clean_working_tree(repo_path: &Path, current_hash: &str) -> Result<()>
         .canonicalize()?;
 
     for (path, expected_hash) in &head_files {
-        let full_path = repo_root.join(path);
+        let full_path = safe_join(&repo_root, path)?;
 
         if !full_path.exists() {
             anyhow::bail!(
@@ -825,105 +751,6 @@ fn ensure_clean_working_tree(repo_path: &Path, current_hash: &str) -> Result<()>
                 path
             );
         }
-    }
-
-    Ok(())
-}
-
-// ============================================================================
-// UNTRACKED OVERWRITE CHECK
-// ============================================================================
-
-fn check_untracked_overwrites(
-    repo_path: &Path,
-    target_files: &BTreeMap<String, String>,
-) -> Result<()> {
-    let repo_root = repo_path
-        .parent()
-        .context("Invalid repository path")?
-        .canonicalize()?;
-
-    let index = Index::load(repo_path)?;
-
-    let head_files = match get_head_commit(repo_path)? {
-        Some(current_hash) => {
-            let commit = get_commit(repo_path, &current_hash)?;
-
-            load_tree_files(repo_path, &commit.tree)?
-        }
-
-        None => BTreeMap::new(),
-    };
-
-    for path in target_files.keys() {
-        if head_files.contains_key(path) {
-            continue;
-        }
-
-        if index.contains(path) {
-            continue;
-        }
-
-        let full_path = repo_root.join(path);
-
-        if full_path.exists() {
-            anyhow::bail!(
-                "Cannot merge: untracked file '{}' would be overwritten.",
-                path
-            );
-        }
-    }
-
-    Ok(())
-}
-
-// ============================================================================
-// APPLY TREE
-// ============================================================================
-
-fn apply_tree(repo_path: &Path, target_files: &BTreeMap<String, String>) -> Result<()> {
-    let repo_root = repo_path
-        .parent()
-        .context("Invalid repository path")?
-        .canonicalize()?;
-
-    let current_files = match get_head_commit(repo_path)? {
-        Some(current_hash) => {
-            let commit = get_commit(repo_path, &current_hash)?;
-
-            load_tree_files(repo_path, &commit.tree)?
-        }
-
-        None => BTreeMap::new(),
-    };
-
-    // Remove files that no longer exist in target.
-    for path in current_files.keys() {
-        if !target_files.contains_key(path) {
-            let full_path = safe_join(&repo_root, path)?;
-
-            if full_path.exists() {
-                fs::remove_file(&full_path)?;
-            }
-        }
-    }
-
-    // Write target files.
-    for (path, blob_hash) in target_files {
-        let full_path = safe_join(&repo_root, path)?;
-
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let blob_path = repo_path.join("objects").join("blobs").join(blob_hash);
-
-        if !blob_path.exists() {
-            anyhow::bail!("Blob object not found: {}", blob_hash);
-        }
-
-        let data = fs::read(&blob_path)?;
-        fs::write(&full_path, data)?;
     }
 
     Ok(())
