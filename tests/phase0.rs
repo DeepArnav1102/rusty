@@ -4,84 +4,14 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::time::Duration;
 
-struct Repo {
-    _temp: tempfile::TempDir,
-    root: PathBuf,
-    home: PathBuf,
-}
+#[path = "support/repo.rs"]
+mod fixture;
+use fixture::Repo;
 
 impl Repo {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("repo");
-        let home = temp.path().join("home");
-        fs::create_dir(&root).unwrap();
-        fs::create_dir_all(home.join(".rusty")).unwrap();
-        let repo = Self {
-            _temp: temp,
-            root,
-            home,
-        };
-        repo.run(&["init"]);
-        repo
-    }
-
-    fn command(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_rusty"))
-            .current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
-            .env("RUSTY_GLOBAL_IGNORE", "")
-            .env("RUSTY_KG", "0")
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    fn run(&self, args: &[&str]) {
-        let out = self.command(args);
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-
-    fn refuse(&self, args: &[&str], reason: &str) {
-        let out = self.command(args);
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && error.contains(reason),
-            "{args:?}: {error}"
-        );
-    }
-
-    fn put(&self, path: &str, data: impl AsRef<[u8]>) {
-        let path = self.root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, data).unwrap();
-    }
-
-    fn read(&self, path: &str) -> Vec<u8> {
-        fs::read(self.root.join(path)).unwrap()
-    }
-
-    fn stage(&self, path: &str, data: &str) {
-        self.put(path, data);
-        self.run(&["add", path]);
-    }
-
-    fn base(&self) {
-        self.stage("keep", "base");
-        self.stage("file", "base");
-        self.run(&["commit", "-m", "base"]);
-        self.run(&["branch", "topic"]);
-    }
-
     fn remote(&self, server: &str, destination: &str) {
         let creds = json!({"server":server,"email":"test@example.org","token":"test-secret"});
         fs::write(self.home.join(".rusty/credentials.json"), creds.to_string()).unwrap();

@@ -4,26 +4,30 @@ use std::fs;
 use std::path::Path;
 
 use crate::auth::Credentials;
+use crate::objects::ObjectType as Kind;
 use crate::path_check::{safe_join, validate_component, validate_object_hash};
 use crate::remote;
+#[cfg(test)]
 use crate::state::index::write_bytes_atomic;
 
 pub fn fetch(repo_path: &Path) -> Result<()> {
+    let lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    fetch_locked(repo_path, &lock)
+}
+
+pub(crate) fn fetch_locked(repo_path: &Path, _lock: &crate::state::lock::RepoLock) -> Result<()> {
     let origin = remote::get_remote(repo_path, "origin")?;
     let creds = crate::auth::require_auth(&origin)?;
-    let _lock = crate::state::lock::RepoLock::acquire(repo_path)?;
     println!("Fetching from {origin}...");
     let refs = remote::get_all_refs(&origin, &creds)?;
     let dir = safe_join(repo_path, "refs/remotes/origin")?;
 
     // Validate the entire advertisement and all destinations before publication.
-    let mut updates = Vec::new();
-    for (branch, tip) in &refs {
+    for branch in refs.keys() {
         let path = safe_join(repo_path, &format!("refs/remotes/origin/{branch}"))?;
         if path.try_exists()? && !path.is_file() {
             bail!("Invalid tracking ref destination for origin/{branch}");
         }
-        updates.push((branch, tip, path));
     }
     fetch_reachable(repo_path, &origin, &creds, refs.values())?;
 
@@ -45,18 +49,24 @@ pub fn fetch(repo_path: &Path) -> Result<()> {
                 .context("Invalid tracking ref name")?
                 .replace('\\', "/");
             if !refs.contains_key(&name) {
-                stale.push((name, path.to_owned()));
+                stale.push(name);
             }
         } else {
             bail!("Unsafe tracking ref: {}", path.display());
         }
     }
-    for (branch, tip, path) in updates {
-        write_bytes_atomic(&path, tip.as_bytes())?;
+    let mut tx = crate::state::transaction::Transaction::new(repo_path, "fetch refs");
+    for (branch, tip) in &refs {
+        tx.metadata(&format!("refs/remotes/origin/{branch}"), tip.as_bytes());
+    }
+    for branch in &stale {
+        tx.remove(&format!("refs/remotes/origin/{branch}"));
+    }
+    tx.commit()?;
+    for (branch, tip) in refs {
         println!("Updated origin/{branch} -> {}", &tip[..8]);
     }
-    for (branch, path) in stale {
-        fs::remove_file(path)?;
+    for branch in stale {
         println!("Pruned origin/{branch}");
     }
     for path in dirs {
@@ -66,23 +76,6 @@ pub fn fetch(repo_path: &Path) -> Result<()> {
     }
     println!("\nFetch complete.");
     Ok(())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Kind {
-    Commit,
-    Tree,
-    Blob,
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Commit => "commit",
-            Self::Tree => "tree",
-            Self::Blob => "blob",
-        }
-    }
 }
 
 // A cache hit saves a download, never a connectivity check. Deduplicate by
@@ -117,8 +110,8 @@ impl Traversal {
                 let mut names = HashSet::new();
                 for entry in tree.entries {
                     validate_component(&entry.name)?;
-                    if matches!(entry.name.as_str(), ".rusty" | ".git") || !names.insert(entry.name)
-                    {
+                    crate::path_check::validate_worktree_path(&entry.name)?;
+                    if !names.insert(entry.name) {
                         bail!("Unsafe or duplicate entry in tree {hash}");
                     }
                     let child = match entry.object_type.as_str() {
@@ -167,7 +160,7 @@ fn fetch_reachable<'a>(
             }
             for (hash, bytes) in remote::get_objects_batch(origin, name, &missing, creds)? {
                 walk.inspect(kind, &hash, &bytes)?;
-                write_bytes_atomic(&object_path(&hash)?, &bytes)?;
+                crate::objects::publish(repo, &format!("{name}s"), &bytes)?;
             }
             if !missing.is_empty() {
                 println!("  + downloaded {} {name} object(s)", missing.len());

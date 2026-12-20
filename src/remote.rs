@@ -16,7 +16,8 @@ const WIRE_ENCODING: &str = "base64";
 // ============================================================
 
 pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
-    let config_path = repo_path.join("config");
+    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    let config_path = crate::path_check::safe_join(repo_path, "config")?;
 
     let mut config = if config_path.exists() {
         let data = fs::read_to_string(&config_path)?;
@@ -37,7 +38,7 @@ pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
     config["remotes"][name] = json!(url.trim_end_matches('/'));
 
     let data = serde_json::to_string_pretty(&config)?;
-    fs::write(config_path, data)?;
+    crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
 
     println!("Added remote '{}' -> {}", name, url);
 
@@ -49,7 +50,7 @@ pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
 // ============================================================
 
 pub fn get_remote(repo_path: &Path, name: &str) -> Result<String> {
-    let config_path = repo_path.join("config");
+    let config_path = crate::path_check::safe_join(repo_path, "config")?;
 
     let data = fs::read_to_string(config_path)?;
     let config: serde_json::Value = serde_json::from_str(&data)?;
@@ -241,7 +242,7 @@ pub fn get_all_refs(origin: &str, creds: &Credentials) -> Result<BTreeMap<String
     let data: RefList = response.json().context("Malformed remote branch list")?;
     let mut refs = BTreeMap::new();
     for Branch { branch, hash } in data.branches {
-        crate::path_check::validate_ref_path(&branch)?;
+        crate::state::refs::validate_branch_ref(&format!("refs/heads/{branch}"))?;
         crate::path_check::validate_object_hash(&hash)?;
         if branch.trim() != branch || refs.insert(branch, hash).is_some() {
             anyhow::bail!("Invalid or duplicate remote branch");

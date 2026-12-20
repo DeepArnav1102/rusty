@@ -119,6 +119,7 @@ pub fn check_destinations<'a>(
 
 /// Restore working tree files to match `files`.
 /// Tracked files missing from `files` are removed.
+#[cfg(test)]
 pub fn restore_working_tree(repo_path: &Path, files: &BTreeMap<String, String>) -> Result<()> {
     let repo_root = repo_path
         .parent()
@@ -226,7 +227,7 @@ fn collect_files(current: &Path, rel_path: &str, files: &mut Vec<String>) -> Res
 /// using it as a path component.
 pub fn blob_path(repo_path: &Path, blob_hash: &str) -> Result<PathBuf> {
     validate_object_hash(blob_hash)?;
-    let path = repo_path.join("objects").join("blobs").join(blob_hash);
+    let path = safe_join(repo_path, &format!("objects/blobs/{blob_hash}"))?;
     if !path.is_file() {
         bail!("Missing blob object {}", blob_hash);
     }
@@ -236,7 +237,12 @@ pub fn blob_path(repo_path: &Path, blob_hash: &str) -> Result<PathBuf> {
 /// Read a blob from the object store.
 pub fn read_blob(repo_path: &Path, blob_hash: &str) -> Result<Vec<u8>> {
     let path = blob_path(repo_path, blob_hash)?;
-    fs::read(&path).with_context(|| format!("Missing or unreadable blob object {}", blob_hash))
+    let bytes = fs::read(&path)
+        .with_context(|| format!("Missing or unreadable blob object {}", blob_hash))?;
+    if objects::hash_bytes(&bytes) != blob_hash {
+        bail!("Corrupt blob object {blob_hash}");
+    }
+    Ok(bytes)
 }
 
 /// Write `blob_hash` to `rel_path` using a temporary sibling file and an atomic

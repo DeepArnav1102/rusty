@@ -573,6 +573,8 @@ pub enum GraphQueryCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum RecoverCommands {
+    /// Recover an interrupted VCS operation without undoing a completed reset
+    Operation,
     /// Inspect or restore the ref moved by the most recent completed reset
     Reset {
         /// Preview the recovery without changing the ref

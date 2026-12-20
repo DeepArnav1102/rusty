@@ -13,8 +13,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
 
-use crate::commit::get_commit;
-use crate::repository::get_head_commit;
+use crate::state::revision::resolve_revision;
 use crate::state::worktree::{blob_path, read_blob};
 use crate::tree::load_tree_files;
 
@@ -158,7 +157,11 @@ pub fn resolve_spec(spec: &str) -> Result<TreeSpec> {
         other => {
             // Branch names live under refs/heads/. Try that first for
             // non-hash-looking input, otherwise treat as a raw object hash.
-            if is_object_hash(other) {
+            if other.starts_with("refs/")
+                || other.starts_with("origin/")
+                || other.contains(['~', '^'])
+                || is_object_hash(other)
+            {
                 Ok(TreeSpec::Commit(other.to_string()))
             } else {
                 Ok(TreeSpec::Commit(format!("refs/heads/{other}")))
@@ -169,7 +172,7 @@ pub fn resolve_spec(spec: &str) -> Result<TreeSpec> {
 
 fn is_object_hash(s: &str) -> bool {
     let s = s.trim();
-    (s.len() == 40 || s.len() == 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+    (4..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Load a `Side` from a `TreeSpec`, resolving commits to their trees.
@@ -199,8 +202,7 @@ pub fn load_side(repo_path: &Path, spec: &TreeSpec) -> Result<Side> {
             Ok(Side::Worktree { files })
         }
         TreeSpec::Commit(spec) => {
-            let commit_hash = resolve_commit(repo_path, spec)?;
-            let commit = get_commit(repo_path, &commit_hash)?;
+            let commit = resolve_revision(repo_path, spec)?.commit;
             let files = load_tree_files(repo_path, &commit.tree)?;
             Ok(Side::Tree {
                 tree_hash: commit.tree,
@@ -254,24 +256,6 @@ fn collect_dir(
         }
     }
     Ok(())
-}
-
-/// Resolve a commit-ish (HEAD / branch / hash) to a commit object hash.
-fn resolve_commit(repo_path: &Path, spec: &str) -> Result<String> {
-    if spec == "HEAD" {
-        return get_head_commit(repo_path)?.context("HEAD is unborn; nothing to diff against");
-    }
-    // Try a branch ref first.
-    let branch_path = repo_path.join(spec);
-    if branch_path.is_file() {
-        let hash = std::fs::read_to_string(&branch_path)?;
-        let hash = hash.trim().to_string();
-        if !hash.is_empty() {
-            return Ok(hash);
-        }
-    }
-    // Otherwise treat as a raw object hash (commit or tree).
-    Ok(spec.to_string())
 }
 
 /// Changed paths between two sides: added, modified, deleted.

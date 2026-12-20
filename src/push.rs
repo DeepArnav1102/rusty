@@ -4,17 +4,17 @@ use std::fs;
 use std::path::Path;
 
 use crate::auth;
-use crate::commit::Commit;
 use crate::remote;
 use crate::tree::Tree;
 
 pub fn push(repo_path: &Path) -> Result<()> {
+    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
     let origin = remote::get_remote(repo_path, "origin")?;
     let creds = auth::require_auth(&origin)?;
 
     println!("Authenticated as: {}", creds.email);
 
-    let head_path = repo_path.join("HEAD");
+    let head_path = crate::path_check::safe_join(repo_path, "HEAD")?;
     let head = fs::read_to_string(head_path)?;
 
     let branch = head
@@ -22,7 +22,8 @@ pub fn push(repo_path: &Path) -> Result<()> {
         .context("Invalid HEAD file")?
         .trim();
 
-    let branch_path = repo_path.join(branch);
+    crate::state::refs::validate_branch_ref(branch)?;
+    let branch_path = crate::path_check::safe_join(repo_path, branch)?;
 
     if !branch_path.exists() {
         anyhow::bail!("No commits to push. Make a commit with `rusty commit -m \"...\"` first.");
@@ -115,10 +116,9 @@ fn collect_reachable_objects(
     visited: &mut HashSet<String>,
     collected: &mut Vec<(String, &'static str, std::path::PathBuf)>,
 ) -> Result<()> {
-    if visited.contains(hash) {
+    if !visited.insert(format!("{object_type}:{hash}")) {
         return Ok(());
     }
-    visited.insert(hash.to_string());
 
     let object_dir = match object_type {
         "blob" => "blobs",
@@ -127,10 +127,9 @@ fn collect_reachable_objects(
         _ => anyhow::bail!("Unknown object type: {}", object_type),
     };
 
-    let object_path = repo_path.join("objects").join(object_dir).join(hash);
-    if !object_path.exists() {
-        return Ok(());
-    }
+    crate::objects::verify(repo_path, object_dir, hash)?;
+    let object_path =
+        crate::path_check::safe_join(repo_path, &format!("objects/{object_dir}/{hash}"))?;
 
     collected.push((hash.to_string(), object_type, object_path.clone()));
 
@@ -138,7 +137,7 @@ fn collect_reachable_objects(
 
     match object_type {
         "commit" => {
-            let commit: Commit = serde_json::from_slice(&data)?;
+            let (commit, _) = crate::commit::parse_commit(&data, hash)?;
             collect_reachable_objects(repo_path, "tree", &commit.tree, visited, collected)?;
             for parent in &commit.parents {
                 collect_reachable_objects(repo_path, "commit", parent, visited, collected)?;
@@ -147,10 +146,10 @@ fn collect_reachable_objects(
         "tree" => {
             let tree: Tree = serde_json::from_slice(&data)?;
             for entry in tree.entries {
-                let entry_type = if entry.object_type == "blob" {
-                    "blob"
-                } else {
-                    "tree"
+                let entry_type = match entry.object_type.as_str() {
+                    "blob" => "blob",
+                    "tree" => "tree",
+                    _ => anyhow::bail!("Invalid tree entry type"),
                 };
                 collect_reachable_objects(
                     repo_path,
