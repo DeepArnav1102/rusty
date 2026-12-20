@@ -9,20 +9,21 @@
 //! validation checks, and it never writes an edge whose endpoints are absent
 //! from the post-write node set.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
 use redb::{Database, ReadTransaction, ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
-use crate::graph::MemoryGraph;
+use crate::graph::{GraphStats, MemoryGraph};
 use crate::model::{CodeEdge, CodeEntityNode, EdgeKind, SymbolUri};
 
 use super::error::StorageError;
 use super::schema::{
     self, FileIndex, META_LAST_COMMIT, META_REPO_NAME, META_SCHEMA_VERSION, STORAGE_SCHEMA_VERSION,
-    TABLE_EDGES, TABLE_FILE_INDEX, TABLE_META, TABLE_NODE_EDGES, TABLE_NODES,
+    TABLE_EDGES, TABLE_EDGE_FILES, TABLE_EDGE_ORDER, TABLE_EDGE_SOURCES, TABLE_EDGE_TARGETS,
+    TABLE_FILE_INDEX, TABLE_META, TABLE_NODE_EDGES, TABLE_NODES, TABLE_NODE_NAMES,
 };
 use super::transaction::{WriteBatch, WriteReport};
 
@@ -35,6 +36,33 @@ pub struct StoreReport {
     pub edges: usize,
     /// Number of distinct file index records.
     pub files: usize,
+}
+
+/// Raw versus encoded payload sizes for the persisted graph records.
+///
+/// Keys and index entries are excluded; this measures the record value codec
+/// (including `KGZ1` compression) so storage reduction can be benchmarked
+/// independently of `redb` page allocation and file preallocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct EncodingStats {
+    pub node_records: usize,
+    pub edge_records: usize,
+    pub file_index_records: usize,
+    pub total_records: usize,
+    pub raw_bytes: u64,
+    pub encoded_bytes: u64,
+    pub compressed_records: usize,
+}
+
+impl EncodingStats {
+    /// Ratio of encoded value bytes to raw codec bytes.
+    pub fn compression_ratio(&self) -> f64 {
+        if self.raw_bytes == 0 {
+            1.0
+        } else {
+            self.encoded_bytes as f64 / self.raw_bytes as f64
+        }
+    }
 }
 
 /// A persistent code knowledge graph.
@@ -165,8 +193,10 @@ impl GraphStore {
 
         let db = Database::open(path)?;
 
-        // Verify the store has the required tables by attempting to open them.
-        // This will fail with Table error if tables are missing.
+        // Verify the base tables exist before reading metadata/version. Newer
+        // secondary-index tables are checked after version compatibility so an
+        // older store reports SchemaTooOld and an unstamped store reports
+        // CorruptMetadata rather than a raw missing-table error.
         {
             let transaction = db.begin_read()?;
             let _ = transaction.open_table(TABLE_NODES)?;
@@ -229,6 +259,16 @@ impl GraphStore {
                 });
             }
             Some(_) => {}
+        }
+
+        {
+            let transaction = db.begin_read()?;
+            let _ = transaction.open_table(TABLE_NODE_EDGES)?;
+            let _ = transaction.open_table(TABLE_EDGE_SOURCES)?;
+            let _ = transaction.open_table(TABLE_EDGE_TARGETS)?;
+            let _ = transaction.open_table(TABLE_EDGE_FILES)?;
+            let _ = transaction.open_table(TABLE_EDGE_ORDER)?;
+            let _ = transaction.open_table(TABLE_NODE_NAMES)?;
         }
 
         Ok(Self { db })
@@ -350,6 +390,168 @@ impl GraphStore {
         }
     }
 
+    /// Read one edge by its primary edge key.
+    pub fn get_edge_by_key(&self, key: &str) -> Result<Option<CodeEdge>, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let table = transaction.open_table(TABLE_EDGES)?;
+        match table.get(key)? {
+            Some(value) => Ok(Some(schema::decode_edge(value.value())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Read all nodes matching an unqualified symbol name using the persistent
+    /// name index. Results are sorted by canonical URI.
+    pub fn nodes_by_name(&self, name: &str) -> Result<Vec<CodeEntityNode>, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let names = transaction.open_table(TABLE_NODE_NAMES)?;
+        let nodes = transaction.open_table(TABLE_NODES)?;
+        let mut uris = Vec::new();
+        for entry in names.range((name, "")..)? {
+            let (key, _) = entry?;
+            let (indexed_name, uri) = key.value();
+            if indexed_name != name {
+                break;
+            }
+            uris.push(uri.to_string());
+        }
+        uris.sort();
+        uris.dedup();
+        let mut result = Vec::with_capacity(uris.len());
+        for uri in uris {
+            let Some(value) = nodes.get(uri.as_str())? else {
+                return Err(StorageError::Integrity(format!(
+                    "node name index references missing node '{uri}'"
+                )));
+            };
+            result.push(schema::decode_node(value.value())?);
+        }
+        Ok(result)
+    }
+
+    /// All node URIs in key order without decoding node bodies.
+    pub fn all_node_uris(&self) -> Result<Vec<String>, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let nodes = transaction.open_table(TABLE_NODES)?;
+        let mut uris = Vec::with_capacity(nodes.len()? as usize);
+        for entry in nodes.iter()? {
+            let (key, _) = entry?;
+            uris.push(key.value().to_string());
+        }
+        Ok(uris)
+    }
+
+    /// Edges whose canonical source URI is `source`, ordered by edge key.
+    pub fn edges_from_source(&self, source: &SymbolUri) -> Result<Vec<CodeEdge>, StorageError> {
+        self.edge_index_lookup(TABLE_EDGE_SOURCES, source.as_str())
+    }
+
+    /// Edges whose canonical target URI is `target`, ordered by edge key.
+    pub fn edges_into_target(&self, target: &SymbolUri) -> Result<Vec<CodeEdge>, StorageError> {
+        self.edge_index_lookup(TABLE_EDGE_TARGETS, target.as_str())
+    }
+
+    /// Edges with at least one endpoint in `file_path`, deduplicated and
+    /// ordered by primary edge key.
+    pub fn edges_touching_file(&self, file_path: &str) -> Result<Vec<CodeEdge>, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let files = transaction.open_table(TABLE_EDGE_FILES)?;
+        let edges = transaction.open_table(TABLE_EDGES)?;
+        let mut keys = BTreeSet::new();
+        for entry in files.range((file_path, "")..)? {
+            let (key, _) = entry?;
+            let (indexed_file, edge_key) = key.value();
+            if indexed_file != file_path {
+                break;
+            }
+            keys.insert(edge_key.to_string());
+        }
+        let mut result = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(value) = edges.get(key.as_str())? else {
+                return Err(StorageError::Integrity(format!(
+                    "edge file index references missing edge '{key}'"
+                )));
+            };
+            result.push(schema::decode_edge(value.value())?);
+        }
+        Ok(result)
+    }
+
+    fn edge_index_lookup(
+        &self,
+        definition: redb::TableDefinition<(&str, &str), ()>,
+        uri: &str,
+    ) -> Result<Vec<CodeEdge>, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let index = transaction.open_table(definition)?;
+        let edges = transaction.open_table(TABLE_EDGES)?;
+        let mut keys = Vec::new();
+        for entry in index.range((uri, "")..)? {
+            let (key, _) = entry?;
+            let (indexed_uri, edge_key) = key.value();
+            if indexed_uri != uri {
+                break;
+            }
+            keys.push(edge_key.to_string());
+        }
+        keys.sort();
+        keys.dedup();
+        let mut result = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(value) = edges.get(key.as_str())? else {
+                return Err(StorageError::Integrity(format!(
+                    "edge index references missing edge '{key}'"
+                )));
+            };
+            result.push(schema::decode_edge(value.value())?);
+        }
+        Ok(result)
+    }
+
+    /// Visit every persisted node in URI order. The callback returns `false`
+    /// to stop early. Memory use stays bounded by one decoded record.
+    pub fn for_each_node(
+        &self,
+        mut visit: impl FnMut(CodeEntityNode) -> Result<bool, StorageError>,
+    ) -> Result<(), StorageError> {
+        let transaction = self.db.begin_read()?;
+        let table = transaction.open_table(TABLE_NODES)?;
+        for entry in table.iter()? {
+            let (_, value) = entry?;
+            let node = schema::decode_node(value.value())?;
+            if !visit(node)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Visit every persisted edge in deterministic export order
+    /// `(source, kind, target)`. The callback returns `false` to stop early.
+    pub fn for_each_edge_ordered(
+        &self,
+        mut visit: impl FnMut(CodeEdge) -> Result<bool, StorageError>,
+    ) -> Result<(), StorageError> {
+        let transaction = self.db.begin_read()?;
+        let order = transaction.open_table(TABLE_EDGE_ORDER)?;
+        let edges = transaction.open_table(TABLE_EDGES)?;
+        for entry in order.iter()? {
+            let (_, edge_key) = entry?;
+            let key = edge_key.value();
+            let Some(value) = edges.get(key)? else {
+                return Err(StorageError::Integrity(format!(
+                    "edge order index references missing edge '{key}'"
+                )));
+            };
+            let edge = schema::decode_edge(value.value())?;
+            if !visit(edge)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Read one edge by its identity.
     pub fn get_edge(
         &self,
@@ -414,6 +616,98 @@ impl GraphStore {
         let transaction = self.db.begin_read()?;
         let table = transaction.open_table(TABLE_EDGES)?;
         Ok(table.len()? as usize)
+    }
+
+    /// Compute graph statistics without materializing an in-memory graph.
+    ///
+    /// Results match [`MemoryGraph::stats`] while decoding one record at a
+    /// time from one consistent read snapshot.
+    pub fn stats(&self) -> Result<GraphStats, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let nodes_table = transaction.open_table(TABLE_NODES)?;
+        let edges_table = transaction.open_table(TABLE_EDGES)?;
+        let mut stats = GraphStats {
+            total_nodes: nodes_table.len()? as usize,
+            total_edges: edges_table.len()? as usize,
+            ..GraphStats::default()
+        };
+
+        let mut files = HashSet::new();
+        let mut nodes_by_kind: HashMap<&'static str, usize> = HashMap::new();
+        for entry in nodes_table.iter()? {
+            let (_, value) = entry?;
+            let node = schema::decode_node(value.value())?;
+            files.insert(node.file_path().to_string());
+            *nodes_by_kind.entry(node.kind().as_str()).or_default() += 1;
+            if node.kind().is_callable() {
+                stats.total_callables += 1;
+            }
+            if node.kind().is_type_definition() {
+                stats.total_types += 1;
+            }
+        }
+        stats.total_files = files.len();
+        stats.nodes_by_kind = nodes_by_kind
+            .into_iter()
+            .map(|(kind, count)| (kind.to_string(), count))
+            .collect();
+
+        let mut edges_by_kind: HashMap<&'static str, usize> = HashMap::new();
+        for entry in edges_table.iter()? {
+            let (_, value) = entry?;
+            let edge = schema::decode_edge(value.value())?;
+            *edges_by_kind.entry(edge.kind().as_str()).or_default() += 1;
+        }
+        stats.edges_by_kind = edges_by_kind
+            .into_iter()
+            .map(|(kind, count)| (kind.to_string(), count))
+            .collect();
+        Ok(stats)
+    }
+
+    /// Measure raw codec bytes versus encoded value bytes for graph records.
+    ///
+    /// This reads the compressed-record header when present and does not
+    /// decode records, so it is cheap enough for status/benchmark diagnostics.
+    pub fn encoding_stats(&self) -> Result<EncodingStats, StorageError> {
+        let transaction = self.db.begin_read()?;
+        let mut stats = EncodingStats::default();
+
+        let accumulate = |value: &[u8], stats: &mut EncodingStats| {
+            let encoded = value.len() as u64;
+            let (raw, compressed) = if value.len() >= 8 && &value[..4] == b"KGZ1" {
+                let original = u32::from_le_bytes([value[4], value[5], value[6], value[7]]) as u64;
+                (original, true)
+            } else {
+                (encoded, false)
+            };
+            stats.total_records += 1;
+            stats.raw_bytes += raw;
+            stats.encoded_bytes += encoded;
+            if compressed {
+                stats.compressed_records += 1;
+            }
+        };
+
+        let nodes = transaction.open_table(TABLE_NODES)?;
+        for entry in nodes.iter()? {
+            let (_, value) = entry?;
+            stats.node_records += 1;
+            accumulate(value.value(), &mut stats);
+        }
+        let edges = transaction.open_table(TABLE_EDGES)?;
+        for entry in edges.iter()? {
+            let (_, value) = entry?;
+            stats.edge_records += 1;
+            accumulate(value.value(), &mut stats);
+        }
+        let files = transaction.open_table(TABLE_FILE_INDEX)?;
+        for entry in files.iter()? {
+            let (_, value) = entry?;
+            stats.file_index_records += 1;
+            accumulate(value.value(), &mut stats);
+        }
+        Ok(stats)
     }
 
     /// Read a UTF-8 metadata value.
@@ -494,6 +788,7 @@ impl GraphStore {
 
         let node_table = transaction.open_table(TABLE_NODES)?;
         let mut node_files = BTreeMap::new();
+        let mut expected_node_names = BTreeSet::new();
         let mut node_count = 0usize;
         for entry in node_table.iter()? {
             let (key, value) = entry?;
@@ -505,6 +800,7 @@ impl GraphStore {
                     node.uri()
                 )));
             }
+            expected_node_names.insert((node.name().to_string(), node.uri().as_str().to_string()));
             if node_files
                 .insert(node.uri().clone(), node.file_path().to_string())
                 .is_some()
@@ -518,6 +814,11 @@ impl GraphStore {
         }
 
         let edge_table = transaction.open_table(TABLE_EDGES)?;
+        let mut expected_sources = BTreeSet::new();
+        let mut expected_targets = BTreeSet::new();
+        let mut expected_files = BTreeSet::new();
+        let mut expected_order = BTreeSet::new();
+        let mut expected_node_edges = BTreeSet::new();
         let mut edge_count = 0usize;
         for entry in edge_table.iter()? {
             let (key, value) = entry?;
@@ -542,6 +843,22 @@ impl GraphStore {
                     "edge target '{}' is not stored",
                     edge.target_uri()
                 )));
+            }
+            let key_text = expected.clone();
+            let source = edge.source_uri();
+            let target = edge.target_uri();
+            expected_sources.insert((source.as_str().to_string(), key_text.clone()));
+            expected_targets.insert((target.as_str().to_string(), key_text.clone()));
+            expected_node_edges.insert((source.as_str().to_string(), key_text.clone()));
+            expected_node_edges.insert((target.as_str().to_string(), key_text.clone()));
+            expected_order.insert((
+                schema::edge_order_key(source, edge.kind(), target),
+                key_text.clone(),
+            ));
+            for uri in [source, target] {
+                if let Ok(parsed) = uri.parse() {
+                    expected_files.insert((parsed.file_path, key_text.clone()));
+                }
             }
             edge_count += 1;
         }
@@ -600,12 +917,78 @@ impl GraphStore {
             )));
         }
 
+        verify_pair_index(&transaction, TABLE_NODE_NAMES, "node name", &expected_node_names)?;
+        verify_pair_index(
+            &transaction,
+            TABLE_NODE_EDGES,
+            "node edge",
+            &expected_node_edges,
+        )?;
+        verify_pair_index(
+            &transaction,
+            TABLE_EDGE_SOURCES,
+            "edge source",
+            &expected_sources,
+        )?;
+        verify_pair_index(
+            &transaction,
+            TABLE_EDGE_TARGETS,
+            "edge target",
+            &expected_targets,
+        )?;
+        verify_pair_index(&transaction, TABLE_EDGE_FILES, "edge file", &expected_files)?;
+        verify_string_index(&transaction, TABLE_EDGE_ORDER, "edge order", &expected_order)?;
+
         Ok(StoreReport {
             nodes: node_count,
             edges: edge_count,
             files,
         })
     }
+}
+
+fn verify_pair_index(
+    transaction: &ReadTransaction,
+    definition: redb::TableDefinition<(&str, &str), ()>,
+    label: &str,
+    expected: &BTreeSet<(String, String)>,
+) -> Result<(), StorageError> {
+    let table = transaction.open_table(definition)?;
+    let mut actual = BTreeSet::new();
+    for entry in table.iter()? {
+        let (key, _) = entry?;
+        actual.insert((key.value().0.to_string(), key.value().1.to_string()));
+    }
+    if &actual != expected {
+        return Err(StorageError::Integrity(format!(
+            "{label} index does not match the stored graph (expected {} entries, found {})",
+            expected.len(),
+            actual.len()
+        )));
+    }
+    Ok(())
+}
+
+fn verify_string_index(
+    transaction: &ReadTransaction,
+    definition: redb::TableDefinition<&str, &str>,
+    label: &str,
+    expected: &BTreeSet<(String, String)>,
+) -> Result<(), StorageError> {
+    let table = transaction.open_table(definition)?;
+    let mut actual = BTreeSet::new();
+    for entry in table.iter()? {
+        let (key, value) = entry?;
+        actual.insert((key.value().to_string(), value.value().to_string()));
+    }
+    if &actual != expected {
+        return Err(StorageError::Integrity(format!(
+            "{label} index does not match the stored graph (expected {} entries, found {})",
+            expected.len(),
+            actual.len()
+        )));
+    }
+    Ok(())
 }
 
 fn read_nodes(transaction: &ReadTransaction) -> Result<Vec<CodeEntityNode>, StorageError> {
@@ -655,6 +1038,11 @@ fn create_tables(transaction: &WriteTransaction) -> Result<(), StorageError> {
     let _ = transaction.open_table(TABLE_NODES)?;
     let _ = transaction.open_table(TABLE_EDGES)?;
     let _ = transaction.open_table(TABLE_NODE_EDGES)?;
+    let _ = transaction.open_table(TABLE_EDGE_SOURCES)?;
+    let _ = transaction.open_table(TABLE_EDGE_TARGETS)?;
+    let _ = transaction.open_table(TABLE_EDGE_FILES)?;
+    let _ = transaction.open_table(TABLE_EDGE_ORDER)?;
+    let _ = transaction.open_table(TABLE_NODE_NAMES)?;
     let _ = transaction.open_table(TABLE_FILE_INDEX)?;
     let _ = transaction.open_table(TABLE_META)?;
     Ok(())
@@ -705,6 +1093,10 @@ fn migrate(transaction: &WriteTransaction, from: u32) -> Result<(), StorageError
                 backfill_node_edges(transaction)?;
                 version = 2;
             }
+            2 => {
+                backfill_v3_indices(transaction)?;
+                version = 3;
+            }
             _ => return Err(StorageError::MissingMigration { from: version }),
         }
     }
@@ -720,6 +1112,44 @@ fn backfill_node_edges(transaction: &WriteTransaction) -> Result<(), StorageErro
         let key_str = key.value();
         node_edge_table.insert((edge.source_uri().as_str(), key_str), ())?;
         node_edge_table.insert((edge.target_uri().as_str(), key_str), ())?;
+    }
+    Ok(())
+}
+
+fn backfill_v3_indices(transaction: &WriteTransaction) -> Result<(), StorageError> {
+    {
+        let node_table = transaction.open_table(TABLE_NODES)?;
+        let mut name_table = transaction.open_table(TABLE_NODE_NAMES)?;
+        for entry in node_table.iter()? {
+            let (key, value) = entry?;
+            let node = schema::decode_node(value.value())?;
+            let uri = key.value();
+            name_table.insert((node.name(), uri), ())?;
+        }
+    }
+
+    let edge_table = transaction.open_table(TABLE_EDGES)?;
+    let mut source_table = transaction.open_table(TABLE_EDGE_SOURCES)?;
+    let mut target_table = transaction.open_table(TABLE_EDGE_TARGETS)?;
+    let mut file_table = transaction.open_table(TABLE_EDGE_FILES)?;
+    let mut order_table = transaction.open_table(TABLE_EDGE_ORDER)?;
+    for entry in edge_table.iter()? {
+        let (key, value) = entry?;
+        let edge = schema::decode_edge(value.value())?;
+        let key_str = key.value();
+        let source = edge.source_uri();
+        let target = edge.target_uri();
+        source_table.insert((source.as_str(), key_str), ())?;
+        target_table.insert((target.as_str(), key_str), ())?;
+        order_table.insert(
+            schema::edge_order_key(source, edge.kind(), target).as_str(),
+            key_str,
+        )?;
+        for uri in [source, target] {
+            if let Ok(parsed) = uri.parse() {
+                file_table.insert((parsed.file_path.as_str(), key_str), ())?;
+            }
+        }
     }
     Ok(())
 }
@@ -1291,5 +1721,245 @@ mod tests {
         assert_eq!(report.nodes_removed, 1);
         assert_eq!(report.edges_removed, 1);
         assert_eq!(migrated.edge_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn test_v2_to_v3_migration_backfills_all_secondary_indices() {
+        let (directory, store) = store();
+        let alpha = node("src/a.rs", "alpha", NodeKind::Function);
+        let beta = node("src/a.rs", "beta", NodeKind::Function);
+        let gamma = node("src/b.rs", "gamma", NodeKind::Function);
+        let calls = edge(&alpha, &gamma);
+        let imports = CodeEdge::new(beta.uri().clone(), gamma.uri().clone(), EdgeKind::Imports);
+
+        store
+            .save_batch(
+                &[alpha.clone(), beta.clone(), gamma.clone()],
+                &[calls.clone(), imports.clone()],
+            )
+            .unwrap();
+
+        // Simulate a v2 store with the v3 index tables empty.
+        {
+            let tx = store.db.begin_write().unwrap();
+            let mut sources = tx.open_table(TABLE_EDGE_SOURCES).unwrap();
+            let keys: Vec<(String, String)> = sources
+                .iter()
+                .unwrap()
+                .map(|entry| {
+                    let (k, _) = entry.unwrap();
+                    (k.value().0.to_string(), k.value().1.to_string())
+                })
+                .collect();
+            for (a, b) in keys {
+                sources.remove((a.as_str(), b.as_str())).unwrap();
+            }
+            drop(sources);
+
+            let mut targets = tx.open_table(TABLE_EDGE_TARGETS).unwrap();
+            let keys: Vec<(String, String)> = targets
+                .iter()
+                .unwrap()
+                .map(|entry| {
+                    let (k, _) = entry.unwrap();
+                    (k.value().0.to_string(), k.value().1.to_string())
+                })
+                .collect();
+            for (a, b) in keys {
+                targets.remove((a.as_str(), b.as_str())).unwrap();
+            }
+            drop(targets);
+
+            let mut files = tx.open_table(TABLE_EDGE_FILES).unwrap();
+            let keys: Vec<(String, String)> = files
+                .iter()
+                .unwrap()
+                .map(|entry| {
+                    let (k, _) = entry.unwrap();
+                    (k.value().0.to_string(), k.value().1.to_string())
+                })
+                .collect();
+            for (a, b) in keys {
+                files.remove((a.as_str(), b.as_str())).unwrap();
+            }
+            drop(files);
+
+            let mut order = tx.open_table(TABLE_EDGE_ORDER).unwrap();
+            let keys: Vec<String> = order
+                .iter()
+                .unwrap()
+                .map(|entry| entry.unwrap().0.value().to_string())
+                .collect();
+            for key in keys {
+                order.remove(key.as_str()).unwrap();
+            }
+            drop(order);
+
+            let mut names = tx.open_table(TABLE_NODE_NAMES).unwrap();
+            let keys: Vec<(String, String)> = names
+                .iter()
+                .unwrap()
+                .map(|entry| {
+                    let (k, _) = entry.unwrap();
+                    (k.value().0.to_string(), k.value().1.to_string())
+                })
+                .collect();
+            for (a, b) in keys {
+                names.remove((a.as_str(), b.as_str())).unwrap();
+            }
+            drop(names);
+
+            tx.open_table(TABLE_META)
+                .unwrap()
+                .insert(META_SCHEMA_VERSION, "2".as_bytes())
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        drop(store);
+
+        let migrated = GraphStore::open(directory.path().join("graph.redb")).unwrap();
+        assert_eq!(migrated.schema_version().unwrap(), STORAGE_SCHEMA_VERSION);
+        assert_eq!(migrated.verify().unwrap().edges, 2);
+        assert_eq!(migrated.edges_from_source(alpha.uri()).unwrap(), vec![calls.clone()]);
+        assert_eq!(migrated.edges_from_source(beta.uri()).unwrap(), vec![imports.clone()]);
+        assert_eq!(
+            migrated.edges_into_target(gamma.uri()).unwrap().len(),
+            2
+        );
+        assert_eq!(migrated.edges_touching_file("src/a.rs").unwrap().len(), 2);
+        assert_eq!(
+            migrated.nodes_by_name("alpha").unwrap(),
+            vec![alpha]
+        );
+        assert_eq!(migrated.nodes_by_name("gamma").unwrap(), vec![gamma]);
+    }
+
+    #[test]
+    fn test_secondary_index_lookups_match_full_scan() {
+        let (_directory, store) = store();
+        let alpha = node("src/a.rs", "alpha", NodeKind::Function);
+        let beta = node("src/a.rs", "beta", NodeKind::Function);
+        let gamma = node("src/b.rs", "gamma", NodeKind::Function);
+        let delta = node("src/c.rs", "delta", NodeKind::Function);
+        let edges = vec![
+            edge(&alpha, &gamma),
+            CodeEdge::new(alpha.uri().clone(), gamma.uri().clone(), EdgeKind::Imports),
+            CodeEdge::new(beta.uri().clone(), alpha.uri().clone(), EdgeKind::Calls),
+            CodeEdge::new(gamma.uri().clone(), delta.uri().clone(), EdgeKind::Calls),
+        ];
+        store
+            .save_batch(
+                &[alpha.clone(), beta.clone(), gamma.clone(), delta.clone()],
+                &edges,
+            )
+            .unwrap();
+
+        let (all_nodes, all_edges) = store.load_all().unwrap();
+
+        for node in &all_nodes {
+            let mut expected: Vec<_> = all_nodes
+                .iter()
+                .filter(|candidate| candidate.name() == node.name())
+                .cloned()
+                .collect();
+            expected.sort_by(|a, b| a.uri().cmp(b.uri()));
+            assert_eq!(store.nodes_by_name(node.name()).unwrap(), expected);
+        }
+
+        for node in &all_nodes {
+            let uri = node.uri();
+            let mut expected_from: Vec<_> = all_edges
+                .iter()
+                .filter(|edge| edge.source_uri() == uri)
+                .cloned()
+                .collect();
+            expected_from.sort_by_key(|edge| {
+                schema::edge_key(edge.source_uri(), edge.target_uri(), edge.kind())
+            });
+            assert_eq!(store.edges_from_source(uri).unwrap(), expected_from);
+
+            let mut expected_into: Vec<_> = all_edges
+                .iter()
+                .filter(|edge| edge.target_uri() == uri)
+                .cloned()
+                .collect();
+            expected_into.sort_by_key(|edge| {
+                schema::edge_key(edge.source_uri(), edge.target_uri(), edge.kind())
+            });
+            assert_eq!(store.edges_into_target(uri).unwrap(), expected_into);
+        }
+
+        for file in ["src/a.rs", "src/b.rs", "src/c.rs", "src/missing.rs"] {
+            let mut expected: Vec<_> = all_edges
+                .iter()
+                .filter(|edge| {
+                    edge.source_uri()
+                        .parse()
+                        .map(|parsed| parsed.file_path == file)
+                        .unwrap_or(false)
+                        || edge
+                            .target_uri()
+                            .parse()
+                            .map(|parsed| parsed.file_path == file)
+                            .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            expected.sort_by_key(|edge| {
+                schema::edge_key(edge.source_uri(), edge.target_uri(), edge.kind())
+            });
+            expected.dedup();
+            assert_eq!(store.edges_touching_file(file).unwrap(), expected);
+        }
+
+        let mut streamed_edges = Vec::new();
+        store
+            .for_each_edge_ordered(|edge| {
+                streamed_edges.push(edge);
+                Ok(true)
+            })
+            .unwrap();
+        let mut expected_order = all_edges.clone();
+        expected_order.sort_by(|a, b| {
+            schema::edge_order_key(a.source_uri(), a.kind(), a.target_uri()).cmp(
+                &schema::edge_order_key(b.source_uri(), b.kind(), b.target_uri()),
+            )
+        });
+        assert_eq!(streamed_edges, expected_order);
+
+        let mut streamed_uris = Vec::new();
+        store
+            .for_each_node(|node| {
+                streamed_uris.push(node.uri().to_string());
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(streamed_uris, store.all_node_uris().unwrap());
+    }
+
+    #[test]
+    fn test_node_replacement_and_removal_clean_name_index() {
+        let (_directory, store) = store();
+        let original = node("src/a.rs", "alpha", NodeKind::Function);
+        store.save_batch(std::slice::from_ref(&original), &[]).unwrap();
+        assert_eq!(store.nodes_by_name("alpha").unwrap(), vec![original.clone()]);
+
+        let updated = original.clone().with_signature("fn alpha(x: u32)");
+        store
+            .save_batch(std::slice::from_ref(&updated), &[])
+            .unwrap();
+        assert_eq!(store.nodes_by_name("alpha").unwrap(), vec![updated]);
+
+        let beta = node("src/a.rs", "beta", NodeKind::Function);
+        store.save_batch(std::slice::from_ref(&beta), &[]).unwrap();
+        assert_eq!(store.nodes_by_name("beta").unwrap(), vec![beta.clone()]);
+        assert_eq!(store.verify().unwrap().nodes, 2);
+
+        let mut batch = WriteBatch::new();
+        batch.remove_file("src/a.rs");
+        store.write_batch(&batch).unwrap();
+        assert!(store.nodes_by_name("alpha").unwrap().is_empty());
+        assert!(store.nodes_by_name("beta").unwrap().is_empty());
+        assert_eq!(store.verify().unwrap(), StoreReport::default());
     }
 }

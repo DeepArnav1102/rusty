@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 use crate::codegraph::SemanticCheck;
 use crate::diff::differ::DiffAlgorithm;
@@ -410,6 +411,55 @@ pub enum GraphCommands {
         /// Default tool output format
         #[arg(short, long, visible_alias = "f", value_enum, default_value_t = GraphMcpFormat::Llm)]
         format: GraphMcpFormat,
+    },
+    /// Measure hook, query, export, rebuild, index, encoding, and parse-cache
+    /// performance on an isolated synthetic fixture
+    Bench {
+        /// Emit machine-readable JSON
+        #[arg(short, long, visible_alias = "j")]
+        json: bool,
+        /// Measured samples per operation (default: 5)
+        #[arg(long, default_value_t = 5)]
+        iterations: usize,
+        /// Number of synthetic source files in the fixture (default: 1000)
+        #[arg(long, default_value_t = 1000)]
+        files: usize,
+        /// Functions per synthetic source file (default: 3)
+        #[arg(long, default_value_t = 3)]
+        functions: usize,
+        /// Warmup samples per operation (default: 2)
+        #[arg(long, default_value_t = 2)]
+        warmup: usize,
+        /// Files per atomic rebuild chunk for the chunked rebuild measurement
+        #[arg(long, default_value_t = 64)]
+        chunk_size: usize,
+        /// Compare p95 latencies against a saved baseline report
+        #[arg(long, value_name = "PATH")]
+        baseline: Option<PathBuf>,
+        /// Write the current report as a baseline JSON file
+        #[arg(long, value_name = "PATH")]
+        save_baseline: Option<PathBuf>,
+        /// Maximum allowed p95 regression percentage before failing (default: 5)
+        #[arg(long, default_value_t = 5.0)]
+        max_regression_pct: f64,
+        /// Document an allowed regression as `METRIC=REASON` (repeatable)
+        #[arg(long, value_name = "METRIC=REASON")]
+        waive: Vec<String>,
+        /// Internal workload worker mode
+        #[arg(long, hide = true)]
+        worker: Option<String>,
+        #[arg(long, hide = true)]
+        worker_repo: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        worker_store: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        worker_base: Option<String>,
+        #[arg(long, hide = true)]
+        worker_ours: Option<String>,
+        #[arg(long, hide = true)]
+        worker_theirs: Option<String>,
+        #[arg(long, hide = true)]
+        worker_target: Option<String>,
     },
 }
 

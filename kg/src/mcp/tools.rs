@@ -961,11 +961,12 @@ fn diff_impact(
     let mut seen_targets: std::collections::HashSet<String> = std::collections::HashSet::new();
     for path in &paths {
         let normalized = path.replace('\\', "/");
-        for idx in engine.graph().find_nodes_by_file(&normalized).iter().copied() {
-            if let Some(node) = engine.graph().get_node(idx)
-                && !node.kind().is_container()
-                && seen_targets.insert(node.uri().to_string())
-            {
+        let nodes = match engine.nodes_for_file(&normalized) {
+            Ok(nodes) => nodes,
+            Err(error) => return ToolOutcome::error(describe_error(error)),
+        };
+        for node in nodes {
+            if !node.kind().is_container() && seen_targets.insert(node.uri().to_string()) {
                 targets.push(node.uri().to_string());
             }
         }

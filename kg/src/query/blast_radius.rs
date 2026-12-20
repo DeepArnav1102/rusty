@@ -6,12 +6,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+#[cfg(test)]
 use petgraph::stable_graph::NodeIndex;
 
+#[cfg(test)]
 use crate::graph::MemoryGraph;
-use crate::model::EdgeKind;
+use crate::model::{EdgeKind, SymbolUri};
 
-use super::{SymbolRef, is_entrypoint};
+use super::source::QuerySource;
+use super::{QueryError, SymbolRef, is_entrypoint};
 
 pub const DEFAULT_IMPACT_DEPTH: usize = 8;
 pub const DEFAULT_IMPACT_NODES: usize = 500;
@@ -90,6 +93,7 @@ pub struct BlastRadiusReport {
     pub max_depth: usize,
 }
 
+#[cfg(test)]
 pub(crate) fn build(
     graph: &MemoryGraph,
     roots: &[NodeIndex],
@@ -97,20 +101,35 @@ pub(crate) fn build(
     depth_cap: usize,
     node_cap: usize,
 ) -> BlastRadiusReport {
+    let root_uris: Vec<SymbolUri> = roots
+        .iter()
+        .filter_map(|index| graph.get_node(*index).map(|node| node.uri().clone()))
+        .collect();
+    build_source(graph, &root_uris, opts, depth_cap, node_cap)
+        .expect("in-memory graph queries cannot fail")
+}
+
+pub(crate) fn build_source<S: QuerySource>(
+    source: &S,
+    roots: &[SymbolUri],
+    opts: BlastRadiusOptions,
+    depth_cap: usize,
+    node_cap: usize,
+) -> Result<BlastRadiusReport, QueryError> {
     let max_depth = opts
         .max_depth
         .clamp(1, depth_cap.min(HARD_MAX_IMPACT_DEPTH));
     let max_nodes = opts.max_nodes.clamp(1, node_cap.min(HARD_MAX_IMPACT_NODES));
 
     let allowed = allowed_edges(opts.include_structural);
-    let root_set: HashSet<NodeIndex> = roots.iter().copied().collect();
-    let mut visited: HashMap<NodeIndex, usize> = HashMap::new();
-    let mut queue: VecDeque<(NodeIndex, usize)> = VecDeque::new();
+    let root_set: HashSet<SymbolUri> = roots.iter().cloned().collect();
+    let mut visited: HashMap<SymbolUri, usize> = HashMap::new();
+    let mut queue: VecDeque<(SymbolUri, usize)> = VecDeque::new();
     let mut truncated = false;
 
-    for &root in roots {
-        if visited.insert(root, 0).is_none() {
-            queue.push_back((root, 0));
+    for root in roots {
+        if visited.insert(root.clone(), 0).is_none() {
+            queue.push_back((root.clone(), 0));
         }
     }
 
@@ -118,19 +137,19 @@ pub(crate) fn build(
         if depth >= max_depth {
             continue;
         }
-        let mut candidates: Vec<(NodeIndex, &crate::model::CodeEntityNode, EdgeKind)> = graph
-            .incoming_edges(current)
-            .filter(|(_, edge)| allowed.contains(&edge.kind()))
-            .map(|(neighbor_node, edge)| {
-                let neighbor = graph
-                    .get_node_index(neighbor_node.uri())
-                    .expect("incoming edge source must be indexed");
-                (neighbor, neighbor_node, edge.kind())
-            })
-            .collect();
+        let mut candidates: Vec<(SymbolUri, crate::model::CodeEntityNode, EdgeKind)> = Vec::new();
+        for edge in source.incoming_edges(&current)? {
+            if !allowed.contains(&edge.kind()) {
+                continue;
+            }
+            let neighbor = edge.source_uri().clone();
+            if let Some(node) = source.get_node(&neighbor)? {
+                candidates.push((neighbor, node, edge.kind()));
+            }
+        }
         candidates.sort_by(|a, b| {
-            let a_entry = is_entrypoint(a.1);
-            let b_entry = is_entrypoint(b.1);
+            let a_entry = is_entrypoint(&a.1);
+            let b_entry = is_entrypoint(&b.1);
             let a_test = is_test_path(a.1.file_path());
             let b_test = is_test_path(b.1.file_path());
             b_entry
@@ -150,7 +169,7 @@ pub(crate) fn build(
                 truncated = true;
                 continue;
             }
-            visited.insert(neighbor, depth + 1);
+            visited.insert(neighbor.clone(), depth + 1);
             queue.push_back((neighbor, depth + 1));
         }
     }
@@ -160,21 +179,21 @@ pub(crate) fn build(
     let mut impacted_files: HashSet<String> = HashSet::new();
     let mut entrypoint_hits: Vec<SymbolRef> = Vec::new();
 
-    for (&idx, &depth) in &visited {
-        let Some(node) = graph.get_node(idx) else {
+    for (uri, &depth) in &visited {
+        let Some(node) = source.get_node(uri)? else {
             continue;
         };
         impacted_files.insert(node.file_path().to_string());
-        if root_set.contains(&idx) {
+        if root_set.contains(uri) {
             continue;
         }
-        let symbol = SymbolRef::from_node(node);
+        let symbol = SymbolRef::from_node(&node);
         if depth == 1 {
             direct.push(symbol.clone());
         } else {
             transitive.push(symbol.clone());
         }
-        if is_entrypoint(node) {
+        if is_entrypoint(&node) {
             entrypoint_hits.push(symbol);
         }
     }
@@ -186,13 +205,14 @@ pub(crate) fn build(
     impacted_files.sort();
 
     let (risk, risk_reasons) = score_risk(direct.len(), impacted_files.len(), &entrypoint_hits);
-    let root_refs: Vec<SymbolRef> = roots
-        .iter()
-        .filter_map(|idx| graph.get_node(*idx))
-        .map(SymbolRef::from_node)
-        .collect();
+    let mut root_refs = Vec::with_capacity(roots.len());
+    for uri in roots {
+        if let Some(node) = source.get_node(uri)? {
+            root_refs.push(SymbolRef::from_node(&node));
+        }
+    }
 
-    BlastRadiusReport {
+    Ok(BlastRadiusReport {
         root: root_refs
             .first()
             .cloned()
@@ -205,7 +225,7 @@ pub(crate) fn build(
         risk_reasons,
         truncated,
         max_depth,
-    }
+    })
 }
 
 fn is_test_path(path: &str) -> bool {
@@ -302,8 +322,6 @@ fn sort_symbols(symbols: &mut Vec<SymbolRef>) {
     });
     symbols.dedup_by(|left, right| left.uri == right.uri);
 }
-
-// Kept private so callers cannot accidentally pass a raw node kind as an edge.
 
 #[cfg(test)]
 mod tests {

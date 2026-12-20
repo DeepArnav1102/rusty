@@ -19,12 +19,12 @@ pub mod testing;
 
 // Re-export core abstractions
 pub use engine::{
-    ChangeStatus, DEFAULT_GRAPH_FILE, DEFAULT_STORE_DIR, DiscoveryOptions, Engine, EngineConfig,
-    EngineError, EnrichmentReport, FileChange, FileStatus, FileUpdateReport, HookEvent,
-    HookFailure, HookReport, HookRequest, IndexReport, META_FILE_HASH_PREFIX, VcsKind,
-    discover_changed_files, discover_changes, discover_source_files,
-    discover_source_files_with_options, file_hash_key, normalize_relative_path,
-    parse_changed_paths, parse_git_status, run_hook,
+    ChangeStatus, DEFAULT_GRAPH_FILE, DEFAULT_REBUILD_CHUNK_SIZE, DEFAULT_STORE_DIR,
+    DiscoveryOptions, Engine, EngineConfig, EngineError, EnrichmentReport, FileChange, FileStatus,
+    FileUpdateReport, HookEvent, HookFailure, HookReport, HookRequest, IndexReport,
+    META_FILE_HASH_PREFIX, VcsKind, discover_changed_files, discover_changes,
+    discover_source_files, discover_source_files_with_options, file_hash_key,
+    normalize_relative_path, parse_changed_paths, parse_git_status, run_hook,
 };
 pub use graph::{GraphEdge, GraphError, GraphStats, MemoryGraph};
 pub use mcp::{McpConfig, McpError, run_stdio};
@@ -44,8 +44,8 @@ pub use query::{
     BlastRadiusOptions, BlastRadiusReport, CallchainOptions, CallchainPath, CallchainReport,
     CoreTypeSummary, ExportOptions, ExportReport, JSON_SCHEMA_VERSION, LanguageSummary,
     ModuleSummary, NeighborhoodOptions, OutputFormat, OverviewOptions, OverviewReport, QueryConfig,
-    QueryEngine, QueryError, QueryOutput, RenderOptions, RiskLevel, SubgraphEdge, SubgraphResult,
-    SymbolRef, TraversalDirection,
+    QueryEngine, QueryError, QueryOutput, RenderOptions, RiskLevel, StreamedExport, SubgraphEdge,
+    SubgraphResult, SymbolRef, TraversalDirection, stream_to_writer,
 };
 pub use repository::{
     InitOutcome, MANIFEST_FILE_NAME, MANIFEST_MAGIC, Manifest, StatusOutcome, init_kg_repository,
@@ -58,7 +58,7 @@ pub use resolver::{
     UnresolvedCall, UnresolvedReason,
 };
 pub use storage::{
-    FileIndex, GraphStore, META_LAST_COMMIT, META_REPO_NAME, META_SCHEMA_VERSION,
-    STORAGE_SCHEMA_VERSION, StorageError, StoreReport, WriteBatch, WriteReport, edge_key,
-    migration_backup_path,
+    EncodingStats, FileIndex, GraphStore, META_GRAPH_STALE, META_LAST_COMMIT, META_REPO_NAME,
+    META_SCHEMA_VERSION, STORAGE_SCHEMA_VERSION, StorageError, StoreReport, WriteBatch,
+    WriteReport, edge_key, migration_backup_path,
 };

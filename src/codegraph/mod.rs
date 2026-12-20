@@ -11,6 +11,8 @@
 pub mod config;
 
 #[cfg(feature = "knowledge-graph")]
+mod bench;
+#[cfg(feature = "knowledge-graph")]
 mod changes;
 #[cfg(feature = "knowledge-graph")]
 mod hooks;
@@ -22,13 +24,70 @@ mod symbols;
 pub use config::{CliOverrides, SemanticCheck, requested_config, set_cli_overrides};
 
 #[cfg(feature = "knowledge-graph")]
-pub use hooks::{on_checkout, on_commit, on_init, on_reset};
+pub use bench::run_bench;
+#[cfg(feature = "knowledge-graph")]
+#[allow(unused_imports)]
+pub use hooks::{on_checkout, on_cherry_pick, on_commit, on_init, on_rebase, on_reset, on_tag};
 #[cfg(feature = "knowledge-graph")]
 pub use merge::{merge_precheck, on_merge_abort, on_merge_applied};
 
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Options for the isolated `rusty graph bench` harness.
+///
+/// The harness always builds its own temporary fixture and never mutates the
+/// repository it is invoked from.
+#[derive(Debug, Clone)]
+pub struct BenchOptions {
+    pub json: bool,
+    pub iterations: usize,
+    pub files: usize,
+    pub functions: usize,
+    pub warmup: usize,
+    pub chunk_size: usize,
+    pub baseline: Option<PathBuf>,
+    pub save_baseline: Option<PathBuf>,
+    pub max_regression_pct: f64,
+    /// `METRIC=REASON` waivers for documented regressions.
+    pub waive: Vec<String>,
+    /// Set when this process is a hidden memory-isolation worker.
+    pub worker: Option<String>,
+    pub worker_repo: Option<PathBuf>,
+    pub worker_store: Option<PathBuf>,
+    pub worker_base: Option<String>,
+    pub worker_ours: Option<String>,
+    pub worker_theirs: Option<String>,
+    pub worker_target: Option<String>,
+    /// Spawn one fresh subprocess per memory-sensitive workload (default true).
+    pub isolate_memory: bool,
+}
+
+impl Default for BenchOptions {
+    fn default() -> Self {
+        Self {
+            json: false,
+            iterations: 5,
+            files: 1000,
+            functions: 3,
+            warmup: 2,
+            chunk_size: 64,
+            baseline: None,
+            save_baseline: None,
+            max_regression_pct: 5.0,
+            waive: Vec::new(),
+            worker: None,
+            worker_repo: None,
+            worker_store: None,
+            worker_base: None,
+            worker_ours: None,
+            worker_theirs: None,
+            worker_target: None,
+            isolate_memory: true,
+        }
+    }
+}
 
 /// Paths the merge wrote or deleted, for the post-merge hook.
 ///
@@ -84,6 +143,38 @@ pub fn on_checkout(
 pub fn on_reset(
     _repo_path: &Path,
     _target_hash: Option<&str>,
+    _config: &config::KgConfig,
+) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
+pub fn on_rebase(
+    _repo_path: &Path,
+    _target_hash: &str,
+    _config: &config::KgConfig,
+) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
+#[allow(dead_code)]
+pub fn on_cherry_pick(
+    _repo_path: &Path,
+    _target_hash: &str,
+    _config: &config::KgConfig,
+) -> Result<()> {
+    Ok(())
+}
+
+/// No-op when the `knowledge-graph` feature is compiled out.
+#[cfg(not(feature = "knowledge-graph"))]
+#[allow(dead_code)]
+pub fn on_tag(
+    _repo_path: &Path,
+    _target_hash: &str,
     _config: &config::KgConfig,
 ) -> Result<()> {
     Ok(())
@@ -594,21 +685,26 @@ pub fn run_export(
     if !config.enabled {
         anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
     }
+    use std::io::Write as _;
+
     let engine = open_existing_readonly_engine(repo_path, &config)?;
-    let report = engine.query().export(kg::ExportOptions {
+    let options = kg::ExportOptions {
         edge_kinds: parse_edge_kinds(edges)?,
         max_nodes: max_nodes.unwrap_or(usize::MAX),
         max_edges: max_edges.unwrap_or(usize::MAX),
-    });
-
-    print_query_output(
-        kg::QueryOutput::Export(&report),
+    };
+    let render = kg::RenderOptions {
+        max_bytes: usize::MAX,
+        ..Default::default()
+    };
+    let mut stdout = std::io::stdout().lock();
+    engine.export_to_writer(
+        &options,
         output_format(format, kg::OutputFormat::Json),
-        kg::RenderOptions {
-            max_bytes: usize::MAX,
-            ..Default::default()
-        },
-    );
+        &render,
+        &mut stdout,
+    )?;
+    stdout.flush()?;
 
     Ok(())
 }
@@ -650,7 +746,9 @@ fn open_existing_readonly_engine(repo_path: &Path, config: &config::KgConfig) ->
 
 #[cfg(feature = "knowledge-graph")]
 fn print_graph_stats(engine: &kg::Engine) {
-    let stats = engine.graph().stats();
+    let stats = engine
+        .stats()
+        .unwrap_or_else(|_| engine.graph().stats().clone());
     let stale = engine.store().is_stale().unwrap_or(false);
     let last_commit = engine.store().last_commit().ok().flatten();
     println!(
@@ -830,6 +928,11 @@ pub fn run_mcp(
     _max_nodes: usize,
     _format: crate::cli::GraphMcpFormat,
 ) -> Result<()> {
+    Err(unavailable())
+}
+
+#[cfg(not(feature = "knowledge-graph"))]
+pub fn run_bench(_options: BenchOptions) -> Result<()> {
     Err(unavailable())
 }
 

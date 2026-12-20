@@ -24,8 +24,9 @@ use crate::model::{CodeEdge, CodeEntityNode, SymbolUri};
 
 use super::error::StorageError;
 use super::schema::{
-    self, FileIndex, TABLE_EDGES, TABLE_FILE_INDEX, TABLE_META, TABLE_NODE_EDGES, TABLE_NODES,
-    edge_key,
+    self, FileIndex, TABLE_EDGES, TABLE_EDGE_FILES, TABLE_EDGE_ORDER, TABLE_EDGE_SOURCES,
+    TABLE_EDGE_TARGETS, TABLE_FILE_INDEX, TABLE_META, TABLE_NODE_EDGES, TABLE_NODES,
+    TABLE_NODE_NAMES, edge_key, edge_order_key,
 };
 
 /// A set of graph mutations committed as one atomic transaction.
@@ -159,8 +160,11 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
     // Delete node records first so any failure leaves the transaction uncommitted.
     {
         let mut node_table = transaction.open_table(TABLE_NODES)?;
+        let mut name_table = transaction.open_table(TABLE_NODE_NAMES)?;
         for uri in &removed_uris {
-            if node_table.remove(uri.as_str())?.is_some() {
+            if let Some(value) = node_table.remove(uri.as_str())? {
+                let node = schema::decode_node(value.value())?;
+                name_table.remove((node.name(), uri.as_str()))?;
                 report.nodes_removed += 1;
             }
         }
@@ -179,32 +183,74 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
 
     {
         let mut node_table = transaction.open_table(TABLE_NODES)?;
+        let mut name_table = transaction.open_table(TABLE_NODE_NAMES)?;
         for node in batch.nodes.values() {
+            if let Some(existing) = node_table.get(node.uri().as_str())? {
+                let previous = schema::decode_node(existing.value())?;
+                if previous.name() != node.name() {
+                    name_table.remove((previous.name(), node.uri().as_str()))?;
+                }
+            }
             let bytes = schema::encode_node(node)?;
             node_table.insert(node.uri().as_str(), bytes.as_slice())?;
+            name_table.insert((node.name(), node.uri().as_str()), ())?;
             report.nodes_written += 1;
         }
     }
 
-    // Remove edges incident to deleted nodes via the endpoint->edge index.
+    // Remove edges incident to deleted nodes via the source/target indices.
     if !removed_uris.is_empty() {
         let mut edge_table = transaction.open_table(TABLE_EDGES)?;
         let mut node_edge_table = transaction.open_table(TABLE_NODE_EDGES)?;
+        let mut source_table = transaction.open_table(TABLE_EDGE_SOURCES)?;
+        let mut target_table = transaction.open_table(TABLE_EDGE_TARGETS)?;
+        let mut file_table = transaction.open_table(TABLE_EDGE_FILES)?;
+        let mut order_table = transaction.open_table(TABLE_EDGE_ORDER)?;
         let mut stale = BTreeSet::new();
         for uri in &removed_uris {
-            let start = (uri.as_str(), "");
-            let end = (uri.as_str(), "\u{10ffff}");
-            for entry in node_edge_table.range(start..=end)? {
+            for entry in source_table.range((uri.as_str(), "")..)? {
                 let (key, _) = entry?;
-                stale.insert(key.value().1.to_string());
+                let (indexed_uri, edge_key) = key.value();
+                if indexed_uri != uri.as_str() {
+                    break;
+                }
+                stale.insert(edge_key.to_string());
+            }
+            for entry in target_table.range((uri.as_str(), "")..)? {
+                let (key, _) = entry?;
+                let (indexed_uri, edge_key) = key.value();
+                if indexed_uri != uri.as_str() {
+                    break;
+                }
+                stale.insert(edge_key.to_string());
+            }
+            // Keep the legacy node adjacency index in sync during migration.
+            for entry in node_edge_table.range((uri.as_str(), "")..)? {
+                let (key, _) = entry?;
+                let (indexed_uri, edge_key) = key.value();
+                if indexed_uri != uri.as_str() {
+                    break;
+                }
+                stale.insert(edge_key.to_string());
             }
         }
 
         for key in &stale {
             if let Some(value) = edge_table.remove(key.as_str())? {
                 let edge = schema::decode_edge(value.value())?;
-                let _ = node_edge_table.remove((edge.source_uri().as_str(), key.as_str()))?;
-                let _ = node_edge_table.remove((edge.target_uri().as_str(), key.as_str()))?;
+                let source = edge.source_uri();
+                let target = edge.target_uri();
+                let _ = node_edge_table.remove((source.as_str(), key.as_str()))?;
+                let _ = node_edge_table.remove((target.as_str(), key.as_str()))?;
+                let _ = source_table.remove((source.as_str(), key.as_str()))?;
+                let _ = target_table.remove((target.as_str(), key.as_str()))?;
+                let _ = order_table
+                    .remove(edge_order_key(source, edge.kind(), target).as_str())?;
+                for uri in [source, target] {
+                    if let Ok(parsed) = uri.parse() {
+                        let _ = file_table.remove((parsed.file_path.as_str(), key.as_str()))?;
+                    }
+                }
                 report.edges_removed += 1;
             }
         }
@@ -215,6 +261,10 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
         let node_table = transaction.open_table(TABLE_NODES)?;
         let mut edge_table = transaction.open_table(TABLE_EDGES)?;
         let mut node_edge_table = transaction.open_table(TABLE_NODE_EDGES)?;
+        let mut source_table = transaction.open_table(TABLE_EDGE_SOURCES)?;
+        let mut target_table = transaction.open_table(TABLE_EDGE_TARGETS)?;
+        let mut file_table = transaction.open_table(TABLE_EDGE_FILES)?;
+        let mut order_table = transaction.open_table(TABLE_EDGE_ORDER)?;
 
         for (key, edge) in &batch.edges {
             if node_table.get(edge.source_uri().as_str())?.is_none() {
@@ -234,6 +284,17 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
             edge_table.insert(key.as_str(), bytes.as_slice())?;
             node_edge_table.insert((edge.source_uri().as_str(), key.as_str()), ())?;
             node_edge_table.insert((edge.target_uri().as_str(), key.as_str()), ())?;
+            source_table.insert((edge.source_uri().as_str(), key.as_str()), ())?;
+            target_table.insert((edge.target_uri().as_str(), key.as_str()), ())?;
+            order_table.insert(
+                edge_order_key(edge.source_uri(), edge.kind(), edge.target_uri()).as_str(),
+                key.as_str(),
+            )?;
+            for uri in [edge.source_uri(), edge.target_uri()] {
+                if let Ok(parsed) = uri.parse() {
+                    file_table.insert((parsed.file_path.as_str(), key.as_str()), ())?;
+                }
+            }
             report.edges_written += 1;
         }
     }

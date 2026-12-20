@@ -205,7 +205,7 @@ pub fn verify_tree_manifest_from_files(
             _ => return Ok(false),
         }
     }
-    Ok(engine.graph().stats().total_files == supported_count)
+    Ok(engine.stats()?.total_files == supported_count)
 }
 
 #[cfg(test)]

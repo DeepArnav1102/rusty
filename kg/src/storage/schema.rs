@@ -22,16 +22,17 @@
 
 use redb::TableDefinition;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 use crate::model::{CodeEdge, CodeEntityNode, EdgeKind, SymbolUri};
-use crate::persistence::{CodecError, ValidateRecord, decode_record, encode_record};
+use crate::persistence::{CodecError, MAX_RECORD_BYTES, ValidateRecord, decode_record, encode_record};
 
 /// Version of the physical table layout.
 ///
 /// This is intentionally separate from the record [`crate::persistence::SCHEMA_VERSION`]:
 /// the record envelope describes one value, while this version describes the
 /// set of tables and their metadata. Bump it when a migration is required.
-pub const STORAGE_SCHEMA_VERSION: u32 = 2;
+pub const STORAGE_SCHEMA_VERSION: u32 = 3;
 
 /// Metadata key holding the physical schema version.
 pub const META_SCHEMA_VERSION: &str = "schema_version";
@@ -46,6 +47,24 @@ pub(crate) const TABLE_NODES: TableDefinition<&str, &[u8]> = TableDefinition::ne
 pub(crate) const TABLE_EDGES: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.edges");
 pub(crate) const TABLE_NODE_EDGES: TableDefinition<(&str, &str), ()> =
     TableDefinition::new("kg.node_edges");
+/// Edges keyed by source URI, then canonical edge key.
+pub(crate) const TABLE_EDGE_SOURCES: TableDefinition<(&str, &str), ()> =
+    TableDefinition::new("kg.edge_sources");
+/// Edges keyed by target URI, then canonical edge key.
+pub(crate) const TABLE_EDGE_TARGETS: TableDefinition<(&str, &str), ()> =
+    TableDefinition::new("kg.edge_targets");
+/// Edges incident to any node in a repository-relative file.
+pub(crate) const TABLE_EDGE_FILES: TableDefinition<(&str, &str), ()> =
+    TableDefinition::new("kg.edge_files");
+/// Canonical edge display order `(source, kind, target)`, mapping to the
+/// primary `edge_key`. Lets export stream edges in deterministic output order
+/// without collecting and sorting the whole edge table.
+pub(crate) const TABLE_EDGE_ORDER: TableDefinition<&str, &str> =
+    TableDefinition::new("kg.edge_order");
+/// Node names indexed by `(unqualified_name, uri)` so symbol resolution can
+/// load only matching nodes from a read-only store.
+pub(crate) const TABLE_NODE_NAMES: TableDefinition<(&str, &str), ()> =
+    TableDefinition::new("kg.node_names");
 pub(crate) const TABLE_FILE_INDEX: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.files");
 pub(crate) const TABLE_META: TableDefinition<&str, &[u8]> = TableDefinition::new("kg.meta");
 
@@ -56,6 +75,15 @@ pub(crate) const TABLE_META: TableDefinition<&str, &[u8]> = TableDefinition::new
 /// the key survives enum formatting changes.
 pub fn edge_key(source: &SymbolUri, target: &SymbolUri, kind: EdgeKind) -> String {
     format!("{}\u{0}{}\u{0}{}", source, target, kind.as_str())
+}
+
+/// Deterministic export-order key for an edge.
+///
+/// The primary [`edge_key`] is ordered by `(source, target, kind)`; export
+/// promises `(source, kind, target)`. Both separators are `NUL`, which cannot
+/// appear in a URI or kind token.
+pub fn edge_order_key(source: &SymbolUri, kind: EdgeKind, target: &SymbolUri) -> String {
+    format!("{}\u{0}{}\u{0}{}", source, kind.as_str(), target)
 }
 
 /// The nodes stored for one repository-relative file.
@@ -136,28 +164,185 @@ impl ValidateRecord for FileIndex {
     }
 }
 
+const COMPRESSED_PREFIX: &[u8; 4] = b"KGZ1";
+const MAX_MATCH: usize = 130;
+const MAX_LITERAL: usize = 128;
+const WINDOW: usize = u16::MAX as usize;
+
+fn compress_bytes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + 4 + input.len());
+    out.extend_from_slice(COMPRESSED_PREFIX);
+    out.extend_from_slice(&(input.len() as u32).to_le_bytes());
+
+    let mut table: HashMap<[u8; 3], usize> = HashMap::new();
+    let mut literals = Vec::new();
+    let mut i = 0usize;
+
+    let flush_literals = |out: &mut Vec<u8>, literals: &mut Vec<u8>| {
+        for chunk in literals.chunks(MAX_LITERAL) {
+            out.push((chunk.len() - 1) as u8);
+            out.extend_from_slice(chunk);
+        }
+        literals.clear();
+    };
+
+    while i < input.len() {
+        let mut matched = None;
+        if i + 3 <= input.len() {
+            let key = [input[i], input[i + 1], input[i + 2]];
+            if let Some(&previous) = table.get(&key) {
+                if i - previous <= WINDOW {
+                    let mut length = 3usize;
+                    while length < MAX_MATCH
+                        && i + length < input.len()
+                        && input[previous + length] == input[i + length]
+                    {
+                        length += 1;
+                    }
+                    matched = Some((i - previous, length));
+                }
+            }
+            table.insert(key, i);
+        }
+
+        if let Some((offset, length)) = matched {
+            flush_literals(&mut out, &mut literals);
+            out.push(0x80 | ((length - 3) as u8));
+            out.extend_from_slice(&(offset as u16).to_le_bytes());
+            for position in i + 1..(i + length).min(input.len()) {
+                if position + 3 <= input.len() {
+                    table.insert(
+                        [input[position], input[position + 1], input[position + 2]],
+                        position,
+                    );
+                }
+            }
+            i += length;
+        } else {
+            literals.push(input[i]);
+            if literals.len() == MAX_LITERAL {
+                flush_literals(&mut out, &mut literals);
+            }
+            i += 1;
+        }
+    }
+    flush_literals(&mut out, &mut literals);
+    out
+}
+
+fn decompress_bytes(bytes: &[u8]) -> Result<Vec<u8>, CodecError> {
+    if bytes.len() < 8 || &bytes[..4] != COMPRESSED_PREFIX {
+        return Err(CodecError::InvalidRecord(
+            "invalid compressed record header".to_string(),
+        ));
+    }
+    let original_len = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as u64;
+    if original_len > MAX_RECORD_BYTES {
+        return Err(CodecError::TooLarge {
+            size: original_len,
+            max: MAX_RECORD_BYTES,
+        });
+    }
+    let mut out = Vec::with_capacity(original_len as usize);
+    let mut i = 8usize;
+    while i < bytes.len() {
+        let control = bytes[i];
+        i += 1;
+        if control & 0x80 == 0 {
+            let length = (control as usize) + 1;
+            if i + length > bytes.len() {
+                return Err(CodecError::InvalidRecord(
+                    "truncated compressed literal run".to_string(),
+                ));
+            }
+            out.extend_from_slice(&bytes[i..i + length]);
+            i += length;
+        } else {
+            if i + 2 > bytes.len() {
+                return Err(CodecError::InvalidRecord(
+                    "truncated compressed match offset".to_string(),
+                ));
+            }
+            let length = ((control & 0x7f) as usize) + 3;
+            let offset = u16::from_le_bytes([bytes[i], bytes[i + 1]]) as usize;
+            i += 2;
+            if offset == 0 || offset > out.len() {
+                return Err(CodecError::InvalidRecord(
+                    "compressed match offset is out of range".to_string(),
+                ));
+            }
+            if out.len() + length > original_len as usize {
+                return Err(CodecError::InvalidRecord(
+                    "compressed record expands beyond declared length".to_string(),
+                ));
+            }
+            for _ in 0..length {
+                let byte = out[out.len() - offset];
+                out.push(byte);
+            }
+        }
+        if out.len() > original_len as usize {
+            return Err(CodecError::InvalidRecord(
+                "compressed record expands beyond declared length".to_string(),
+            ));
+        }
+    }
+    if out.len() != original_len as usize {
+        return Err(CodecError::InvalidRecord(format!(
+            "compressed record decoded to {} bytes, expected {original_len}",
+            out.len()
+        )));
+    }
+    Ok(out)
+}
+
+fn encode_compressed_record<T>(payload: &T) -> Result<Vec<u8>, CodecError>
+where
+    T: Serialize + ValidateRecord,
+{
+    let raw = encode_record(payload)?;
+    let compressed = compress_bytes(&raw);
+    if compressed.len() + 4 < raw.len() {
+        Ok(compressed)
+    } else {
+        Ok(raw)
+    }
+}
+
+fn decode_compressed_record<T>(bytes: &[u8]) -> Result<T, CodecError>
+where
+    T: serde::de::DeserializeOwned + ValidateRecord,
+{
+    if bytes.starts_with(COMPRESSED_PREFIX) {
+        let raw = decompress_bytes(bytes)?;
+        decode_record(&raw)
+    } else {
+        decode_record(bytes)
+    }
+}
+
 pub(crate) fn encode_node(node: &CodeEntityNode) -> Result<Vec<u8>, CodecError> {
-    encode_record(node)
+    encode_compressed_record(node)
 }
 
 pub(crate) fn decode_node(bytes: &[u8]) -> Result<CodeEntityNode, CodecError> {
-    decode_record(bytes)
+    decode_compressed_record(bytes)
 }
 
 pub(crate) fn encode_edge(edge: &CodeEdge) -> Result<Vec<u8>, CodecError> {
-    encode_record(edge)
+    encode_compressed_record(edge)
 }
 
 pub(crate) fn decode_edge(bytes: &[u8]) -> Result<CodeEdge, CodecError> {
-    decode_record(bytes)
+    decode_compressed_record(bytes)
 }
 
 pub(crate) fn encode_file_index(index: &FileIndex) -> Result<Vec<u8>, CodecError> {
-    encode_record(index)
+    encode_compressed_record(index)
 }
 
 pub(crate) fn decode_file_index(bytes: &[u8]) -> Result<FileIndex, CodecError> {
-    decode_record(bytes)
+    decode_compressed_record(bytes)
 }
 
 #[cfg(test)]
@@ -241,5 +426,95 @@ mod tests {
         .unwrap();
         let bytes = encode_node(&node).unwrap();
         assert_eq!(decode_node(&bytes).unwrap(), node);
+    }
+
+    #[test]
+    fn test_compressed_record_roundtrip_and_reduces_size() {
+        let repeating = "repeated_signature_segment_".repeat(64);
+        let node = CodeEntityNode::try_new(
+            uri("src/a.rs", "load"),
+            "load",
+            NodeKind::Function,
+            "src/a.rs",
+            "rust",
+            SourceSpan::zero(),
+        )
+        .unwrap()
+        .with_signature(repeating.clone())
+        .with_docstring(repeating);
+        let raw = encode_record(&node).unwrap();
+        let encoded = encode_node(&node).unwrap();
+        assert!(encoded.starts_with(COMPRESSED_PREFIX));
+        assert!(encoded.len() < raw.len());
+        assert_eq!(decode_node(&encoded).unwrap(), node);
+
+        let edge = CodeEdge::new(
+            uri("src/a.rs", "load"),
+            uri("src/b.rs", "save"),
+            EdgeKind::Calls,
+        );
+        let edge_bytes = encode_edge(&edge).unwrap();
+        assert_eq!(decode_edge(&edge_bytes).unwrap(), edge);
+    }
+
+    #[test]
+    fn test_legacy_uncompressed_record_still_decodes() {
+        let node = CodeEntityNode::try_new(
+            uri("src/a.rs", "load"),
+            "load",
+            NodeKind::Function,
+            "src/a.rs",
+            "rust",
+            SourceSpan::zero(),
+        )
+        .unwrap();
+        let raw = encode_record(&node).unwrap();
+        assert!(!raw.starts_with(COMPRESSED_PREFIX));
+        assert_eq!(decode_node(&raw).unwrap(), node);
+    }
+
+    #[test]
+    fn test_corrupt_or_truncated_compressed_record_is_rejected() {
+        let repeating = "abcdefghij".repeat(128);
+        let node = CodeEntityNode::try_new(
+            uri("src/a.rs", "load"),
+            "load",
+            NodeKind::Function,
+            "src/a.rs",
+            "rust",
+            SourceSpan::zero(),
+        )
+        .unwrap()
+        .with_docstring(repeating);
+        let encoded = encode_node(&node).unwrap();
+        assert!(encoded.starts_with(COMPRESSED_PREFIX));
+
+        for cut in [0usize, 4, 7, 9, encoded.len() / 2, encoded.len() - 1] {
+            assert!(
+                decode_node(&encoded[..cut]).is_err(),
+                "truncation at {cut} must fail"
+            );
+        }
+
+        let mut bad_header = encoded.clone();
+        bad_header[0] = b'X';
+        assert!(decode_node(&bad_header).is_err());
+
+        let mut bad_offset = encoded.clone();
+        if bad_offset.len() > 10 {
+            // Corrupt the first control byte to force an out-of-range match offset.
+            let control_at = 8;
+            bad_offset[control_at] = 0x80;
+            bad_offset[control_at + 1] = 0;
+            bad_offset[control_at + 2] = 0;
+            assert!(decode_node(&bad_offset).is_err());
+        }
+
+        let mut oversized = encoded.clone();
+        oversized[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            decode_node(&oversized),
+            Err(CodecError::TooLarge { .. })
+        ));
     }
 }
