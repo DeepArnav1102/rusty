@@ -84,7 +84,8 @@ impl RebaseState {
             return Ok(None);
         }
         let data = fs::read_to_string(&path)?;
-        let state: RebaseState = serde_json::from_str(&data).context("Invalid REBASE_STATE file")?;
+        let state: RebaseState =
+            serde_json::from_str(&data).context("Invalid REBASE_STATE file")?;
         Ok(Some(state))
     }
 
@@ -236,7 +237,9 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
 
     let branch_ref = read_attached_branch_ref(repo_path)?;
     validate_ref_path(&branch_ref)?;
-    let branch_name = branch_ref.strip_prefix("refs/heads/").unwrap_or(&branch_ref);
+    let branch_name = branch_ref
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&branch_ref);
 
     let branch_path = repo_path.join(&branch_ref);
     if !branch_path.is_file() {
