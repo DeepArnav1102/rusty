@@ -19,7 +19,7 @@ use crate::path_check::{safe_join, validate_object_hash, validate_ref_path};
 use crate::state::index::write_bytes_atomic;
 use crate::state::lock::RepoLock;
 use crate::state::revision::resolve_revision;
-use crate::state::worktree::{read_blob, restore_working_tree};
+use crate::state::worktree::{check_destinations, read_blob, restore_working_tree};
 use crate::tree::{load_tree_files, write_tree};
 
 const MAX_LCS_CELLS: usize = 250_000;
@@ -84,7 +84,8 @@ impl RebaseState {
             return Ok(None);
         }
         let data = fs::read_to_string(&path)?;
-        let state: RebaseState = serde_json::from_str(&data).context("Invalid REBASE_STATE file")?;
+        let state: RebaseState =
+            serde_json::from_str(&data).context("Invalid REBASE_STATE file")?;
         Ok(Some(state))
     }
 
@@ -236,7 +237,9 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
 
     let branch_ref = read_attached_branch_ref(repo_path)?;
     validate_ref_path(&branch_ref)?;
-    let branch_name = branch_ref.strip_prefix("refs/heads/").unwrap_or(&branch_ref);
+    let branch_name = branch_ref
+        .strip_prefix("refs/heads/")
+        .unwrap_or(&branch_ref);
 
     let branch_path = repo_path.join(&branch_ref);
     if !branch_path.is_file() {
@@ -326,7 +329,7 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
     if can_fast_forward {
         let target_commit = get_commit(repo_path, &onto_hash)?;
         let target_files = load_tree_files(repo_path, &target_commit.tree)?;
-        check_untracked_overwrites(repo_path, &target_files)?;
+        check_destinations(repo_path, target_files.keys())?;
         restore_working_tree(repo_path, &target_files)?;
         rebuild_and_save_index(repo_path, &target_files)?;
         write_bytes_atomic(&branch_path, onto_hash.as_bytes())?;
@@ -350,7 +353,7 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
     // Checkout onto base (detached HEAD) before replaying commits.
     let onto_commit = get_commit(repo_path, &onto_hash)?;
     let onto_files = load_tree_files(repo_path, &onto_commit.tree)?;
-    check_untracked_overwrites(repo_path, &onto_files)?;
+    check_destinations(repo_path, onto_files.keys())?;
     restore_working_tree(repo_path, &onto_files)?;
     rebuild_and_save_index(repo_path, &onto_files)?;
     write_bytes_atomic(
@@ -460,6 +463,7 @@ fn rebase_skip(repo_path: &Path) -> Result<()> {
 
     let head_commit = get_commit(repo_path, &state.current_head)?;
     let head_files = load_tree_files(repo_path, &head_commit.tree)?;
+    check_destinations(repo_path, head_files.keys())?;
     restore_working_tree(repo_path, &head_files)?;
     rebuild_and_save_index(repo_path, &head_files)?;
 
@@ -481,6 +485,7 @@ fn rebase_abort(repo_path: &Path) -> Result<()> {
     let orig_commit = get_commit(repo_path, &state.orig_head)?;
     let orig_files = load_tree_files(repo_path, &orig_commit.tree)?;
 
+    check_destinations(repo_path, orig_files.keys())?;
     restore_working_tree(repo_path, &orig_files)?;
     rebuild_and_save_index(repo_path, &orig_files)?;
 
@@ -519,6 +524,8 @@ fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
         .canonicalize()?;
 
     while !state.remaining.is_empty() {
+        // A stopped replay can be resumed after the index or disk changed.
+        ensure_clean_working_tree_and_index(repo_path, &state.current_head)?;
         let commit_hash = state.remaining.remove(0);
         let (orig_commit, orig_meta) = get_commit_details(repo_path, &commit_hash)?;
         let parent_files = match orig_commit.parents.first() {
@@ -754,14 +761,20 @@ fn apply_cherry_pick_trees(
     for (p, h) in conflict_index_entries {
         disk_target.insert(p, h);
     }
+    // A replay may introduce a path that was absent from both the original
+    // tip and the onto tree. Check before restoring even the clean paths.
+    check_destinations(
+        repo_path,
+        disk_target
+            .keys()
+            .chain(conflict_disk_writes.iter().map(|(path, _)| path)),
+    )?;
     restore_working_tree(repo_path, &disk_target)?;
 
     for (rel_path, bytes) in conflict_disk_writes {
-        let full_path = safe_join(repo_root, &rel_path)?;
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        write_bytes_atomic(&full_path, &bytes)?;
+        crate::state::worktree::write_bytes_to_worktree(
+            repo_root, &rel_path, &bytes, "rebase", None,
+        )?;
     }
 
     rebuild_and_save_index(repo_path, &disk_target)?;
@@ -1200,31 +1213,6 @@ fn ensure_clean_working_tree_and_index(repo_path: &Path, current_hash: &str) -> 
         }
     }
 
-    Ok(())
-}
-
-fn check_untracked_overwrites(
-    repo_path: &Path,
-    target_files: &BTreeMap<String, String>,
-) -> Result<()> {
-    let repo_root = repo_path
-        .parent()
-        .context("Invalid repository path")?
-        .canonicalize()?;
-    let index = Index::load(repo_path)?;
-
-    for path in target_files.keys() {
-        if index.contains(path) {
-            continue;
-        }
-        let full_path = safe_join(&repo_root, path)?;
-        if full_path.exists() {
-            bail!(
-                "Cannot rebase: untracked file '{}' would be overwritten.",
-                path
-            );
-        }
-    }
     Ok(())
 }
 
