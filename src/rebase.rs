@@ -332,7 +332,7 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
         write_bytes_atomic(&branch_path, onto_hash.as_bytes())?;
 
         let kg_config = codegraph::requested_config(repo_path);
-        codegraph::on_reset(repo_path, Some(&onto_hash), &kg_config)?;
+        codegraph::on_rebase(repo_path, &onto_hash, &kg_config)?;
 
         println!(
             "Fast-forwarded '{}' to {}.",
@@ -498,7 +498,7 @@ fn rebase_abort(repo_path: &Path) -> Result<()> {
     RebaseState::remove(repo_path)?;
 
     let kg_config = codegraph::requested_config(repo_path);
-    codegraph::on_reset(repo_path, Some(&state.orig_head), &kg_config)?;
+    codegraph::on_rebase(repo_path, &state.orig_head, &kg_config)?;
 
     let branch_name = state
         .orig_branch_ref
@@ -617,7 +617,7 @@ fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
     RebaseState::remove(repo_path)?;
 
     let kg_config = codegraph::requested_config(repo_path);
-    codegraph::on_reset(repo_path, Some(&state.current_head), &kg_config)?;
+    codegraph::on_rebase(repo_path, &state.current_head, &kg_config)?;
 
     let branch_name = state
         .orig_branch_ref

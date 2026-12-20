@@ -113,7 +113,7 @@ The knowledge graph is **derived state**, not source of truth. It lives beside h
 - **Bounded queries:** every traversal has depth, node, and output caps.
 - **Explainable risk:** blast-radius reports include a risk level and the reasons behind it.
 - **Multiple output formats:** compact text, JSON, DOT, Mermaid, Markdown.
-- **Read-only MCP server:** exposes six task-shaped tools over stdio JSON-RPC 2.0, with no source-code leakage and no write capability.
+- **Read-only MCP server:** exposes seven task-shaped tools over stdio JSON-RPC 2.0, with no source-code leakage and no write capability.
 
 ### Operational properties
 
@@ -686,6 +686,7 @@ rusty recover reset --dry-run
 | `rusty graph query <subcommand>` | Run read-only structural queries. |
 | `rusty graph export [--format F]` | Export the graph as JSON, DOT, Mermaid, Markdown, or compact text. |
 | `rusty graph mcp` | Serve read-only MCP tools over stdio. |
+| `rusty graph bench` | Run the isolated, configurable performance suite and optional baseline regression gate. |
 
 See the [Knowledge Graph](#knowledge-graph) and [MCP Guide](#mcp-guide) sections for full details.
 
@@ -957,6 +958,7 @@ Protocol errors use standard JSON-RPC codes plus `-32022 UnsupportedProtocolVers
 | `kg_blast_radius` | Report direct and transitive dependents, affected files, and risk. | `symbol` |
 | `kg_find_callers` | List direct callers with file and line locations. | `symbol` |
 | `kg_callchain` | Find the shortest call path(s) between two symbols. | `from`, `to` |
+| `kg_diff_impact` | Blast radius for symbols in supplied paths or symbols, aggregated across changed files. | `paths` or `symbols` |
 | `kg_get_symbol` | Look up one symbol's URI, kind, file, span, signature, and docstring. Never returns source code. | `symbol` |
 
 **Common parameters**
@@ -1250,6 +1252,44 @@ Two budgets are documented misses:
 - **Peak heap** at 53.2 MiB versus a 30 MiB target for ~50k LOC. The graph is bounded and released after indexing, but in-memory resolution structures dominate peak usage.
 
 These are tracked, not hidden. The benchmark suite exists so regressions are visible and the misses can be closed with evidence.
+
+### `rusty graph bench` (isolated, reproducible suite)
+
+`rusty graph bench` builds a deterministic synthetic repository under a temporary directory and never mutates the repository it is invoked from. Schema v3 reports one latency distribution (`p50_ms`, `p95_ms`, `p99_ms`, `samples`, `ops_per_sample`) per operation plus equivalence checks, per-workload memory measurements, and a combined latency + token-usage matrix across query tasks and output formats:
+
+```bash
+rusty graph bench --files 1000 --functions 3 --iterations 5 --warmup 2
+rusty graph bench --json --save-baseline bench-baseline.json > bench.json
+rusty graph bench --baseline bench-baseline.json --max-regression-pct 5
+```
+
+| Option | Default | Purpose |
+|---|---:|---|
+| `--files` | `1000` | Synthetic source files (large enough for index and memory effects to separate). |
+| `--functions` | `3` | Functions per synthetic file. |
+| `--iterations` / `--warmup` | `5` / `2` | Measured and warmup samples; timing-sensitive workloads batch multiple operations per sample. |
+| `--chunk-size` | `64` | Files per atomic rebuild chunk for the F3 comparison. |
+| `--baseline PATH` | — | Compare current p95 latencies and token counts against a saved schema-v3 report. |
+| `--save-baseline PATH` | — | Write the current report as a reusable baseline. |
+| `--max-regression-pct PCT` | `5` | Reject p95 regressions above this threshold (exit code is nonzero). |
+| `--waive METRIC=REASON` | — | Document an accepted regression; repeated waivers are recorded in the report. |
+| `--json` | — | Emit only the machine-readable report. |
+
+What the suite measures directly, with the invariant that guards each optimization:
+
+- **Fixed hook workload (F8):** alternates between two revisions that preserve the same symbols for 1, 10, and 100 files (`update_file_content` semantics), so the graph does not grow across samples; `hook_graph_stable` verifies node/edge/file counts and store integrity.
+- **Lazy store-backed reads (F5):** measures read-only `Engine::open_readonly` cold open, first lazy query, store-backed neighborhood/impact/overview queries (`query_store_backed`, `query_graph_loaded_after == false`), and eager writer open (`eager_open_ms`). `query_store_equivalence` renders the store-backed and in-memory query results to identical JSON.
+- **Streaming export (F2):** compares `export_to_writer` (`export_json_ms`) with materialized report rendering (`export_materialized_json_ms`) for the same options; `export_bytes_equal` checks byte length and SHA-256 parity.
+- **Persistent indices vs scans (F1):** times `nodes_for_file` and `edges_touching_file` against full store scans (`f1_node_speedup`, `f1_edge_speedup`) after comparing indexed versus scan results on multiple files (`f1_nodes_equivalent`, `f1_edges_equivalent`, `f1_store_verified`).
+- **Chunked rebuild (F3):** runs full rebuilds with `--chunk-size` and with a single batch, comparing `p95` latency, isolated peak RSS, verification counts, and a deterministic graph digest (`f3_graph_equal`).
+- **Multi-chunk catch-up (F4):** creates a commit gap with deletions, additions, and modifications, then drains a stale cursor through bounded hook invocations. It reports `f4_catchup_ms`, `f4_catchup_invocations`, and proves the caught-up graph matches a full rebuild (`f4_graph_equal`).
+- **Encoding (F6):** reads `GraphStore::encoding_stats()` directly, reporting raw codec bytes, `KGZ1`-encoded bytes, compressed record counts, compression ratio, and file-index presence (`encoding`). This is separate from `store_bytes`, which includes redb overhead and an empty-database floor.
+- **Cross-commit parse cache (F7):** compares uncached symbol extraction (`parse_cache_uncached_ms`) with a warmed `SymbolParseCache` (`parse_cache_cached_ms`), reporting hits/misses and symbol equality (`parse_cache_equivalence`).
+- **Merge pre-check:** times `run_precheck` on a fixture whose side branches overlap paths so the cross-tree parse cache is exercised (`merge_precheck_ms`).
+- **Isolated peak RSS:** memory-sensitive workloads each run in a fresh subprocess and report their own `VmHWM`/`getrusage` peak under `isolated_peak_rss` (`hook`, `query_store`, `query_eager`, `export_stream`, `export_materialized`, `f1_indices`, `rebuild_chunked`, `rebuild_single`, `f4_catchup`, `merge_precheck`, `token_queries`). Top-level `peak_rss_bytes` is kept only as a diagnostic process-wide value.
+- **Combined latency + token usage (`token_queries`):** runs the 4 core store-backed queries (`overview`, `neighborhood`, `impact`, `callchain`) across all 4 agent/human formats (`compact`, `llm`, `json`, `markdown`) with `RenderOptions::default()`, reporting warm query+render latency, cold open+query+render latency, exact output bytes/chars/lines, deterministic token estimate (`bytes.div_ceil(4)` via `kg::query::estimate_tokens`), render SHA-256 determinism, and expected symbol presence. Each task is compared against an oracle raw-source lower bound derived from the exact files containing the query's answer (plus timed raw file reads).
+
+The baseline gate compares every latency metric's `p95_ms` (including `token_<task>_<format>_warm_ms` and `token_<task>_<format>_cold_ms`) and every token count (`token_<task>_<format>_tokens`) against the saved report and fails when any metric exceeds `--max-regression-pct` unless a matching `--waive METRIC=REASON` is supplied. The JSON report includes `comparison.passed`, `failed_metrics`, `token_comparisons`, and the recorded waiver reasons. Schema mismatches are rejected, so regenerate a baseline after changing the report format. On small fixtures, noise-sensitive metrics can exceed 5%; prefer the default 1000-file fixture for release baselines and document any waiver explicitly.
 
 ### `rusty diff` vs `git diff`
 

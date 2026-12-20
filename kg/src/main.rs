@@ -848,7 +848,9 @@ fn report_query_error(error: QueryError) -> i32 {
 }
 
 fn print_stats(engine: &Engine) {
-    let stats = engine.graph().stats();
+    let stats = engine
+        .stats()
+        .unwrap_or_else(|_| engine.graph().stats().clone());
     println!(
         "Graph at {}: {} nodes, {} edges, {} files",
         engine.store_path().display(),

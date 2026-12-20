@@ -277,7 +277,7 @@ pub fn on_merge_abort(repo_path: &Path, head_hash: &str, config: &KgConfig) -> R
     Ok(())
 }
 
-fn run_precheck(
+pub(crate) fn run_precheck(
     repo_path: &Path,
     engine: &kg::Engine,
     base_hash: &str,
@@ -302,42 +302,47 @@ fn run_precheck(
 
     let registry = kg::LanguageRegistry::new()?;
     let repo_name = engine.repo_name();
+    let parse_cache = symbols::SymbolParseCache::new();
 
     let mut skipped = BTreeSet::new();
 
-    let (base_for_ours, paths) = symbols::symbols_in_tree_files_with_skipped(
+    let (base_for_ours, paths) = symbols::symbols_in_tree_files_with_skipped_cached(
         repo_path,
         &base_files,
         &to_vec(&ours_changed),
         &registry,
         repo_name,
+        &parse_cache,
     );
     skipped.extend(paths);
 
-    let (ours_symbols, paths) = symbols::symbols_in_tree_files_with_skipped(
+    let (ours_symbols, paths) = symbols::symbols_in_tree_files_with_skipped_cached(
         repo_path,
         &ours_files,
         &to_vec(&ours_changed),
         &registry,
         repo_name,
+        &parse_cache,
     );
     skipped.extend(paths);
 
-    let (base_for_theirs, paths) = symbols::symbols_in_tree_files_with_skipped(
+    let (base_for_theirs, paths) = symbols::symbols_in_tree_files_with_skipped_cached(
         repo_path,
         &base_files,
         &to_vec(&theirs_changed),
         &registry,
         repo_name,
+        &parse_cache,
     );
     skipped.extend(paths);
 
-    let (theirs_symbols, paths) = symbols::symbols_in_tree_files_with_skipped(
+    let (theirs_symbols, paths) = symbols::symbols_in_tree_files_with_skipped_cached(
         repo_path,
         &theirs_files,
         &to_vec(&theirs_changed),
         &registry,
         repo_name,
+        &parse_cache,
     );
     skipped.extend(paths);
 

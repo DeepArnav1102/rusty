@@ -63,6 +63,12 @@ pub enum HookEvent {
     PostMerge,
     /// After a branch checkout.
     PostCheckout,
+    /// After a rebase moves HEAD to a rewritten commit range.
+    PostRebase,
+    /// After a cherry-pick creates a commit and advances HEAD.
+    PostCherryPick,
+    /// After a tag operation records a target commit.
+    PostTag,
     /// Explicit/manual invocation.
     Manual,
 }
@@ -75,6 +81,9 @@ impl HookEvent {
             HookEvent::PostCommit => "post-commit",
             HookEvent::PostMerge => "post-merge",
             HookEvent::PostCheckout => "post-checkout",
+            HookEvent::PostRebase => "post-rebase",
+            HookEvent::PostCherryPick => "post-cherry-pick",
+            HookEvent::PostTag => "post-tag",
             HookEvent::Manual => "manual",
         }
     }
@@ -95,6 +104,10 @@ impl FromStr for HookEvent {
             "post-commit" | "postcommit" | "commit" => Ok(HookEvent::PostCommit),
             "post-merge" | "postmerge" | "merge" => Ok(HookEvent::PostMerge),
             "post-checkout" | "postcheckout" | "checkout" => Ok(HookEvent::PostCheckout),
+            "post-rebase" | "postrebase" | "rebase" => Ok(HookEvent::PostRebase),
+            "post-cherry-pick" | "postcherrypick" | "cherry-pick" | "cherrypick"
+            | "cherry_pick" => Ok(HookEvent::PostCherryPick),
+            "post-tag" | "posttag" | "tag" => Ok(HookEvent::PostTag),
             "manual" => Ok(HookEvent::Manual),
             other => Err(EngineError::UnknownHookEvent(other.to_string())),
         }
@@ -395,7 +408,11 @@ pub fn discover_changes(
         ]
     } else {
         match event {
-            HookEvent::PostCommit | HookEvent::Manual => vec![
+            HookEvent::PostCommit
+            | HookEvent::Manual
+            | HookEvent::PostRebase
+            | HookEvent::PostCherryPick
+            | HookEvent::PostTag => vec![
                 "diff-tree",
                 "--root",
                 "--no-commit-id",
@@ -713,6 +730,18 @@ mod tests {
             HookEvent::from_str("checkout").unwrap(),
             HookEvent::PostCheckout
         );
+        assert_eq!(
+            HookEvent::from_str("post-rebase").unwrap(),
+            HookEvent::PostRebase
+        );
+        assert_eq!(
+            HookEvent::from_str("cherry-pick").unwrap(),
+            HookEvent::PostCherryPick
+        );
+        assert_eq!(HookEvent::from_str("tag").unwrap(), HookEvent::PostTag);
+        assert_eq!(HookEvent::PostRebase.as_str(), "post-rebase");
+        assert_eq!(HookEvent::PostCherryPick.as_str(), "post-cherry-pick");
+        assert_eq!(HookEvent::PostTag.as_str(), "post-tag");
         assert!(HookEvent::from_str("nope").is_err());
         assert_eq!(HookEvent::PreCommit.as_str(), "pre-commit");
         assert_eq!(VcsKind::Git.as_str(), "git");
@@ -890,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn test_hook_reports_missing_files_without_failing() {
+    fn test_hook_reports_missing_files_as_failure() {
         let (_directory, mut engine) = engine();
         let request =
             HookRequest::new(VcsKind::Git, HookEvent::Manual).with_files(["src/never-existed.rs"]);
@@ -898,7 +927,8 @@ mod tests {
 
         assert_eq!(report.files_seen, 1);
         assert_eq!(report.missing, 1);
-        assert!(report.failures.is_empty());
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].path, "src/never-existed.rs");
     }
 
     #[test]

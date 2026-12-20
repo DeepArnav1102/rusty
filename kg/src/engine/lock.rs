@@ -72,3 +72,57 @@ impl StoreLock {
         Ok(Self { _file: file })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use tempfile::tempdir;
+
+    fn is_busy<T>(result: Result<T, EngineError>) -> bool {
+        matches!(result, Err(EngineError::StoreBusy { .. }))
+    }
+
+    #[test]
+    fn shared_readers_coexist_and_exclude_writers() {
+        let directory = tempdir().unwrap();
+        let first = StoreLock::acquire_shared(directory.path()).unwrap();
+        let second = StoreLock::acquire_shared(directory.path()).unwrap();
+        assert!(is_busy(StoreLock::acquire(directory.path())));
+
+        drop(first);
+        drop(second);
+
+        let writer = StoreLock::acquire(directory.path()).unwrap();
+        assert!(is_busy(StoreLock::try_acquire_shared(directory.path())));
+        drop(writer);
+
+        let reader = StoreLock::try_acquire_shared(directory.path()).unwrap();
+        drop(reader);
+    }
+
+    #[test]
+    fn blocking_shared_reader_waits_for_writer_release() {
+        let directory = tempdir().unwrap();
+        let writer = StoreLock::acquire(directory.path()).unwrap();
+        let path = directory.path().to_path_buf();
+        let (tx, rx) = mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let lock = StoreLock::acquire_shared(&path).unwrap();
+            tx.send(()).unwrap();
+            drop(lock);
+        });
+
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "shared reader must wait while the exclusive writer holds the lock"
+        );
+        drop(writer);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("shared reader must proceed after writer release");
+        handle.join().unwrap();
+    }
+}

@@ -28,6 +28,7 @@ mod vcs_hook;
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 
@@ -38,7 +39,11 @@ use crate::query::{QueryConfig, QueryEngine};
 use crate::resolver::{Linker, ScopeIndex};
 use crate::storage::{GraphStore, META_REPO_NAME};
 
-pub use config::{DEFAULT_GRAPH_FILE, DEFAULT_STORE_DIR, EngineConfig};
+use self::enrich::ModuleIndex;
+
+pub use config::{
+    DEFAULT_GRAPH_FILE, DEFAULT_REBUILD_CHUNK_SIZE, DEFAULT_STORE_DIR, EngineConfig,
+};
 pub use enrich::EnrichmentReport;
 pub use error::EngineError;
 pub use indexer::{
@@ -60,10 +65,14 @@ pub struct Engine {
     repo_root: PathBuf,
     repo_name: String,
     store: GraphStore,
-    graph: MemoryGraph,
+    /// Loaded eagerly for writers; lazily initialized on demand for read-only
+    /// opens so query-only processes never load the full graph.
+    graph: OnceLock<MemoryGraph>,
     registry: LanguageRegistry,
     linker: Linker,
-    scope_index: ScopeIndex,
+    /// Built on first incremental use so query-only opens stay cheap.
+    scope_index: Option<ScopeIndex>,
+    module_index: Option<ModuleIndex>,
     config: EngineConfig,
     graph_path: PathBuf,
     /// Repository-relative store directory, when the store lives inside the
@@ -122,6 +131,11 @@ impl Engine {
                 reason: "repository root is not a directory".to_string(),
             });
         }
+        if crate::repository::is_bare_repository(&repo_root) {
+            return Err(EngineError::BareRepository {
+                path: repo_root.display().to_string(),
+            });
+        }
         if config.graph_file.as_os_str().is_empty() {
             return Err(EngineError::InvalidConfig {
                 reason: "graph file name must not be empty".to_string(),
@@ -134,7 +148,7 @@ impl Engine {
             .strip_prefix(&repo_root)
             .ok()
             .and_then(|path| path.to_str())
-            .map(|path| path.replace('\\', "/"))
+            .map(normalize_path_key)
             .filter(|path| !path.is_empty());
 
         let _lock = if readonly {
@@ -187,9 +201,12 @@ impl Engine {
             Some(name) => name,
             None => derive_repo_name(&repo_root),
         };
-        let graph = store.load_graph()?;
+        let graph = if readonly {
+            OnceLock::new()
+        } else {
+            OnceLock::from(store.load_graph()?)
+        };
         let registry = LanguageRegistry::new()?;
-        let scope_index = ScopeIndex::build(&graph);
 
         Ok(Self {
             repo_root,
@@ -198,7 +215,8 @@ impl Engine {
             graph,
             registry,
             linker: Linker::default(),
-            scope_index,
+            scope_index: None,
+            module_index: None,
             config,
             graph_path,
             store_dir_relative,
@@ -232,22 +250,74 @@ impl Engine {
     }
 
     /// Read-only access to the active graph.
+    ///
+    /// A read-only engine that has not run a graph-backed operation yet loads
+    /// the full graph on first call. Read-only query commands use
+    /// [`Engine::query`] and avoid this load.
     pub fn graph(&self) -> &MemoryGraph {
-        &self.graph
+        self.graph
+            .get_or_init(|| {
+                self.store
+                    .load_graph()
+                    .expect("failed to load graph from persistent store")
+            })
     }
 
-    /// Build a read-only query engine over the active graph.
+    /// Whether the full in-memory graph has been materialized.
+    pub fn graph_loaded(&self) -> bool {
+        self.graph.get().is_some()
+    }
+
+    fn ensure_graph_loaded(&mut self) -> Result<(), EngineError> {
+        if self.graph.get().is_none() {
+            let graph = self.store.load_graph()?;
+            let _ = self.graph.set(graph);
+        }
+        Ok(())
+    }
+
+    /// Streaming read-only statistics without materializing the full graph.
+    pub fn stats(&self) -> Result<crate::graph::GraphStats, EngineError> {
+        Ok(self.store.stats()?)
+    }
+
+    /// Build a read-only query engine over the active graph or persistent store.
     ///
     /// The returned facade enforces the Phase 6 traversal caps and uses this
-    /// engine's repository name in overview output.
+    /// engine's repository name in overview output. When the full graph has
+    /// not been loaded (the normal read-only query path), the facade reads only
+    /// the records touched by each query from persistent secondary indices.
     pub fn query(&self) -> QueryEngine<'_> {
-        QueryEngine::new(
-            &self.graph,
-            QueryConfig {
-                repo_name: Some(self.repo_name.clone()),
-                ..QueryConfig::default()
-            },
-        )
+        let config = QueryConfig {
+            repo_name: Some(self.repo_name.clone()),
+            ..QueryConfig::default()
+        };
+        if let Some(graph) = self.graph.get() {
+            QueryEngine::new(graph, config)
+        } else {
+            QueryEngine::from_store(&self.store, self.repo_name.clone(), config)
+        }
+    }
+
+    /// Stream an export directly from the persistent store.
+    ///
+    /// Output matches `query().export(opts)` rendering byte-for-byte while
+    /// avoiding a full in-memory `ExportReport`.
+    pub fn export_to_writer<W: std::io::Write>(
+        &self,
+        opts: &crate::query::ExportOptions,
+        format: crate::query::OutputFormat,
+        render: &crate::query::RenderOptions,
+        writer: &mut W,
+    ) -> Result<crate::query::StreamedExport, EngineError> {
+        Ok(crate::query::stream_to_writer(
+            &self.store,
+            &self.repo_name,
+            opts,
+            format,
+            render,
+            writer,
+        )?)
     }
 
     /// Read-only access to the persistent store.
@@ -272,20 +342,29 @@ impl Engine {
             store = %self.graph_path.display()
         )
         .entered();
-        let report = indexer::rebuild(
-            &mut self.graph,
-            &self.store,
-            &self.registry,
-            &self.linker,
-            &self.repo_root,
-            &self.repo_name,
-            &DiscoveryOptions {
-                use_ignore: self.config.use_ignore,
-                extra_skipped_paths: self.store_dir_relative.iter().cloned().collect::<Vec<_>>(),
-                ignore_filenames: self.config.ignore_filenames.clone(),
-            },
-        )?;
-        self.scope_index = ScopeIndex::build(&self.graph);
+        self.ensure_graph_loaded()?;
+        let options = DiscoveryOptions {
+            use_ignore: self.config.use_ignore,
+            extra_skipped_paths: self.store_dir_relative.iter().cloned().collect::<Vec<_>>(),
+            ignore_filenames: self.config.ignore_filenames.clone(),
+        };
+        let report = {
+            let graph = self.graph.get_mut().expect("graph was loaded above");
+            indexer::rebuild(
+                graph,
+                &self.store,
+                &self.registry,
+                &self.linker,
+                &self.repo_root,
+                &self.repo_name,
+                &options,
+                self.config.rebuild_chunk_size,
+            )?
+        };
+        self.scope_index = None;
+        self.module_index = Some(ModuleIndex::from_graph(
+            self.graph.get().expect("graph was loaded above"),
+        ));
         Ok(report)
     }
 
@@ -321,13 +400,23 @@ impl Engine {
     ) -> Result<FileUpdateReport, EngineError> {
         let relative = self.normalize_path(path.as_ref())?;
         let _span = tracing::info_span!("engine.update_content", file = %relative).entered();
+        self.ensure_graph_loaded()?;
+        let scope_index = {
+            let graph = self.graph.get().expect("graph was loaded above");
+            ensure_scope_index(&mut self.scope_index, graph)
+        };
+        let module_index = {
+            let graph = self.graph.get().expect("graph was loaded above");
+            ensure_module_index(&mut self.module_index, graph)
+        };
 
         invalidator::update_file(
-            &mut self.graph,
+            self.graph.get_mut().expect("graph was loaded above"),
             &self.store,
             &self.registry,
             &self.linker,
-            &mut self.scope_index,
+            scope_index,
+            module_index,
             &self.repo_name,
             &relative,
             source,
@@ -364,13 +453,23 @@ impl Engine {
         let full = self.repo_root.join(&relative);
         self.ensure_within_repository(&full, &relative)?;
         let source = read_source(&full, &relative)?;
+        self.ensure_graph_loaded()?;
+        let scope_index = {
+            let graph = self.graph.get().expect("graph was loaded above");
+            ensure_scope_index(&mut self.scope_index, graph)
+        };
+        let module_index = {
+            let graph = self.graph.get().expect("graph was loaded above");
+            ensure_module_index(&mut self.module_index, graph)
+        };
 
         invalidator::update_file(
-            &mut self.graph,
+            self.graph.get_mut().expect("graph was loaded above"),
             &self.store,
             &self.registry,
             &self.linker,
-            &mut self.scope_index,
+            scope_index,
+            module_index,
             &self.repo_name,
             &relative,
             &source,
@@ -382,10 +481,20 @@ impl Engine {
     pub fn remove_file(&mut self, path: impl AsRef<Path>) -> Result<FileUpdateReport, EngineError> {
         let relative = self.normalize_path(path.as_ref())?;
         let _span = tracing::info_span!("engine.remove", file = %relative).entered();
+        self.ensure_graph_loaded()?;
+        let scope_index = {
+            let graph = self.graph.get().expect("graph was loaded above");
+            ensure_scope_index(&mut self.scope_index, graph)
+        };
+        let module_index = {
+            let graph = self.graph.get().expect("graph was loaded above");
+            ensure_module_index(&mut self.module_index, graph)
+        };
         invalidator::remove_file(
-            &mut self.graph,
+            self.graph.get_mut().expect("graph was loaded above"),
             &self.store,
-            &mut self.scope_index,
+            scope_index,
+            module_index,
             &relative,
         )
     }
@@ -425,12 +534,9 @@ impl Engine {
     }
 
     fn is_metadata_path(&self, relative: &str) -> bool {
-        let normalized = relative.replace('\\', "/");
-        #[cfg(windows)]
-        let normalized = normalized.to_ascii_lowercase();
+        let normalized = normalize_path_key(relative);
         let store_match = self.store_dir_relative.as_deref().is_some_and(|store| {
-            #[cfg(windows)]
-            let store = store.to_ascii_lowercase();
+            let store = normalize_path_key(store);
             normalized == store || normalized.starts_with(&format!("{store}/"))
         });
         normalized == ".git"
@@ -550,14 +656,49 @@ pub fn normalize_relative_path(repo_root: &Path, path: &Path) -> Result<String, 
             reason: "path is empty".to_string(),
         });
     }
-    if matches!(components[0].as_str(), ".kg" | ".git") {
+    let first_component = normalize_path_key(&components[0]);
+    if matches!(first_component.as_str(), ".kg" | ".git" | ".rusty") {
         return Err(EngineError::InvalidPath {
             path: path.display().to_string(),
             reason: "path points into engine or VCS metadata".to_string(),
         });
     }
 
-    Ok(components.join("/"))
+    Ok(normalize_path_key(&components.join("/")))
+}
+
+/// Normalize a repository-relative path key for storage and lookup.
+///
+/// Separators always become `/`. On Windows, keys are also case-folded to
+/// ASCII lowercase because the filesystem is case-insensitive; on Unix case
+/// is preserved so distinct files remain distinct.
+fn normalize_key_impl(path: &str, fold_case: bool) -> String {
+    let normalized = path.replace('\\', "/");
+    if fold_case {
+        normalized.to_ascii_lowercase()
+    } else {
+        normalized
+    }
+}
+
+pub(crate) fn normalize_path_key(path: &str) -> String {
+    normalize_key_impl(path, cfg!(windows))
+}
+
+/// Lazily build the in-memory scope index on first incremental update.
+fn ensure_scope_index<'a>(
+    scope_index: &'a mut Option<ScopeIndex>,
+    graph: &MemoryGraph,
+) -> &'a mut ScopeIndex {
+    scope_index.get_or_insert_with(|| ScopeIndex::build(graph))
+}
+
+/// Lazily build the module index for engines that never ran a full rebuild.
+fn ensure_module_index<'a>(
+    module_index: &'a mut Option<ModuleIndex>,
+    graph: &MemoryGraph,
+) -> &'a mut ModuleIndex {
+    module_index.get_or_insert_with(|| ModuleIndex::from_graph(graph))
 }
 
 fn derive_repo_name(repo_root: &Path) -> String {
@@ -747,6 +888,57 @@ mod tests {
     fn test_file_hash_keys_are_namespaced() {
         assert_eq!(file_hash_key("src/a.rs"), "file_hash:src/a.rs");
         assert_eq!(META_FILE_HASH_PREFIX, "file_hash:");
+    }
+
+    #[test]
+    fn test_normalize_key_impl_folds_windows_case_and_separators() {
+        assert_eq!(normalize_key_impl("SRC\\Lib.RS", true), "src/lib.rs");
+        assert_eq!(normalize_key_impl("SRC\\Lib.RS", false), "SRC/Lib.RS");
+        assert_eq!(normalize_key_impl("src/a.rs", true), "src/a.rs");
+        assert_eq!(normalize_key_impl("src/a.rs", false), "src/a.rs");
+    }
+
+    #[test]
+    fn test_file_hash_key_normalizes_separators_and_platform_case() {
+        assert_eq!(file_hash_key("src\\lib.rs"), file_hash_key("src/lib.rs"));
+        if cfg!(windows) {
+            assert_eq!(file_hash_key("SRC\\Lib.RS"), file_hash_key("src/lib.rs"));
+        } else {
+            assert_ne!(file_hash_key("SRC/Lib.RS"), file_hash_key("src/lib.rs"));
+        }
+    }
+
+    #[test]
+    fn test_stored_hash_lookup_normalizes_separator_variants() {
+        let repo = tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::write(repo.path().join("src/lib.rs"), "pub fn load() {}\n").unwrap();
+        let mut engine = Engine::open(repo.path()).unwrap();
+        engine.update_file("src/lib.rs").unwrap();
+        let stored = engine.stored_hash("src/lib.rs").unwrap().unwrap();
+        assert_eq!(
+            engine.stored_hash("src\\lib.rs").unwrap(),
+            Some(stored.clone())
+        );
+        if cfg!(windows) {
+            assert_eq!(engine.stored_hash("SRC/LIB.RS").unwrap(), Some(stored));
+        }
+    }
+
+    #[test]
+    fn test_bare_repository_layout_is_rejected_with_clear_error() {
+        let repo = tempdir().unwrap();
+        std::fs::write(repo.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir(repo.path().join("objects")).unwrap();
+        std::fs::create_dir(repo.path().join("refs")).unwrap();
+
+        let error = match Engine::open(repo.path()) {
+            Ok(_) => panic!("bare layout must be rejected"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, EngineError::BareRepository { .. }));
+        assert!(error.to_string().contains("bare"));
+        assert!(error.to_string().contains("working tree"));
     }
 
     #[test]
@@ -959,5 +1151,75 @@ mod tests {
         let rebuilt = Engine::open(repo.path()).unwrap();
         assert!(rebuilt.store().is_stale().unwrap());
         assert!(graph_path.with_extension("redb.bak.1").is_file());
+    }
+
+    #[test]
+    fn test_scope_and_module_indexes_stay_lazy_on_query_only_open() {
+        let repo = tempdir().unwrap();
+        std::fs::write(repo.path().join("main.rs"), "pub fn load() {}\n").unwrap();
+        let mut engine = Engine::open(repo.path()).unwrap();
+        assert!(engine.scope_index.is_none());
+        assert!(engine.module_index.is_none());
+
+        engine.index_repository().unwrap();
+        assert!(engine.scope_index.is_none());
+        assert!(engine.module_index.is_some());
+        drop(engine);
+
+        let readonly = Engine::open_readonly(repo.path(), EngineConfig::default()).unwrap();
+        assert!(readonly.scope_index.is_none());
+        assert!(readonly.module_index.is_none());
+        let overview = readonly
+            .query()
+            .overview(crate::query::OverviewOptions::default())
+            .unwrap();
+        assert_eq!(overview.nodes, 2);
+        assert!(readonly.scope_index.is_none());
+        assert!(readonly.module_index.is_none());
+        drop(readonly);
+
+        let mut engine = Engine::open(repo.path()).unwrap();
+        std::fs::write(
+            repo.path().join("main.rs"),
+            "pub fn load() {}\npub fn save() {}\n",
+        )
+        .unwrap();
+        engine.update_file("main.rs").unwrap();
+        assert!(engine.scope_index.is_some());
+        assert!(engine.module_index.is_some());
+    }
+
+    #[test]
+    fn readonly_engine_queries_stay_lazy_until_explicit_graph_access() {
+        let repo = tempdir().unwrap();
+        std::fs::write(
+            repo.path().join("main.rs"),
+            "pub fn save() {}\npub fn load() { save(); }\n",
+        )
+        .unwrap();
+        {
+            let mut writer = Engine::open(repo.path()).unwrap();
+            writer.index_repository().unwrap();
+            assert!(writer.graph_loaded());
+            assert!(writer.stats().is_ok());
+        }
+
+        let readonly = Engine::open_readonly(repo.path(), EngineConfig::default()).unwrap();
+        assert!(!readonly.graph_loaded());
+        let stats = readonly.stats().unwrap();
+        assert_eq!(stats.total_files, 1);
+        assert!(!readonly.graph_loaded());
+        let overview = readonly
+            .query()
+            .overview(crate::query::OverviewOptions::default())
+            .unwrap();
+        assert_eq!(overview.files, 1);
+        assert!(!readonly.graph_loaded());
+
+        let graph = readonly.graph();
+        assert!(readonly.graph_loaded());
+        assert_eq!(graph.stats().total_nodes, stats.total_nodes);
+        assert_eq!(graph.stats().total_edges, stats.total_edges);
+        assert!(!readonly.query().is_store_backed());
     }
 }

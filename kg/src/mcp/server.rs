@@ -5,7 +5,6 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{Map, Value, json};
 
-use crate::query::{QueryConfig, QueryEngine};
 
 use super::protocol::{
     self, INVALID_REQUEST, LEGACY_FALLBACK_VERSION, LEGACY_PROTOCOL_VERSIONS, MAX_REQUEST_BYTES,
@@ -226,27 +225,19 @@ impl Server {
             return Err(RpcError::invalid_params("'arguments' must be an object"));
         }
 
-        let outcome = match self.snapshot.snapshot() {
-            Ok(cached) => {
-                let engine = QueryEngine::new(
-                    &cached.graph,
-                    QueryConfig {
-                        repo_name: Some(cached.repo_name.clone()),
-                        ..QueryConfig::default()
-                    },
-                );
-                let outcome = tools::call_with_state(
-                    &engine,
+        let tool_config = &self.tool_config;
+        let outcome = match self.snapshot.with_query(
+            |engine, _repo_name, state, stale| {
+                tools::call_with_state(
+                    engine,
                     name,
                     arguments,
-                    &self.tool_config,
-                    Some(tools::SnapshotState {
-                        state: &cached.state,
-                        stale: cached.stale,
-                    }),
-                );
-                outcome
-            }
+                    tool_config,
+                    Some(tools::SnapshotState { state, stale }),
+                )
+            },
+        ) {
+            Ok(outcome) => outcome,
             Err(SnapshotError::Busy) => {
                 ToolOutcome::error("knowledge graph store is busy; retry the tool call")
             }

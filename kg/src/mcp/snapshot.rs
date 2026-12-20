@@ -1,9 +1,11 @@
 //! Manifest validation, store resolution, and the mtime/size snapshot cache.
 //!
-//! The MCP server never holds `graph.redb` open between calls. Each tool call
-//! stats the file, reuses the cached graph when `(mtime, len)` is unchanged, and
-//! otherwise opens the store read-only, loads the graph, and closes it again so
-//! writers and hooks are never blocked while the model is thinking.
+//! The MCP server never holds `graph.redb` open between calls. Tool calls use
+//! [`Snapshot::with_query`], which stats the file, opens the store read-only
+//! under the shared lock, and runs store-backed queries without materializing
+//! the full graph. The cached metadata reuses the snapshot state token when
+//! `(mtime, len)` is unchanged. [`Snapshot::snapshot`] remains available for
+//! callers that explicitly want a cached full in-memory graph.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ use crate::engine::EngineError;
 use crate::engine::lock::StoreLock;
 use crate::graph::MemoryGraph;
 use crate::persistence::SCHEMA_VERSION;
+use crate::query::{QueryConfig, QueryEngine};
 use crate::storage::{GraphStore, StorageError};
 
 pub const MANIFEST_FILE_NAME: &str = "manifest.json";
@@ -47,6 +50,16 @@ impl std::fmt::Debug for CachedGraph {
     }
 }
 
+/// Lightweight metadata cache used by lazy store-backed MCP queries.
+#[derive(Debug, Clone)]
+struct CachedMeta {
+    repo_name: String,
+    state: String,
+    stale: bool,
+    modified: SystemTime,
+    len: u64,
+}
+
 /// Startup and per-call failures.
 #[derive(Debug, Error)]
 pub enum SnapshotError {
@@ -76,6 +89,7 @@ pub struct Snapshot {
     store_dir: PathBuf,
     graph_path: PathBuf,
     cached: Option<CachedGraph>,
+    meta: Option<CachedMeta>,
 }
 
 impl Snapshot {
@@ -152,6 +166,7 @@ impl Snapshot {
             store_dir,
             graph_path,
             cached: None,
+            meta: None,
         })
     }
 
@@ -170,6 +185,113 @@ impl Snapshot {
     /// Drop the cached graph so the store handle is definitely closed.
     pub fn clear_cache(&mut self) {
         self.cached = None;
+        self.meta = None;
+    }
+
+    /// Run a read-only query against a store-backed [`QueryEngine`] without
+    /// materializing the full in-memory graph.
+    ///
+    /// The closure receives the engine, repository name, snapshot state token,
+    /// and stale flag. The store is opened read-only under the shared lock and
+    /// closed immediately after the closure returns.
+    pub fn with_query<T>(
+        &mut self,
+        run: impl FnOnce(&QueryEngine<'_>, &str, &str, bool) -> T,
+    ) -> Result<T, SnapshotError> {
+        let metadata = fs::metadata(&self.graph_path).map_err(|error| {
+            SnapshotError::Load(format!(
+                "cannot inspect store at {}: {error}",
+                self.graph_path.display()
+            ))
+        })?;
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let len = metadata.len();
+        let cached = self
+            .meta
+            .as_ref()
+            .filter(|meta| meta.modified == modified && meta.len == len)
+            .map(|meta| (meta.repo_name.clone(), meta.state.clone(), meta.stale));
+
+        let mut attempt = 0;
+        loop {
+            let _lock = match StoreLock::try_acquire_shared(&self.store_dir) {
+                Ok(lock) => lock,
+                Err(EngineError::StoreBusy { .. }) if attempt < BUSY_RETRIES => {
+                    attempt += 1;
+                    std::thread::sleep(BUSY_RETRY_DELAY);
+                    continue;
+                }
+                Err(EngineError::StoreBusy { .. }) => return Err(SnapshotError::Busy),
+                Err(error) => {
+                    return Err(SnapshotError::Load(format!(
+                        "failed to lock store at {}: {error}",
+                        self.store_dir.display()
+                    )));
+                }
+            };
+
+            match GraphStore::open_existing(&self.graph_path) {
+                Ok(store) => {
+                    let (repo_name, state, stale) = match cached.clone() {
+                        Some(meta) => meta,
+                        None => {
+                            let repo_name = store
+                                .repo_name()
+                                .map_err(|error| {
+                                    SnapshotError::Load(format!(
+                                        "failed to read repository name: {error}"
+                                    ))
+                                })?
+                                .unwrap_or_else(|| {
+                                    self.repo_root
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .unwrap_or("unknown")
+                                        .to_string()
+                                });
+                            let stale = store.is_stale().unwrap_or(false)
+                                || self.store_dir.join("STALE").is_file();
+                            let state = format!(
+                                "{:x}-{len}",
+                                modified
+                                    .duration_since(SystemTime::UNIX_EPOCH)
+                                    .map(|duration| duration.as_nanos())
+                                    .unwrap_or(0)
+                            );
+                            (repo_name, state, stale)
+                        }
+                    };
+                    let config = QueryConfig {
+                        repo_name: Some(repo_name.clone()),
+                        ..QueryConfig::default()
+                    };
+                    let engine =
+                        QueryEngine::from_store(&store, repo_name.clone(), config);
+                    let result = run(&engine, &repo_name, &state, stale);
+                    drop(engine);
+                    drop(store);
+                    self.meta = Some(CachedMeta {
+                        repo_name,
+                        state,
+                        stale,
+                        modified,
+                        len,
+                    });
+                    return Ok(result);
+                }
+                Err(error) if is_busy(&error) && attempt < BUSY_RETRIES => {
+                    attempt += 1;
+                    std::thread::sleep(BUSY_RETRY_DELAY);
+                }
+                Err(error) if is_busy(&error) => return Err(SnapshotError::Busy),
+                Err(error) => {
+                    return Err(SnapshotError::Load(format!(
+                        "failed to open store at {}: {error}",
+                        self.graph_path.display()
+                    )));
+                }
+            }
+        }
     }
 
     /// Return the cached graph, reloading it when the file identity changed.
@@ -406,5 +528,32 @@ mod tests {
         let cached = snapshot.snapshot().unwrap();
         assert_eq!(cached.repo_name, "demo");
         drop(shared);
+    }
+
+    #[test]
+    fn with_query_runs_store_backed_queries_without_full_graph_snapshot() {
+        let directory = tempdir().unwrap();
+        write_store(directory.path());
+        let mut snapshot = Snapshot::new(directory.path(), ".kg").unwrap();
+        let first = snapshot
+            .with_query(|engine, repo_name, state, stale| {
+                assert!(engine.is_store_backed());
+                assert_eq!(repo_name, "demo");
+                assert!(!state.is_empty());
+                assert!(!stale);
+                engine
+                    .overview(crate::query::OverviewOptions::default())
+                    .unwrap()
+            })
+            .unwrap();
+        assert_eq!(first.repo_name, "demo");
+        assert_eq!(first.nodes, 1);
+        assert!(snapshot.cached.is_none());
+
+        let second_state = snapshot
+            .with_query(|_, _, state, _| state.to_string())
+            .unwrap();
+        let first_state = snapshot.meta.as_ref().unwrap().state.clone();
+        assert_eq!(second_state, first_state);
     }
 }

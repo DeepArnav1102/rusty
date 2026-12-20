@@ -363,6 +363,51 @@ pub fn run() -> Result<()> {
             }
         }
         Commands::Graph { command } => {
+            // The benchmark builds its own isolated fixture and must also work
+            // outside a Rusty repository (including its hidden worker mode).
+            if let cli::GraphCommands::Bench {
+                json,
+                iterations,
+                files,
+                functions,
+                warmup,
+                chunk_size,
+                baseline,
+                save_baseline,
+                max_regression_pct,
+                waive,
+                worker,
+                worker_repo,
+                worker_store,
+                worker_base,
+                worker_ours,
+                worker_theirs,
+                worker_target,
+            } = command
+            {
+                codegraph::run_bench(codegraph::BenchOptions {
+                    json,
+                    iterations,
+                    files,
+                    functions,
+                    warmup,
+                    chunk_size,
+                    baseline,
+                    save_baseline,
+                    max_regression_pct,
+                    waive,
+                    worker,
+                    worker_repo,
+                    worker_store,
+                    worker_base,
+                    worker_ours,
+                    worker_theirs,
+                    worker_target,
+                    isolate_memory: true,
+                })?;
+                return Ok(());
+            }
+
             let repo_path = find_repo_path()?;
 
             match command {
@@ -392,6 +437,7 @@ pub fn run() -> Result<()> {
                 cli::GraphCommands::Mcp { max_nodes, format } => {
                     codegraph::run_mcp(&repo_path, max_nodes, format)?
                 }
+                cli::GraphCommands::Bench { .. } => unreachable!("handled above"),
             }
         }
         Commands::Blame {

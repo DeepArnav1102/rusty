@@ -21,7 +21,7 @@ mod error;
 pub mod schema;
 mod transaction;
 
-pub use db::{GraphStore, StoreReport, migration_backup_path};
+pub use db::{EncodingStats, GraphStore, StoreReport, migration_backup_path};
 pub use error::StorageError;
 pub use schema::{
     FileIndex, META_GRAPH_STALE, META_LAST_COMMIT, META_REPO_NAME, META_SCHEMA_VERSION,

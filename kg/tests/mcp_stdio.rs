@@ -117,7 +117,7 @@ fn modern_client_completes_discover_list_and_call() {
         responses[0]["result"]["capabilities"]["tools"],
         serde_json::json!({})
     );
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 7);
     assert_eq!(responses[2]["result"]["isError"], false);
     assert_eq!(responses[2]["result"]["resultType"], "complete");
 }
@@ -144,7 +144,7 @@ fn legacy_client_completes_initialize_and_tools_list() {
         .collect();
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-06-18");
     assert!(responses[0]["result"].get("resultType").is_none());
-    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(responses[1]["result"]["tools"].as_array().unwrap().len(), 7);
     assert!(responses[1]["result"].get("resultType").is_none());
     assert_eq!(responses[2]["result"]["isError"], false);
 }
@@ -190,5 +190,5 @@ fn server_survives_tool_errors_and_bad_requests() {
         .collect();
     assert_eq!(responses[0]["error"]["code"], -32700);
     assert_eq!(responses[1]["result"]["isError"], true);
-    assert_eq!(responses[2]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(responses[2]["result"]["tools"].as_array().unwrap().len(), 7);
 }

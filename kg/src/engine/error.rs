@@ -55,6 +55,11 @@ pub enum EngineError {
     #[error("invalid repository-relative path '{path}': {reason}")]
     InvalidPath { path: String, reason: String },
 
+    #[error(
+        "repository '{path}' is bare (no working tree); the knowledge graph requires a checked-out working tree"
+    )]
+    BareRepository { path: String },
+
     #[error("failed to run '{command}': {source}")]
     VcsCommand {
         command: String,
@@ -74,7 +79,7 @@ pub enum EngineError {
     UnknownVcs(String),
 
     #[error(
-        "unknown hook event '{0}' (expected pre-commit, post-commit, post-merge, post-checkout, or manual)"
+        "unknown hook event '{0}' (expected pre-commit, post-commit, post-merge, post-checkout, post-rebase, post-cherry-pick, post-tag, or manual)"
     )]
     UnknownHookEvent(String),
 

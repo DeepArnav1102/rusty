@@ -1268,7 +1268,7 @@ fn escape_text(value: &str) -> String {
     out
 }
 
-fn escape_markdown(value: &str) -> String {
+pub(crate) fn escape_markdown(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('|', "\\|")
@@ -1276,7 +1276,7 @@ fn escape_markdown(value: &str) -> String {
         .replace(['\n', '\r'], " ")
 }
 
-fn escape_mermaid(value: &str) -> String {
+pub(crate) fn escape_mermaid(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -1296,7 +1296,7 @@ fn escape_mermaid(value: &str) -> String {
     out
 }
 
-fn mermaid_label(symbol: &SymbolRef) -> String {
+pub(crate) fn mermaid_label(symbol: &SymbolRef) -> String {
     format!(
         "{}<br/>{}:{}",
         escape_mermaid(&symbol.qualified_name),
@@ -1305,11 +1305,11 @@ fn mermaid_label(symbol: &SymbolRef) -> String {
     )
 }
 
-fn dot_escape(value: &str) -> String {
+pub(crate) fn dot_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn dot_label(symbol: &SymbolRef) -> String {
+pub(crate) fn dot_label(symbol: &SymbolRef) -> String {
     format!(
         "{}\\n{}:{}",
         dot_escape(&symbol.qualified_name),
@@ -1318,13 +1318,13 @@ fn dot_label(symbol: &SymbolRef) -> String {
     )
 }
 
-fn short_uri(uri: &str) -> String {
+pub(crate) fn short_uri(uri: &str) -> String {
     uri.rsplit_once('#')
         .map(|(_, fragment)| fragment.to_string())
         .unwrap_or_else(|| uri.to_string())
 }
 
-fn truncate_bytes(mut text: String, max_bytes: usize) -> String {
+pub(crate) fn truncate_bytes(mut text: String, max_bytes: usize) -> String {
     if max_bytes == 0 || text.len() <= max_bytes {
         return text;
     }

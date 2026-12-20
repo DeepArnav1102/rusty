@@ -21,8 +21,15 @@ use super::{code_edge_from_graph, edges_touching_file, hash_source};
 pub const META_FILE_HASH_PREFIX: &str = "file_hash:";
 
 /// Build the metadata key for one file's content hash.
+///
+/// Paths are normalized the same way as engine path keys so Windows
+/// case/separator variants address one stored hash and Unix case variants
+/// remain distinct.
 pub fn file_hash_key(file_path: &str) -> String {
-    format!("{META_FILE_HASH_PREFIX}{file_path}")
+    format!(
+        "{META_FILE_HASH_PREFIX}{}",
+        super::normalize_path_key(file_path)
+    )
 }
 
 /// Outcome of applying one path.
@@ -88,6 +95,7 @@ pub(crate) fn update_file(
     registry: &LanguageRegistry,
     linker: &Linker,
     scope_index: &mut ScopeIndex,
+    module_index: &mut ModuleIndex,
     repo_name: &str,
     file_path: &str,
     source: &str,
@@ -111,6 +119,10 @@ pub(crate) fn update_file(
             })?;
 
     let extraction = adapter.parse_file(repo_name, file_path, source)?;
+
+    // Record whether the module index already knew this path so a failed
+    // update can restore its exact previous state without cloning the index.
+    let module_existed = module_index.contains_file(file_path);
 
     // Drop the old file from the scope index before mutating the graph, so
     // incremental resolution does not see stale candidates for this file.
@@ -152,6 +164,7 @@ pub(crate) fn update_file(
         graph,
         linker,
         scope_index,
+        module_index,
         repo_name,
         file_path,
         extraction,
@@ -161,7 +174,14 @@ pub(crate) fn update_file(
     let (resolution, enrichment, edges) = match applied {
         Ok(value) => value,
         Err(error) => {
-            let _ = restore_file_undo(graph, scope_index, file_path, undo);
+            let _ = restore_file_undo(
+                graph,
+                scope_index,
+                module_index,
+                file_path,
+                undo,
+                module_existed,
+            );
             return Err(error);
         }
     };
@@ -181,7 +201,14 @@ pub(crate) fn update_file(
     let write = match store.write_batch(&batch) {
         Ok(report) => report,
         Err(error) => {
-            let _ = restore_file_undo(graph, scope_index, file_path, undo);
+            let _ = restore_file_undo(
+                graph,
+                scope_index,
+                module_index,
+                file_path,
+                undo,
+                module_existed,
+            );
             return Err(error.into());
         }
     };
@@ -218,8 +245,10 @@ fn capture_file_undo(graph: &MemoryGraph, file_path: &str) -> Result<FileUndo, E
 fn restore_file_undo(
     graph: &mut MemoryGraph,
     scope_index: &mut ScopeIndex,
+    module_index: &mut ModuleIndex,
     file_path: &str,
     undo: FileUndo,
+    module_existed: bool,
 ) -> Result<(), EngineError> {
     graph.remove_nodes_by_file(file_path);
     for node in undo.nodes {
@@ -229,13 +258,18 @@ fn restore_file_undo(
         graph.add_edge(edge)?;
     }
     scope_index.rebuild_file(graph, file_path);
+    if !module_existed {
+        module_index.remove_file(file_path);
+    }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_extraction(
     graph: &mut MemoryGraph,
     linker: &Linker,
     scope_index: &mut ScopeIndex,
+    module_index: &mut ModuleIndex,
     repo_name: &str,
     file_path: &str,
     extraction: crate::parser::RawExtractedFile,
@@ -271,8 +305,8 @@ fn apply_extraction(
         }
     }
 
-    let module_index = ModuleIndex::from_graph(graph);
-    let mut enrichment = link_imports(graph, repo_name, &module_index, file_path, &import_records)?;
+    module_index.add_file(file_path);
+    let mut enrichment = link_imports(graph, repo_name, module_index, file_path, &import_records)?;
     enrichment.returns_linked = link_return_types(graph, file_path)?;
 
     let edges = edges_touching_file(graph, file_path)?;
@@ -284,6 +318,7 @@ pub(crate) fn remove_file(
     graph: &mut MemoryGraph,
     store: &GraphStore,
     scope_index: &mut ScopeIndex,
+    module_index: &mut ModuleIndex,
     file_path: &str,
 ) -> Result<FileUpdateReport, EngineError> {
     let hash_key = file_hash_key(file_path);
@@ -298,9 +333,11 @@ pub(crate) fn remove_file(
     }
 
     let node_count = old_indices.len();
+    let module_existed = module_index.contains_file(file_path);
     let backup = graph.clone();
     graph.remove_nodes_by_file(file_path);
     scope_index.remove_file(file_path);
+    module_index.remove_file(file_path);
 
     let mut batch = WriteBatch::new();
     batch.remove_file(file_path);
@@ -311,6 +348,9 @@ pub(crate) fn remove_file(
         Err(error) => {
             *graph = backup;
             *scope_index = ScopeIndex::build(graph);
+            if module_existed {
+                module_index.add_file(file_path);
+            }
             return Err(error.into());
         }
     };
@@ -572,18 +612,77 @@ fn main() {
 
     #[test]
     fn test_undo_restores_file_without_full_graph_clone() {
-        let (_directory, mut engine) = engine();
+        let (_directory, engine) = engine();
         let before_nodes = engine.graph().node_count();
         let before_edges = engine.graph().edge_count();
         let undo = capture_file_undo(engine.graph(), "src/lib.rs").unwrap();
 
         let mut graph = engine.graph().clone();
         let mut scope = ScopeIndex::build(&graph);
+        let mut modules = ModuleIndex::from_graph(&graph);
         graph.remove_nodes_by_file("src/lib.rs");
         assert!(graph.node_count() < before_nodes);
 
-        restore_file_undo(&mut graph, &mut scope, "src/lib.rs", undo).unwrap();
+        restore_file_undo(
+            &mut graph,
+            &mut scope,
+            &mut modules,
+            "src/lib.rs",
+            undo,
+            true,
+        )
+        .unwrap();
         assert_eq!(graph.node_count(), before_nodes);
         assert_eq!(graph.edge_count(), before_edges);
+    }
+
+    #[test]
+    fn test_incremental_module_index_matches_full_graph_after_each_change() {
+        let (directory, mut engine) = engine();
+        let assert_parity = |engine: &crate::engine::Engine| {
+            assert_eq!(
+                engine
+                    .module_index
+                    .as_ref()
+                    .expect("module index is initialized"),
+                &ModuleIndex::from_graph(engine.graph())
+            );
+        };
+        assert_parity(&engine);
+
+        // Updating an existing file changes its import target and keeps the
+        // index equal to a fresh from_graph build.
+        std::fs::write(
+            directory.path().join("src/main.rs"),
+            "use crate::lib::save;\n\nfn main() { let _ = save(1); }\n",
+        )
+        .unwrap();
+        engine.update_file("src/main.rs").unwrap();
+        assert_parity(&engine);
+
+        // Adding a new file updates only that entry incrementally.
+        std::fs::create_dir_all(directory.path().join("src/nested")).unwrap();
+        std::fs::write(
+            directory.path().join("src/nested/mod.rs"),
+            "pub fn nested() -> u32 { 1 }\n",
+        )
+        .unwrap();
+        engine.update_file("src/nested/mod.rs").unwrap();
+        assert_parity(&engine);
+
+        // A content-hash no-op leaves the index untouched and in parity.
+        let report = engine.update_file("src/nested/mod.rs").unwrap();
+        assert_eq!(report.status, FileStatus::Unchanged);
+        assert_parity(&engine);
+
+        // Removing a file drops its entry from both graph and module index.
+        std::fs::remove_file(directory.path().join("src/nested/mod.rs")).unwrap();
+        let report = engine.apply_path("src/nested/mod.rs").unwrap();
+        assert_eq!(report.status, FileStatus::Removed);
+        assert_parity(&engine);
+
+        // Hash-bypassing updates also preserve parity.
+        engine.update_file_forced("src/main.rs").unwrap();
+        assert_parity(&engine);
     }
 }
