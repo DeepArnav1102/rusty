@@ -413,11 +413,15 @@ pub enum GraphCommands {
         format: GraphMcpFormat,
     },
     /// Measure hook, query, export, rebuild, index, encoding, and parse-cache
-    /// performance on an isolated synthetic fixture
+    /// performance on an isolated synthetic fixture, or query latency and token
+    /// usage across an existing repository with `--repo`
     Bench {
         /// Emit machine-readable JSON
         #[arg(short, long, visible_alias = "j")]
         json: bool,
+        /// Benchmark this existing repository read-only instead of the synthetic fixture
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
         /// Measured samples per operation (default: 5)
         #[arg(long, default_value_t = 5)]
         iterations: usize,
