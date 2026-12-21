@@ -6,7 +6,7 @@
 //! Myers/patience/histogram/minimal algorithms, and an optional knowledge-graph
 //! semantic layer (`--semantic`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -57,6 +57,31 @@ pub fn run_diff(repo_path: &Path, args: &DiffArgs, out: &mut dyn Write) -> Resul
 
 /// Build the `Diff` IR for the given arguments.
 pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
+    anyhow::ensure!(
+        args.rename_similarity <= 100,
+        "rename similarity must be 0..=100"
+    );
+    semantic::ensure_available(args.semantic)?;
+    let mut patterns = globset::GlobSetBuilder::new();
+    let mut literals = std::collections::BTreeSet::new();
+    for path in &args.pathspec {
+        let path = path.trim_start_matches("./").trim_end_matches('/');
+        if path.contains(['*', '?', '[', '{']) {
+            patterns.add(
+                globset::GlobBuilder::new(path)
+                    .literal_separator(true)
+                    .build()?,
+            );
+        } else {
+            literals.insert(Path::new(if path == "." { "" } else { path }));
+        }
+    }
+    let patterns = patterns.build()?;
+    let matches = |path: &str| {
+        args.pathspec.is_empty()
+            || patterns.is_match(path)
+            || Path::new(path).ancestors().any(|p| literals.contains(p))
+    };
     let (from_spec, to_spec) = resolve_defaults(repo_path, args)?;
 
     let from_side = load_side(repo_path, &from_spec)?;
@@ -77,7 +102,6 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
 
     let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);
 
-    semantic::ensure_available(args.semantic)?;
     let semantic_registry = if args.semantic {
         semantic::registry()
     } else {
@@ -85,11 +109,10 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
     };
     let semantic_repo = repo_name(repo_path);
 
-    let pathspec: BTreeSet<String> = args.pathspec.iter().cloned().collect();
     let touched: Vec<String> = changed
         .touched()
         .into_iter()
-        .filter(|path| pathspec.is_empty() || pathspec.iter().any(|p| path.starts_with(p.as_str())))
+        .filter(|path| matches(path) || renames.get(path).is_some_and(|old| matches(old)))
         .collect();
 
     // Diff changed files in parallel. Each task is independent: it reads its own
@@ -124,30 +147,10 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
                 }
             };
 
-            let mut file = match (&status, old_bytes, new_bytes) {
-                (FileStatus::Added, None, Some(new)) => {
-                    if is_binary(new) {
-                        binary_file(path, None, Some(new), FileStatus::Added)
-                    } else {
-                        text_file(path, None, Some(new), args, FileStatus::Added)?
-                    }
-                }
-                (FileStatus::Deleted, Some(old), None) => {
-                    if is_binary(old) {
-                        binary_file(path, Some(old), None, FileStatus::Deleted)
-                    } else {
-                        text_file(path, Some(old), None, args, FileStatus::Deleted)?
-                    }
-                }
-                (_, Some(old), Some(new)) => {
-                    if is_binary(old) || is_binary(new) {
-                        binary_file(path, Some(old), Some(new), FileStatus::Modified)
-                    } else {
-                        text_file(path, Some(old), Some(new), args, status)?
-                    }
-                }
-                _ => unreachable!("file {path} has no readable side"),
-            };
+            if old_bytes.is_some_and(is_binary) || new_bytes.is_some_and(is_binary) {
+                return Ok(Some(binary_file(path, old_bytes, new_bytes, status)));
+            }
+            let mut file = text_file(path, old_bytes, new_bytes, args, status)?;
 
             // A whitespace-only modification ignored via `-w` yields no hunks;
             // omit it from the changeset entirely (matches `git diff -w`).
@@ -181,8 +184,10 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
         .collect();
 
     let mut files: Vec<FileDiff> = built?.into_iter().flatten().collect();
-    if args.semantic {
-        semantic::attach_callers(repo_path, &mut files);
+    if args.semantic
+        && let Side::Tree { tree_hash, .. } = &from_side
+    {
+        semantic::attach_callers(repo_path, tree_hash, &mut files);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -311,7 +316,7 @@ fn apply_renames(
     // Pass 2: similarity for the remaining candidates. Skip when the candidate
     // matrix is too large to avoid pathological O(deleted × added) blob reads.
     const MAX_SIMILARITY_PAIRS: usize = 2500;
-    let threshold = args.rename_similarity.min(100) as usize;
+    let threshold = args.rename_similarity as usize;
     let remaining_deleted: Vec<usize> = (0..deleted.len()).filter(|&i| !deleted_used[i]).collect();
     let remaining_added: Vec<usize> = (0..added.len()).filter(|&i| !added_used[i]).collect();
     if threshold > 0
@@ -384,11 +389,7 @@ fn load_text_lines(side: &Side, repo_path: &Path, path: &str) -> Option<Vec<Stri
         return None;
     }
     let text = std::str::from_utf8(&source).ok()?;
-    let mut lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
-    if lines.last().is_some_and(|last| last.is_empty()) {
-        lines.pop();
-    }
-    Some(lines)
+    Some(text.split_inclusive('\n').map(str::to_owned).collect())
 }
 
 /// Line-similarity percentage: common lines (multiset intersection) relative to
@@ -430,8 +431,8 @@ fn text_file(
     args: &DiffArgs,
     status: FileStatus,
 ) -> Result<FileDiff> {
-    let old_lines = to_lines(old.unwrap_or(&[]));
-    let new_lines = to_lines(new.unwrap_or(&[]));
+    let old_lines = to_lines(old.unwrap_or_default())?;
+    let new_lines = to_lines(new.unwrap_or_default())?;
 
     // With `--ignore-whitespace`, diff normalized lines but keep the original
     // text for rendering. Normalization preserves line indices, so the ops
@@ -453,8 +454,8 @@ fn text_file(
     let differ = resolve(algorithm);
     let ops = differ.diff(&old_cmp, &new_cmp);
 
-    let old_hash = old.and_then(from_bytes_hash);
-    let new_hash = new.and_then(from_bytes_hash);
+    let old_hash = old.map(objects::hash_bytes);
+    let new_hash = new.map(objects::hash_bytes);
 
     Ok(crate::diff::differ::ops_to_file_diff(
         path,
@@ -469,16 +470,11 @@ fn text_file(
 }
 
 /// Build a binary `FileDiff` with a safe summary (no raw bytes).
-fn binary_file(
-    path: &str,
-    old: Option<&[u8]>,
-    new: Option<&[u8]>,
-    _status: FileStatus,
-) -> FileDiff {
+fn binary_file(path: &str, old: Option<&[u8]>, new: Option<&[u8]>, status: FileStatus) -> FileDiff {
     let summary = summarize(path, old, new);
     FileDiff {
         path: path.to_string(),
-        status: FileStatus::Binary,
+        status,
         old_hash: old.map(objects::hash_bytes),
         new_hash: new.map(objects::hash_bytes),
         binary: Some(summary),
@@ -489,31 +485,21 @@ fn binary_file(
     }
 }
 
-/// Split byte content into lines, dropping a single trailing empty element
-/// produced by a final newline so an empty file yields zero lines.
-fn to_lines(content: &[u8]) -> Vec<&str> {
-    if content.is_empty() {
-        return Vec::new();
-    }
-    let text = std::str::from_utf8(content).unwrap_or("");
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
-    lines
+/// Include the terminator in the comparison key for every algorithm.
+pub(crate) fn to_lines(content: &[u8]) -> Result<Vec<&str>> {
+    Ok(std::str::from_utf8(content)?
+        .split_inclusive('\n')
+        .collect())
 }
 
 /// Collapse runs of whitespace to a single space and trim the ends, so
 /// `--ignore-whitespace` comparisons treat spacing-only changes as equal.
 fn normalize_ws(line: &str) -> String {
-    line.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn from_bytes_hash(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() {
-        return None;
+    let mut key = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.ends_with('\n') {
+        key.push('\n');
     }
-    Some(objects::hash_bytes(bytes))
+    key
 }
 
 #[cfg(test)]
@@ -522,10 +508,10 @@ mod tests {
 
     #[test]
     fn to_lines_handles_trailing_newline_and_empty() {
-        assert!(to_lines(b"").is_empty());
-        assert_eq!(to_lines(b"a\nb\n"), vec!["a", "b"]);
-        assert_eq!(to_lines(b"a\nb"), vec!["a", "b"]);
-        assert_eq!(to_lines(b"a\n\nb"), vec!["a", "", "b"]);
+        assert!(to_lines(b"").unwrap().is_empty());
+        assert_eq!(to_lines(b"a\nb\n").unwrap(), vec!["a\n", "b\n"]);
+        assert_eq!(to_lines(b"a\nb").unwrap(), vec!["a\n", "b"]);
+        assert_eq!(to_lines(b"a\n\nb").unwrap(), vec!["a\n", "\n", "b"]);
     }
 
     #[test]
