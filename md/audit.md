@@ -10,6 +10,8 @@
 
 **Phase 3 follow-up:** [Diff and MCP decisions and verification](PHASE_3_DECISIONS.md) covers the six Phase 3 goals in §14. Diff JSON v2 separates binary summaries from file operations and preserves line endings. MCP now bounds input, page sizes and traversal work, and validates state per query. The final matrix passed **1,015** tests: 364 Rusty default, 270 graph-disabled and 381 standalone KG, with no failures or ignored tests.
 
+**Phase 4 follow-up:** [Performance decisions, measurements and verification](PHASE_4_DECISIONS.md) covers the six Phase 4 goals in §14. All eight corrected diff scenarios passed parity before timing. The largest gains were in filtered worktree comparisons and unique patience anchors. Some small workloads were slower. Synthetic graph benchmarks now require schema v4, matching workloads and passing correctness checks. The final matrix passed **1,028** tests: 371 Rusty default, 275 graph-disabled and 382 standalone KG.
+
 ## 1. Audit overview
 
 | Property | Details |
@@ -964,6 +966,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 **Completion criterion:** Diff output faithfully represents changes, and MCP provides bounded, consistent responses.
 
 ### Phase 4 — Performance and scalability
+
+**Implementation:** [decisions, benchmark migration, repeat measurements and tests](PHASE_4_DECISIONS.md).
 
 1. Reduce unnecessary worktree reads.
 2. Optimize rename detection and patience anchors.

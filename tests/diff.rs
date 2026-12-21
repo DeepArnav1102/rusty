@@ -380,6 +380,28 @@ fn pathspec_limits_output_to_matching_files() {
 }
 
 #[test]
+fn exact_rename_checks_the_shared_blob_even_when_mapped() {
+    let repo = init_repo();
+    let root = repo.path();
+    write_bytes(root, "old", &vec![b'x'; 300_000]);
+    commit_all(root, "before");
+    fs::rename(root.join("old"), root.join("new")).unwrap();
+    commit_all(root, "after");
+    let args = ["diff", "-M", "--json", "HEAD~1", "HEAD", "--", "old"];
+    let report: serde_json::Value = serde_json::from_str(&assert_ok(root, &args)).unwrap();
+    let file = &report["files"][0];
+    assert_eq!(file["path"], "new");
+    assert_eq!(file["status"]["Renamed"]["from"], "old");
+    assert_eq!(file["old_hash"], file["new_hash"]);
+    assert_eq!(file["hunks"], serde_json::json!([]));
+    let blob = root
+        .join(".rusty/objects/blobs")
+        .join(file["old_hash"].as_str().unwrap());
+    fs::write(blob, vec![b'y'; 300_000]).unwrap();
+    assert_err_contains(root, &args, "Corrupt blob object");
+}
+
+#[test]
 fn rename_detection_reports_source_and_target() {
     let repo = init_repo();
     write_file(repo.path(), "old.rs", "fn a() {}\nfn b() {}\nfn c() {}\n");

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use crate::auth::Credentials;
+use crate::auth::RemoteClient;
 
 const WIRE_ENCODING: &str = "base64";
 
@@ -74,7 +74,7 @@ pub fn send_object(
     object_type: &str,
     hash: &str,
     data: &[u8],
-    creds: &Credentials,
+    creds: &RemoteClient,
 ) -> Result<()> {
     let body = json!({
         "type": object_type,
@@ -118,7 +118,7 @@ pub fn send_object(
 // CHECK IF OBJECT EXISTS
 // ============================================================
 
-pub fn object_exists(origin: &str, hash: &str, creds: &Credentials) -> Result<bool> {
+pub fn object_exists(origin: &str, hash: &str, creds: &RemoteClient) -> Result<bool> {
     let url = format!("{}/objects/{}/exists", origin.trim_end_matches('/'), hash);
 
     let response = creds
@@ -126,13 +126,20 @@ pub fn object_exists(origin: &str, hash: &str, creds: &Credentials) -> Result<bo
         .send()
         .context("Could not reach remote")?;
 
-    if !response.status().is_success() {
+    if response.status().as_u16() == 404 {
         return Ok(false);
     }
+    anyhow::ensure!(
+        response.status().is_success(),
+        "Object check failed ({})",
+        response.status()
+    );
 
     let data: serde_json::Value = response.json()?;
 
-    Ok(data["exists"].as_bool().unwrap_or(false))
+    data["exists"]
+        .as_bool()
+        .context("Invalid object existence response")
 }
 
 // ============================================================
@@ -143,7 +150,7 @@ pub fn update_ref(
     origin: &str,
     branch_ref: &str,
     commit_hash: &str,
-    creds: &Credentials,
+    creds: &RemoteClient,
 ) -> Result<()> {
     let clean_branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref);
 
@@ -186,7 +193,7 @@ pub fn update_ref(
 // ============================================================
 
 #[allow(dead_code)]
-pub fn get_ref(origin: &str, branch: &str, creds: &Credentials) -> Result<String> {
+pub fn get_ref(origin: &str, branch: &str, creds: &RemoteClient) -> Result<String> {
     let url = format!("{}/refs/{}", origin.trim_end_matches('/'), branch);
 
     let response = creds
@@ -214,7 +221,7 @@ pub fn get_ref(origin: &str, branch: &str, creds: &Credentials) -> Result<String
 // GET ALL REMOTE BRANCH REFERENCES
 // ============================================================
 
-pub fn get_all_refs(origin: &str, creds: &Credentials) -> Result<BTreeMap<String, String>> {
+pub fn get_all_refs(origin: &str, creds: &RemoteClient) -> Result<BTreeMap<String, String>> {
     let url = format!("{}/refs", origin.trim_end_matches('/'));
 
     let response = creds
@@ -263,7 +270,7 @@ pub fn get_all_refs(origin: &str, creds: &Credentials) -> Result<BTreeMap<String
 // GET OBJECT FROM REMOTE
 // ============================================================
 
-fn get_object(origin: &str, hash: &str, creds: &Credentials) -> Result<FetchedObject> {
+fn get_object(origin: &str, hash: &str, creds: &RemoteClient) -> Result<FetchedObject> {
     let url = format!("{}/objects/{}", origin.trim_end_matches('/'), hash);
 
     let response = creds
@@ -298,7 +305,7 @@ pub struct BatchCheckResult {
 pub fn check_objects_batch(
     origin: &str,
     hashes: &[String],
-    creds: &Credentials,
+    creds: &RemoteClient,
 ) -> Result<BatchCheckResult> {
     if hashes.is_empty() {
         return Ok(BatchCheckResult {
@@ -307,65 +314,28 @@ pub fn check_objects_batch(
         });
     }
 
-    let url = format!("{}/objects/batch-check", origin.trim_end_matches('/'));
-
-    let body = json!({
-        "hashes": hashes
-    });
-
-    let response = creds.request(Method::POST, &url, 30)?.json(&body).send();
-
-    let response = match response {
-        Ok(r) => r,
-        Err(_) => {
-            // Fallback for older servers without batch-check:
-            // Query one-by-one
-            let mut existing = Vec::new();
-            let mut missing = Vec::new();
-            for h in hashes {
-                if object_exists(origin, h, creds).unwrap_or(false) {
-                    existing.push(h.clone());
-                } else {
-                    missing.push(h.clone());
-                }
-            }
-            return Ok(BatchCheckResult { existing, missing });
-        }
-    };
-
-    if !response.status().is_success() {
-        // Fallback gracefully to individual checks
+    let Some(response) = creds.batch(origin, "batch-check", &json!({"hashes": hashes}))? else {
         let mut existing = Vec::new();
         let mut missing = Vec::new();
         for h in hashes {
-            if object_exists(origin, h, creds).unwrap_or(false) {
+            if object_exists(origin, h, creds)? {
                 existing.push(h.clone());
             } else {
                 missing.push(h.clone());
             }
         }
         return Ok(BatchCheckResult { existing, missing });
+    };
+    let result: BatchCheckResult = response.json().context("Malformed object check")?;
+    let mut pending: HashSet<_> = hashes.iter().collect();
+    for hash in result.existing.iter().chain(&result.missing) {
+        anyhow::ensure!(
+            pending.remove(hash),
+            "Unexpected or duplicate object check result: {hash}"
+        );
     }
-
-    let result: serde_json::Value = response.json()?;
-    let existing = result["existing"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let missing = result["missing"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(BatchCheckResult { existing, missing })
+    anyhow::ensure!(pending.is_empty(), "Incomplete object check response");
+    Ok(result)
 }
 
 // ============================================================
@@ -381,13 +351,11 @@ pub struct BatchObjectPayload {
 pub fn send_objects_batch(
     origin: &str,
     objects: &[BatchObjectPayload],
-    creds: &Credentials,
+    creds: &RemoteClient,
 ) -> Result<()> {
     if objects.is_empty() {
         return Ok(());
     }
-
-    let url = format!("{}/objects/batch-store", origin.trim_end_matches('/'));
 
     let json_objects: Vec<serde_json::Value> = objects
         .iter()
@@ -401,25 +369,11 @@ pub fn send_objects_batch(
         })
         .collect();
 
-    let body = json!({
-        "objects": json_objects
-    });
-
-    let response = creds.request(Method::POST, &url, 60)?.json(&body).send();
-
-    let response = match response {
-        Ok(r) => r,
-        Err(_) => {
-            // Fallback: send one by one
-            for obj in objects {
-                send_object(origin, &obj.object_type, &obj.hash, &obj.data, creds)?;
-            }
-            return Ok(());
-        }
-    };
-
-    if !response.status().is_success() {
-        // Fallback to one-by-one upload
+    let body = BTreeMap::from([("objects", json_objects)]);
+    if let Some(mut response) = creds.batch(origin, "batch-store", &body)? {
+        std::io::copy(&mut response, &mut std::io::sink())?;
+    } else {
+        drop(body);
         for obj in objects {
             send_object(origin, &obj.object_type, &obj.hash, &obj.data, creds)?;
         }
@@ -470,39 +424,31 @@ pub fn get_objects_batch(
     origin: &str,
     kind: &str,
     hashes: &[String],
-    creds: &Credentials,
+    creds: &RemoteClient,
 ) -> Result<Vec<(String, Vec<u8>)>> {
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
 
-    let url = format!("{}/objects/batch-get", origin.trim_end_matches('/'));
-
     let body = json!({
         "hashes": hashes
     });
 
-    let response = creds
-        .request(Method::POST, &url, 60)?
-        .json(&body)
-        .send()
-        .context("Could not fetch object batch")?;
     #[derive(serde::Deserialize)]
     struct Batch {
         objects: Vec<FetchedObject>,
     }
-    let objects = match response.status().as_u16() {
-        404 | 405 | 501 => hashes
+    let objects = match creds.batch(origin, "batch-get", &body)? {
+        None => hashes
             .iter()
             .map(|hash| get_object(origin, hash, creds))
             .collect::<Result<_>>()?,
-        200..=299 => {
+        Some(response) => {
             response
                 .json::<Batch>()
                 .context("Malformed object batch")?
                 .objects
         }
-        status => anyhow::bail!("Object batch request failed ({status})"),
     };
     verify_batch(kind, hashes, objects)
 }

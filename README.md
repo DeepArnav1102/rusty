@@ -1231,7 +1231,7 @@ The guides in a source checkout cover every command with expected output and fai
 
 ### Benchmarks as tests
 
-Criterion benchmarks are tracked rather than blocking on every pull request. CI compiles and smoke-runs them; release and nightly runs are the enforcement point.
+Run the Criterion workloads locally. For a fixture and correctness smoke check without timing, use `cargo test --manifest-path kg/Cargo.toml --bench indexing --bench query`.
 
 ```bash
 cd kg
@@ -1249,10 +1249,10 @@ Baseline from `kg/md/PHASE_8_PERFORMANCE.md`, measured on a low-power two-core A
 | Benchmark | Target | Measured | Status |
 |---|---:|---:|---|
 | Cold index, ~10k LOC | < 1.5 s | **329 ms** | ✅ |
-| Incremental update, one function body | < 8 ms | **16.7 ms** | ❌ missed |
+| Incremental update, 25 functions replaced by one (historical fixture) | < 8 ms | **16.7 ms** | ❌ missed |
 | Hash-gated no-op | < 500 µs | **18.1 µs** | ✅ |
 | 2-hop neighborhood, 5k nodes | < 300 µs | **87.5 µs** | ✅ |
-| Blast radius, 1k impacted | < 5 ms | **1.15 ms** | ✅ |
+| Blast radius, 424 impacted (1k cap) | < 5 ms | **1.15 ms** | ✅ |
 | Overview, 500 files | < 20 ms | **3.77 ms** | ✅ |
 | Peak heap, ~50k LOC | < 30 MiB | **53.2 MiB** | ❌ missed |
 
@@ -1260,14 +1260,14 @@ Baseline from `kg/md/PHASE_8_PERFORMANCE.md`, measured on a low-power two-core A
 
 Two budgets are documented misses:
 
-- **Incremental update** at 16.7 ms versus an 8 ms target. The update path is correct and atomic; the follow-up work is reducing re-resolution overhead.
+- **Incremental update** at 16.7 ms versus an 8 ms target. The corrected fixture alternates one return value while retaining all 25 functions. Remeasure before comparing it to that target.
 - **Peak heap** at 53.2 MiB versus a 30 MiB target for ~50k LOC. The graph is bounded and released after indexing, but in-memory resolution structures dominate peak usage.
 
 These are tracked, not hidden. The benchmark suite exists so regressions are visible and the misses can be closed with evidence.
 
 ### `rusty graph bench` (isolated, reproducible suite)
 
-`rusty graph bench` builds a deterministic synthetic repository under a temporary directory and never mutates the repository it is invoked from. With `--repo PATH` it instead indexes an existing repository into an isolated temporary store and benchmarks that repository's real files, symbols, calls, and rendered query outputs; the inspected repository is never modified. Schema v3 (synthetic) reports one latency distribution (`p50_ms`, `p95_ms`, `p99_ms`, `samples`, `ops_per_sample`) per operation plus equivalence checks, per-workload memory measurements, and a combined latency + token-usage matrix across query tasks and output formats. Whole-repository mode emits schema v1.
+`rusty graph bench` builds a deterministic synthetic repository in a temporary directory. With `--repo PATH` it instead indexes an existing repository into an isolated temporary store and benchmarks its real files, symbols, calls, and rendered query outputs. Synthetic schema v4 reports `p50_ms`, `p95_ms`, `p99_ms`, `stddev_ms`, `samples`, and `ops_per_sample`. When an operation is batched, percentiles and standard deviation describe the per-operation averages of the timed batches. Rebuild, merge and catch-up now use the full requested sample count. Whole-repository mode emits schema v1.
 
 ```bash
 rusty graph bench --files 1000 --functions 3 --iterations 5 --warmup 2
@@ -1283,45 +1283,33 @@ rusty graph bench --repo . --iterations 20 --warmup 5 --json > repo-bench.json
 | `--functions` | `3` | Functions per synthetic file. |
 | `--iterations` / `--warmup` | `5` / `2` | Measured and warmup samples; timing-sensitive workloads batch multiple operations per sample. |
 | `--chunk-size` | `64` | Files per atomic rebuild chunk for the F3 comparison. |
-| `--baseline PATH` | — | Compare current p95 latencies and token counts against a saved schema-v3 report. |
-| `--save-baseline PATH` | — | Write the current report as a reusable baseline. |
+| `--baseline PATH` | — | Compare current p95 latencies and token counts against a saved schema-v4 report. |
+| `--save-baseline PATH` | — | Publish a validated report atomically. Must be distinct from the input baseline, including links and path aliases. |
 | `--max-regression-pct PCT` | `5` | Reject p95 regressions above this threshold (exit code is nonzero). |
 | `--waive METRIC=REASON` | — | Document an accepted regression; repeated waivers are recorded in the report. |
 | `--json` | — | Emit only the machine-readable report. |
 
 What the suite measures directly, with the invariant that guards each optimization:
 
-- **Fixed hook workload (F8):** alternates between two revisions that preserve the same symbols for 1, 10, and 100 files (`update_file_content` semantics), so the graph does not grow across samples; `hook_graph_stable` verifies node/edge/file counts and store integrity.
+- **Fixed hook workload (F8):** alternates two revisions that preserve the same symbols for up to 1, 10, and 100 files. `hook_batch_files` gives the actual counts. Each sample must update those files; `hook_graph_stable` checks node/edge/file counts and store integrity.
 - **Lazy store-backed reads (F5):** measures read-only `Engine::open_readonly` cold open, first lazy query, store-backed neighborhood/impact/overview queries (`query_store_backed`, `query_graph_loaded_after == false`), and eager writer open (`eager_open_ms`). `query_store_equivalence` renders the store-backed and in-memory query results to identical JSON.
 - **Streaming export (F2):** compares `export_to_writer` (`export_json_ms`) with materialized report rendering (`export_materialized_json_ms`) for the same options; `export_bytes_equal` checks byte length and SHA-256 parity.
 - **Persistent indices vs scans (F1):** times `nodes_for_file` and `edges_touching_file` against full store scans (`f1_node_speedup`, `f1_edge_speedup`) after comparing indexed versus scan results on multiple files (`f1_nodes_equivalent`, `f1_edges_equivalent`, `f1_store_verified`).
 - **Chunked rebuild (F3):** runs full rebuilds with `--chunk-size` and with a single batch, comparing `p95` latency, isolated peak RSS, verification counts, and a deterministic graph digest (`f3_graph_equal`).
-- **Multi-chunk catch-up (F4):** creates a commit gap with deletions, additions, and modifications, then drains a stale cursor through bounded hook invocations. It reports `f4_catchup_ms`, `f4_catchup_invocations`, and proves the caught-up graph matches a full rebuild (`f4_graph_equal`).
+- **Multi-chunk catch-up (F4):** exercises deletions, additions, signature changes and cross-file calls, then drains a stale cursor through bounded hook invocations. `f4_graph_equal` compares full ordered records against a rebuild. `f4_manifest_equal` compares both stores' file hashes against the target commit.
 - **Encoding (F6):** reads `GraphStore::encoding_stats()` directly, reporting raw codec bytes, `KGZ1`-encoded bytes, compressed record counts, compression ratio, and file-index presence (`encoding`). This is separate from `store_bytes`, which includes redb overhead and an empty-database floor.
 - **Cross-commit parse cache (F7):** compares uncached symbol extraction (`parse_cache_uncached_ms`) with a warmed `SymbolParseCache` (`parse_cache_cached_ms`), reporting hits/misses and symbol equality (`parse_cache_equivalence`).
 - **Merge pre-check:** times `run_precheck` on a fixture whose side branches overlap paths so the cross-tree parse cache is exercised (`merge_precheck_ms`).
 - **Isolated peak RSS:** memory-sensitive workloads each run in a fresh subprocess and report their own `VmHWM`/`getrusage` peak under `isolated_peak_rss` (`hook`, `query_store`, `query_eager`, `export_stream`, `export_materialized`, `f1_indices`, `rebuild_chunked`, `rebuild_single`, `f4_catchup`, `merge_precheck`, `token_queries`). Top-level `peak_rss_bytes` is kept only as a diagnostic process-wide value.
 - **Combined latency + token usage (`token_queries`):** runs the 4 core store-backed queries (`overview`, `neighborhood`, `impact`, `callchain`) across all 4 agent/human formats (`compact`, `llm`, `json`, `markdown`) with `RenderOptions::default()`, reporting warm query+render latency, cold open+query+render latency, exact output bytes/chars/lines, deterministic token estimate (`bytes.div_ceil(4)` via `kg::query::estimate_tokens`), render SHA-256 determinism, and expected symbol presence. Each task is compared against an oracle raw-source lower bound derived from the exact files containing the query's answer (plus timed raw file reads).
 
-The baseline gate compares every latency metric's `p95_ms` (including `token_<task>_<format>_warm_ms` and `token_<task>_<format>_cold_ms`) and every token count (`token_<task>_<format>_tokens`) against the saved report and fails when any metric exceeds `--max-regression-pct` unless a matching `--waive METRIC=REASON` is supplied. The JSON report includes `comparison.passed`, `failed_metrics`, `token_comparisons`, and the recorded waiver reasons. Schema mismatches are rejected, so regenerate a baseline after changing the report format. On small fixtures, noise-sensitive metrics can exceed 5%; prefer the default 1000-file fixture for release baselines and document any waiver explicitly.
+The baseline gate requires matching workload IDs, fixture and graph dimensions, chunking, query targets, and sampling policies. It rejects failed equivalence checks on either side before comparing p95 latency and token counts. `--waive METRIC=REASON` applies only to individual performance regressions. The JSON report includes `comparison.passed`, `failed_metrics`, `token_comparisons`, and waiver reasons. Regenerate v3 baselines with v4. For release measurements, use the same idle host and build profile, increase `--iterations` (for example, 20), and inspect variability before setting thresholds.
 
 **Whole-repository mode (`--repo PATH`, schema v1).** This mode discovers the repository's source files using the same ignore rules as indexing, indexes them into a temporary `.redb` store (verified node/edge/file counts), and records full-index latency as `index_repository_ms`. It selects one `overview` target plus deterministic cohorts of real callables for `neighborhood`, `impact`, and reachable `callchain` workloads, spread across URI-sorted repository symbols and identified by exact `sym://` URIs in `task_targets`. Each `(task, format)` entry aggregates all targets for that task (`queries` gives the target count): `warm_query_render_ms` times individual query+render calls on a warm store-backed engine, and `cold_open_query_render_ms` times a fresh read-only engine open plus query+render per sample. Both report p50/p95/p99 with one operation per sample (samples = `queries * iterations`), so tail percentiles reflect individual query latency rather than batched averages. Output metrics include exact bytes/chars/lines, `estimated_tokens` using the documented `bytes.div_ceil(4)` estimator (not a model-specific tokenizer), render SHA-256, determinism, expected-symbol presence, JSON schema validity (applicable to `json`; true by definition for other formats), and an oracle raw-source baseline for the exact files needed to answer each target (`oracle_files` counts per-target reads; `oracle_unique_files` is their union). `repo_raw_bytes`/`repo_raw_tokens` cover all discovered source files. `peak_rss_bytes` is the isolated worker's peak RSS. Whole-repository mode does not support `--baseline`, `--save-baseline`, or `--waive`; use the synthetic suite for p95 regression gates. On hybrid-core or noisy desktop hosts, pin the process to one core (for example `taskset -c 1 rusty graph bench --repo . --iterations 30 --warmup 5 --json`) so p95/p99 tails are not distorted by cross-core migration or background load.
 
 ### `rusty diff` vs `git diff`
 
-`benchmarks/diff/run_benchmark.py` builds isolated Rusty and Git repositories for five shapes (small worktree, many unchanged files, one large file, rename-heavy, and mixed commit ranges), then reports median warm-cache wall time and `--numstat` parity.
-
-Measured on the same two-core AMD A9-9420 host, release profile, graph disabled (`RUSTY_KG=0`), five runs per tool:
-
-| Scenario | `rusty diff` | `git diff` | Ratio |
-|---|---:|---:|---:|
-| 40 files, 4 edited | 5.1 ms | 3.7 ms | 0.72× |
-| 1,500 files, 8 edited (commit range) | 10.8 ms | 4.8 ms | 0.44× |
-| One 60k-line file, 120 edits | 64.4 ms | 53.3 ms | 0.83× |
-| 30 renames in 120 files | 10.4 ms | 6.0 ms | 0.58× |
-| 300 files (commit range) | 6.0 ms | 5.1 ms | 0.85× |
-
-Ratios above `1.00×` favor Rusty. On this low-core host Git's C implementation wins raw wall time; Rusty's phase-4 gains are the semantic layer, stable JSON, side-by-side output, and a reusable IR rather than a startup-time victory. The large-file number reflects a real fix: Myers now stores only live diagonals (`O(D²)` trace cells) instead of a full `O(D · (N + M))` snapshot, cutting that scenario from 297 ms to 64 ms.
+The [diff benchmark](benchmarks/diff/README.md) validates each tool's per-path line counts and rename pairs against the expected changes **before timing**. Eight scenarios cover worktree and commit comparisons, path filtering, exact and edited renames, a 60,000-line file, and unique patience anchors. Run `python3 benchmarks/diff/run_benchmark.py --repeats 7` after a release build. The [latest report](benchmarks/diff/results/latest.json) includes individual warm-cache timings, medians, peak RSS, and tool identity. A ratio above `1.00×` favors Rusty.
 
 ---
 
