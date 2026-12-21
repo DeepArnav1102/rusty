@@ -55,7 +55,19 @@ pub fn publish(repo: &Path, dir: &str, bytes: &[u8]) -> Result<String> {
 }
 
 pub fn hash_file(file_path: &Path) -> Result<String> {
-    Ok(hash_bytes(&fs::read(file_path)?))
+    use std::io::{BufRead, BufReader};
+    let mut reader = BufReader::new(fs::File::open(file_path)?);
+    let mut hasher = Sha256::new();
+    loop {
+        let bytes = reader.fill_buf()?;
+        if bytes.is_empty() {
+            break;
+        }
+        hasher.update(bytes);
+        let len = bytes.len();
+        reader.consume(len);
+    }
+    Ok(hex::encode(hasher.finalize()))
 }
 
 pub fn hash_objects(file_path: &Path, repo_path: &Path) -> Result<String> {

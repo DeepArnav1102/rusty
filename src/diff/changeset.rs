@@ -1,12 +1,12 @@
 //! Resolving the two sides of a diff and computing the set of changed paths.
 //!
 //! A "side" is a commit-ish (hash/branch/HEAD), the staging index, or the
-//! working tree. Each side maps repository-relative paths to blob hashes; the
-//! working tree side also retains byte content so line diffs can run without
-//! re-reading files.
+//! working tree. Each side maps repository-relative paths to hashes. Only
+//! changed files or rename candidates need their contents materialized.
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::Read;
 use std::ops::Deref;
 use std::path::Path;
 
@@ -14,16 +14,15 @@ use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
 
 use crate::state::revision::resolve_revision;
-use crate::state::worktree::{blob_path, read_blob};
+use crate::state::worktree::blob_path;
 use crate::tree::load_tree_files;
 
 /// Blobs at or above this size are memory-mapped instead of read into a fresh
-/// buffer. Mapping avoids an extra copy and lets the OS page in only the parts
-/// of large files that the diff touches.
+/// buffer. Mapping avoids a second buffer while checking the digest.
 const MMAP_THRESHOLD: u64 = 256 * 1024;
 
 /// Owned access to file content: either a read-only memory map or an owned
-/// buffer (used for small blobs and worktree files that are already in memory).
+/// buffer (used for small blobs and mutable worktree files).
 pub enum BlobSource {
     Mapped(Mmap),
     Owned(Vec<u8>),
@@ -55,19 +54,25 @@ impl std::fmt::Debug for BlobSource {
 /// Read a blob from the object store, memory-mapping large blobs.
 pub fn read_blob_source(repo_path: &Path, blob_hash: &str) -> Result<BlobSource> {
     let path = blob_path(repo_path, blob_hash)?;
-    let file = File::open(&path)
+    let mut file = File::open(&path)
         .with_context(|| format!("Missing or unreadable blob object {blob_hash}"))?;
     let len = file.metadata()?.len();
 
-    if len >= MMAP_THRESHOLD {
-        // SAFETY: blobs are content-addressed and immutable while referenced, and
-        // the mapping is read-only. If mapping fails we fall back to a plain read.
-        if let Ok(map) = unsafe { Mmap::map(&file) } {
-            return Ok(BlobSource::Mapped(map));
-        }
-    }
-
-    Ok(BlobSource::Owned(read_blob(repo_path, blob_hash)?))
+    // SAFETY: referenced objects are immutable and mapped read-only.
+    let source = if len >= MMAP_THRESHOLD
+        && let Ok(map) = unsafe { Mmap::map(&file) }
+    {
+        BlobSource::Mapped(map)
+    } else {
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.read_to_end(&mut bytes)?;
+        BlobSource::Owned(bytes)
+    };
+    anyhow::ensure!(
+        crate::objects::hash_bytes(&source) == blob_hash,
+        "Corrupt blob object {blob_hash}"
+    );
+    Ok(source)
 }
 
 /// One side of a diff: a mapping of path -> blob hash, plus byte access.
@@ -80,35 +85,28 @@ pub enum Side {
         files: BTreeMap<String, String>,
     },
     /// The staging index.
-    Index { files: BTreeMap<String, String> },
-    /// The working tree: path -> (blob hash if already objectised, bytes).
+    Index {
+        files: BTreeMap<String, String>,
+    },
     Worktree {
-        files: BTreeMap<String, (String, Vec<u8>)>,
+        files: BTreeMap<String, String>,
     },
 }
 
 impl Side {
-    /// Repository-relative paths on this side, sorted.
-    #[allow(dead_code)]
-    pub fn paths(&self) -> Vec<String> {
+    fn files(&self) -> &BTreeMap<String, String> {
         match self {
-            Side::Tree { files, .. } => files.keys().cloned().collect(),
-            Side::Index { files } => files.keys().cloned().collect(),
-            Side::Worktree { files } => files.keys().cloned().collect(),
+            Side::Tree { files, .. } | Side::Index { files } | Side::Worktree { files } => files,
         }
     }
 
-    /// Blob hash for `path`, if this side tracks it as an object.
+    /// Expected content hash for `path`, including worktree discoveries.
     pub fn blob_hash(&self, path: &str) -> Option<&str> {
-        match self {
-            Side::Tree { files, .. } => files.get(path).map(|s| s.as_str()),
-            Side::Index { files } => files.get(path).map(|s| s.as_str()),
-            Side::Worktree { files } => files.get(path).map(|(h, _)| h.as_str()),
-        }
+        self.files().get(path).map(String::as_str)
     }
 
     /// Read byte content for `path`, memory-mapping object-store blobs when
-    /// large. Worktree content is already in memory and is cloned.
+    /// large. Detect edits between discovery and lazy worktree reads.
     pub fn source(&self, repo_path: &Path, path: &str) -> Result<BlobSource> {
         match self {
             Side::Tree { files, .. } | Side::Index { files } => {
@@ -118,10 +116,16 @@ impl Side {
                 read_blob_source(repo_path, hash)
             }
             Side::Worktree { files } => {
-                let (_, bytes) = files
+                let expected = files
                     .get(path)
                     .with_context(|| format!("path '{path}' not present on side"))?;
-                Ok(BlobSource::Owned(bytes.clone()))
+                let root = repo_path.parent().context("missing worktree root")?;
+                let bytes = std::fs::read(crate::path_check::safe_join(root, path)?)?;
+                anyhow::ensure!(
+                    crate::objects::hash_bytes(&bytes) == *expected,
+                    "worktree file '{path}' changed during diff; retry"
+                );
+                Ok(BlobSource::Owned(bytes))
             }
         }
     }
@@ -163,7 +167,11 @@ pub fn resolve_spec(spec: &str) -> Result<TreeSpec> {
 }
 
 /// Load a `Side` from a `TreeSpec`, resolving commits to their trees.
-pub fn load_side(repo_path: &Path, spec: &TreeSpec) -> Result<Side> {
+pub fn load_side(
+    repo_path: &Path,
+    spec: &TreeSpec,
+    include: &impl Fn(&str) -> bool,
+) -> Result<Side> {
     match spec {
         TreeSpec::Tree(tree_hash) => {
             let files = load_tree_files(repo_path, tree_hash)?;
@@ -185,7 +193,7 @@ pub fn load_side(repo_path: &Path, spec: &TreeSpec) -> Result<Side> {
             let repo_root = repo_path
                 .parent()
                 .context("working tree root is the repository root")?;
-            let files = walk_worktree(repo_path, repo_root)?;
+            let files = walk_worktree(repo_path, repo_root, include)?;
             Ok(Side::Worktree { files })
         }
         TreeSpec::Commit(spec) => {
@@ -201,7 +209,11 @@ pub fn load_side(repo_path: &Path, spec: &TreeSpec) -> Result<Side> {
 
 /// Discover untracked files as status does. Probe tracked paths separately
 /// because discovery can prune an entire ignored directory.
-fn walk_worktree(repo: &Path, root: &Path) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
+fn walk_worktree(
+    repo: &Path,
+    root: &Path,
+    include: &impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, String>> {
     use crate::ignore::{IgnoreConfig, IgnoreEngine};
     let mut ignore = IgnoreEngine::load(root, &IgnoreConfig::load(repo));
     let mut paths = std::collections::BTreeSet::from_iter(ignore.discover(root)?);
@@ -211,12 +223,11 @@ fn walk_worktree(repo: &Path, root: &Path) -> Result<BTreeMap<String, (String, V
         paths.extend(load_tree_files(repo, &tree)?.into_keys());
     }
     let mut files = BTreeMap::new();
-    for rel in paths {
+    for rel in paths.into_iter().filter(|p| include(p)) {
         let path = crate::path_check::safe_join(root, &rel)?;
         match path.metadata() {
             Ok(meta) if meta.is_file() => {
-                let bytes = std::fs::read(&path)?;
-                files.insert(rel, (crate::objects::hash_bytes(&bytes), bytes));
+                files.insert(rel, crate::objects::hash_file(&path)?);
             }
             Ok(_) => continue,
             Err(e)
@@ -259,13 +270,16 @@ impl ChangedPaths {
     }
 }
 
-/// Compare two object-backed sides (tree or index) by path and blob hash.
-pub fn diff_object_sides(old: &Side, new: &Side) -> ChangedPaths {
-    let old_map = side_files(old);
-    let new_map = side_files(new);
+/// Compare any two sides by path and blob hash.
+pub fn diff_object_sides(old: &Side, new: &Side, include: &impl Fn(&str) -> bool) -> ChangedPaths {
+    let old_map = old.files();
+    let new_map = new.files();
 
     let mut changed = ChangedPaths::default();
-    for (path, old_hash) in &old_map {
+    for (path, old_hash) in old_map {
+        if !include(path) {
+            continue;
+        }
         match new_map.get(path) {
             None => changed.deleted.push(path.clone()),
             Some(new_hash) if new_hash != old_hash => changed.modified.push(path.clone()),
@@ -273,53 +287,11 @@ pub fn diff_object_sides(old: &Side, new: &Side) -> ChangedPaths {
         }
     }
     for path in new_map.keys() {
-        if !old_map.contains_key(path) {
+        if include(path) && !old_map.contains_key(path) {
             changed.added.push(path.clone());
         }
     }
-    changed.added.sort();
-    changed.modified.sort();
-    changed.deleted.sort();
     changed
-}
-
-/// Compare the working tree side against an object-backed side by hashing
-/// worktree files and comparing hashes.
-#[allow(dead_code)]
-pub fn diff_worktree_vs_object(worktree: &Side, object: &Side) -> ChangedPaths {
-    let Side::Worktree { files } = worktree else {
-        panic!("diff_worktree_vs_object requires a Worktree side");
-    };
-    let object_map = side_files(object);
-
-    let mut changed = ChangedPaths::default();
-    for (path, (hash, _bytes)) in files {
-        match object_map.get(path) {
-            None => changed.added.push(path.clone()),
-            Some(object_hash) if object_hash != hash => changed.modified.push(path.clone()),
-            Some(_) => {}
-        }
-    }
-    for path in object_map.keys() {
-        if !files.contains_key(path) {
-            changed.deleted.push(path.clone());
-        }
-    }
-    changed.added.sort();
-    changed.modified.sort();
-    changed.deleted.sort();
-    changed
-}
-
-fn side_files(side: &Side) -> BTreeMap<String, String> {
-    match side {
-        Side::Tree { files, .. } => files.clone(),
-        Side::Index { files } => files.clone(),
-        Side::Worktree { files } => files
-            .iter()
-            .map(|(p, (h, _))| (p.clone(), h.clone()))
-            .collect(),
-    }
 }
 
 #[cfg(test)]

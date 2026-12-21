@@ -1706,7 +1706,9 @@ mod graph_tests {
         );
         let report: serde_json::Value = serde_json::from_slice(&out.stdout)
             .expect("graph bench --json must emit only valid JSON");
-        assert_eq!(report["schema_version"], 3);
+        assert_eq!(report["schema_version"], 4);
+        assert_eq!(report["hook_batch_files"], serde_json::json!([1, 10, 100]));
+        assert_eq!(report["f4_manifest_equal"], true);
         assert_eq!(report["fixture_files"], 100);
         assert_eq!(report["functions_per_file"], 1);
         assert!(report["graph_nodes"].as_u64().unwrap() > 0);
@@ -1985,10 +1987,22 @@ mod graph_tests {
         )
         .unwrap();
 
+        let candidate = repo.path().join("candidate.json");
+        fs::write(&candidate, "previous").unwrap();
         let rejected = run_rusty_output(
             repo.path(),
-            &[common.as_slice(), &["--baseline", baseline_arg.as_str()]].concat(),
+            &[
+                common.as_slice(),
+                &[
+                    "--baseline",
+                    baseline_arg.as_str(),
+                    "--save-baseline",
+                    "candidate.json",
+                ],
+            ]
+            .concat(),
         );
+        assert_eq!(fs::read_to_string(candidate).unwrap(), "previous");
         assert!(
             !rejected.status.success(),
             "regression gate should fail on a p95 regression"

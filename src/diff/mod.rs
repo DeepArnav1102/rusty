@@ -27,7 +27,6 @@ use crate::diff::changeset::{
 use crate::diff::differ::{DiffAlgorithm, effective_algorithm, resolve};
 use crate::diff::ir::{Diff, FileDiff, FileStatus};
 use crate::diff::renderer::{ColorChoice, DiffFormat, build_renderer};
-use crate::objects;
 
 pub struct DiffArgs {
     pub from: Option<String>,
@@ -84,10 +83,12 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
     };
     let (from_spec, to_spec) = resolve_defaults(repo_path, args)?;
 
-    let from_side = load_side(repo_path, &from_spec)?;
-    let to_side = load_side(repo_path, &to_spec)?;
-
-    let changed = compute_changed(&from_side, &to_side);
+    // A rename can cross the pathspec boundary, so preserve all candidates
+    // when -M is active and filter the paired result below.
+    let include = |path: &str| args.find_renames || matches(path);
+    let from_side = load_side(repo_path, &from_spec, &include)?;
+    let to_side = load_side(repo_path, &to_spec, &include)?;
+    let changed = diff_object_sides(&from_side, &to_side, &include);
     if changed.is_empty() {
         return Ok(Diff {
             schema_version: crate::diff::ir::DIFF_SCHEMA_VERSION,
@@ -124,33 +125,44 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
                 .get(path)
                 .map(|s| s.as_str())
                 .unwrap_or(path.as_str());
-            let old_source = if from_side.blob_hash(old_path).is_some() {
+            let old_hash = from_side.blob_hash(old_path);
+            let new_hash = to_side.blob_hash(path);
+            let old_source = if old_hash.is_some() {
                 Some(from_side.source(repo_path, old_path)?)
             } else {
                 None
             };
-            let new_source = if to_side.blob_hash(path).is_some() {
+            // An exact object-to-object rename references one immutable blob.
+            // Worktree sides must still be checked against their discovery hash.
+            let shared = old_hash == new_hash
+                && !matches!(from_side, Side::Worktree { .. })
+                && !matches!(to_side, Side::Worktree { .. });
+            let new_source = if !shared && new_hash.is_some() {
                 Some(to_side.source(repo_path, path)?)
             } else {
                 None
             };
             let old_bytes = old_source.as_ref().map(|s| s.as_slice());
-            let new_bytes = new_source.as_ref().map(|s| s.as_slice());
+            let new_bytes = if shared {
+                old_bytes
+            } else {
+                new_source.as_deref()
+            };
 
             let status = if let Some(src) = renames.get(path) {
                 FileStatus::Renamed { from: src.clone() }
             } else {
-                match (&changed.is_added(path), &changed.is_deleted(path)) {
-                    (true, false) => FileStatus::Added,
-                    (false, true) => FileStatus::Deleted,
+                match (old_bytes, new_bytes) {
+                    (None, Some(_)) => FileStatus::Added,
+                    (Some(_), None) => FileStatus::Deleted,
                     _ => FileStatus::Modified,
                 }
             };
 
-            if old_bytes.is_some_and(is_binary) || new_bytes.is_some_and(is_binary) {
+            if old_bytes.is_some_and(is_binary) || (!shared && new_bytes.is_some_and(is_binary)) {
                 return Ok(Some(binary_file(path, old_bytes, new_bytes, status)));
             }
-            let mut file = text_file(path, old_bytes, new_bytes, args, status)?;
+            let mut file = text_file(path, old_bytes, new_bytes, args, status, old_hash, new_hash)?;
 
             // A whitespace-only modification ignored via `-w` yields no hunks;
             // omit it from the changeset entirely (matches `git diff -w`).
@@ -270,12 +282,6 @@ fn spec_label(spec: &TreeSpec) -> Option<String> {
     }
 }
 
-/// Compute changed paths between two sides by comparing content hashes.
-/// `from` is the old side, `to` is the new side.
-fn compute_changed(from: &Side, to: &Side) -> ChangedPaths {
-    diff_object_sides(from, to)
-}
-
 /// Optional rename detection.
 ///
 /// Pass 1 pairs deleted/added paths with identical blob hashes. Pass 2 pairs
@@ -300,13 +306,18 @@ fn apply_renames(
     let mut added_used = vec![false; added.len()];
 
     // Pass 1: exact content match (also handles binary files).
+    // Reverse insertion preserves the lexicographically first unused match.
+    let mut by_hash = std::collections::HashMap::<&str, Vec<usize>>::new();
+    for (ai, path) in added.iter().enumerate().rev() {
+        if let Some(hash) = to.blob_hash(path) {
+            by_hash.entry(hash).or_default().push(ai);
+        }
+    }
     for (di, old_path) in deleted.iter().enumerate() {
         let Some(old_hash) = from.blob_hash(old_path) else {
             continue;
         };
-        if let Some(ai) = (0..added.len())
-            .find(|&ai| !added_used[ai] && to.blob_hash(&added[ai]) == Some(old_hash))
-        {
+        if let Some(ai) = by_hash.get_mut(old_hash).and_then(Vec::pop) {
             added_used[ai] = true;
             deleted_used[di] = true;
             renames.insert(added[ai].clone(), old_path.clone());
@@ -321,7 +332,11 @@ fn apply_renames(
     let remaining_added: Vec<usize> = (0..added.len()).filter(|&i| !added_used[i]).collect();
     if threshold > 0
         && !remaining_deleted.is_empty()
-        && remaining_deleted.len() * remaining_added.len() <= MAX_SIMILARITY_PAIRS
+        && !remaining_added.is_empty()
+        && remaining_deleted
+            .len()
+            .saturating_mul(remaining_added.len())
+            <= MAX_SIMILARITY_PAIRS
     {
         let mut old_lines: BTreeMap<usize, Option<Vec<String>>> = BTreeMap::new();
         let mut new_lines: BTreeMap<usize, Option<Vec<String>>> = BTreeMap::new();
@@ -414,15 +429,6 @@ fn similarity_ratio(old: &[String], new: &[String]) -> usize {
     common * 100 / old.len().max(new.len()).max(1)
 }
 
-impl ChangedPaths {
-    fn is_added(&self, path: &str) -> bool {
-        self.added.iter().any(|p| p == path)
-    }
-    fn is_deleted(&self, path: &str) -> bool {
-        self.deleted.iter().any(|p| p == path)
-    }
-}
-
 /// Build a text `FileDiff` by line-diffing old and new content.
 fn text_file(
     path: &str,
@@ -430,32 +436,37 @@ fn text_file(
     new: Option<&[u8]>,
     args: &DiffArgs,
     status: FileStatus,
+    old_hash: Option<&str>,
+    new_hash: Option<&str>,
 ) -> Result<FileDiff> {
+    if old_hash == new_hash {
+        return Ok(differ::ops_to_file_diff(
+            path,
+            &[],
+            &[],
+            &[],
+            args.context,
+            old_hash,
+            new_hash,
+            status,
+        ));
+    }
     let old_lines = to_lines(old.unwrap_or_default())?;
     let new_lines = to_lines(new.unwrap_or_default())?;
 
     // With `--ignore-whitespace`, diff normalized lines but keep the original
     // text for rendering. Normalization preserves line indices, so the ops
     // remain valid against `old_lines`/`new_lines`.
-    let old_norm: Vec<String>;
-    let new_norm: Vec<String>;
-    let (old_cmp, new_cmp): (Vec<&str>, Vec<&str>) = if args.ignore_whitespace {
-        old_norm = old_lines.iter().map(|l| normalize_ws(l)).collect();
-        new_norm = new_lines.iter().map(|l| normalize_ws(l)).collect();
-        (
-            old_norm.iter().map(|s| s.as_str()).collect(),
-            new_norm.iter().map(|s| s.as_str()).collect(),
-        )
+    let differ = resolve(effective_algorithm(args.algorithm, path, args.minimal));
+    let ops = if args.ignore_whitespace {
+        let old_norm: Vec<_> = old_lines.iter().map(|l| normalize_ws(l)).collect();
+        let new_norm: Vec<_> = new_lines.iter().map(|l| normalize_ws(l)).collect();
+        let old_cmp: Vec<_> = old_norm.iter().map(String::as_str).collect();
+        let new_cmp: Vec<_> = new_norm.iter().map(String::as_str).collect();
+        differ.diff(&old_cmp, &new_cmp)
     } else {
-        (old_lines.clone(), new_lines.clone())
+        differ.diff(&old_lines, &new_lines)
     };
-
-    let algorithm = effective_algorithm(args.algorithm, path, args.minimal);
-    let differ = resolve(algorithm);
-    let ops = differ.diff(&old_cmp, &new_cmp);
-
-    let old_hash = old.map(objects::hash_bytes);
-    let new_hash = new.map(objects::hash_bytes);
 
     Ok(crate::diff::differ::ops_to_file_diff(
         path,
@@ -463,8 +474,8 @@ fn text_file(
         &new_lines,
         &ops,
         args.context,
-        old_hash.as_deref(),
-        new_hash.as_deref(),
+        old_hash,
+        new_hash,
         status,
     ))
 }
@@ -475,8 +486,8 @@ fn binary_file(path: &str, old: Option<&[u8]>, new: Option<&[u8]>, status: FileS
     FileDiff {
         path: path.to_string(),
         status,
-        old_hash: old.map(objects::hash_bytes),
-        new_hash: new.map(objects::hash_bytes),
+        old_hash: summary.old_hash.clone(),
+        new_hash: summary.new_hash.clone(),
         binary: Some(summary),
         hunks: Vec::new(),
         added_lines: 0,
@@ -505,6 +516,7 @@ fn normalize_ws(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::objects;
 
     #[test]
     fn to_lines_handles_trailing_newline_and_empty() {
@@ -545,35 +557,61 @@ mod tests {
         }
     }
 
-    fn worktree(files: &[(&str, &str)]) -> Side {
+    fn worktree(root: &Path, files: &[(&str, &str)]) -> Side {
         Side::Worktree {
             files: files
                 .iter()
                 .map(|(path, body)| {
-                    (
-                        (*path).to_string(),
-                        (
-                            objects::hash_bytes(body.as_bytes()),
-                            body.as_bytes().to_vec(),
-                        ),
-                    )
+                    std::fs::write(root.join(path), body).unwrap();
+                    ((*path).to_string(), objects::hash_bytes(body.as_bytes()))
                 })
                 .collect(),
         }
     }
 
     #[test]
+    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join(".rusty");
+        let old = worktree(dir.path(), &[("a", "x"), ("b", "x")]);
+        let new = worktree(dir.path(), &[("c", "x"), ("d", "x")]);
+        let changed = diff_object_sides(&old, &new, &|_| true);
+        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);
+        assert_eq!(pairs["c"], "a");
+        assert_eq!(pairs["d"], "b");
+        std::fs::write(dir.path().join("d"), "y").unwrap();
+        assert!(
+            new.source(&repo, "d")
+                .unwrap_err()
+                .to_string()
+                .contains("changed during diff")
+        );
+    }
+
+    #[test]
     fn similarity_rename_pairs_edited_file() {
-        let from = worktree(&[("old.rs", "fn a() {}\nfn b() {}\nfn c() {}\n")]);
-        let to = worktree(&[("new.rs", "fn a() {}\nfn b() {}\nfn C() {}\n")]);
+        let dir = tempfile::tempdir().unwrap();
+        let from = worktree(
+            dir.path(),
+            &[("old.rs", "fn a() {}\nfn b() {}\nfn c() {}\n")],
+        );
+        let to = worktree(
+            dir.path(),
+            &[("new.rs", "fn a() {}\nfn b() {}\nfn C() {}\n")],
+        );
         let changed = ChangedPaths {
             added: vec!["new.rs".to_string()],
             modified: Vec::new(),
             deleted: vec!["old.rs".to_string()],
         };
 
-        let (changed, renames) =
-            apply_renames(&rename_args(50), Path::new("/tmp"), &from, &to, changed);
+        let (changed, renames) = apply_renames(
+            &rename_args(50),
+            &dir.path().join(".rusty"),
+            &from,
+            &to,
+            changed,
+        );
 
         assert_eq!(renames.get("new.rs").map(String::as_str), Some("old.rs"));
         assert!(changed.added.is_empty());
@@ -583,16 +621,22 @@ mod tests {
 
     #[test]
     fn similarity_rename_respects_threshold() {
-        let from = worktree(&[("old.rs", "one\ntwo\nthree\nfour\n")]);
-        let to = worktree(&[("new.rs", "alpha\nbeta\ngamma\ndelta\n")]);
+        let dir = tempfile::tempdir().unwrap();
+        let from = worktree(dir.path(), &[("old.rs", "one\ntwo\nthree\nfour\n")]);
+        let to = worktree(dir.path(), &[("new.rs", "alpha\nbeta\ngamma\ndelta\n")]);
         let changed = ChangedPaths {
             added: vec!["new.rs".to_string()],
             modified: Vec::new(),
             deleted: vec!["old.rs".to_string()],
         };
 
-        let (changed, renames) =
-            apply_renames(&rename_args(50), Path::new("/tmp"), &from, &to, changed);
+        let (changed, renames) = apply_renames(
+            &rename_args(50),
+            &dir.path().join(".rusty"),
+            &from,
+            &to,
+            changed,
+        );
 
         assert!(renames.is_empty());
         assert_eq!(changed.added, vec!["new.rs".to_string()]);

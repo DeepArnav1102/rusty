@@ -10,7 +10,7 @@ use crate::storage::{GraphStore, WriteBatch};
 
 use super::enrich::{EnrichmentReport, ModuleIndex, link_imports, link_return_types};
 use super::error::EngineError;
-use super::{all_graph_edges, edges_touching_file, hash_source};
+use super::{code_edge_from_graph, edges_touching_file, hash_source};
 
 /// Metadata key prefix holding a file's SHA-256 content hash.
 ///
@@ -148,22 +148,28 @@ pub(super) fn encode_facts(file: &RawExtractedFile) -> Result<String, EngineErro
         .map_err(|e| crate::StorageError::Integrity(e.to_string()).into())
 }
 
-fn resolved_edges(graph: &MemoryGraph) -> Result<BTreeMap<String, CodeEdge>, EngineError> {
-    Ok(all_graph_edges(graph)?
-        .into_iter()
-        .filter(|edge| {
-            matches!(
-                edge.kind(),
+fn visit_resolved(
+    graph: &MemoryGraph,
+    mut visit: impl FnMut(String, CodeEdge, &str, &str),
+) -> Result<(), EngineError> {
+    for index in graph.graph().node_indices() {
+        let source = &graph.graph()[index];
+        for (target, weight) in graph.outgoing_edges(index) {
+            if matches!(
+                weight.kind(),
                 crate::EdgeKind::Calls | crate::EdgeKind::Imports | crate::EdgeKind::ReturnsType
-            )
-        })
-        .map(|edge| {
-            (
-                crate::edge_key(edge.source_uri(), edge.target_uri(), edge.kind()),
-                edge,
-            )
-        })
-        .collect())
+            ) {
+                let key = crate::edge_key(source.uri(), target.uri(), weight.kind());
+                visit(
+                    key,
+                    code_edge_from_graph(source, target, weight)?,
+                    source.file_path(),
+                    target.file_path(),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // A newly visible name can change the best candidate even for a previously
@@ -184,7 +190,12 @@ fn replace(
     let mut facts = store.meta_prefix(FACTS)?;
     let mut report = FileUpdateReport::default();
     let undo = capture_file_undo(graph, path)?;
-    let previous = resolved_edges(graph)?;
+    // Keep a single rollback set. Mark surviving edges during replay instead
+    // of materializing a second graph-sized map to compute the delta.
+    let mut previous = BTreeMap::new();
+    visit_resolved(graph, |key, edge, _, _| {
+        previous.insert(key, (edge, false));
+    })?;
     let existed = modules.contains_file(path);
     if let Some((hash, file)) = &replacement {
         let encoded = encode_facts(file)?;
@@ -249,19 +260,19 @@ fn replace(
             }
             enrichment.returns_linked += link_return_types(graph, file)?;
         }
-        let current = resolved_edges(graph)?;
-        for key in previous.keys() {
-            if !current.contains_key(key) {
-                batch.remove_edge(key.clone());
-            }
-        }
-        for (key, edge) in current {
+        visit_resolved(graph, |key, edge, source, target| {
+            let unchanged = previous.get_mut(&key).is_some_and(|(old, seen)| {
+                *seen = true;
+                *old == edge
+            });
             // remove_file also deletes unchanged edges incident to this file.
-            if previous.get(&key) != Some(&edge)
-                || edge.source_uri().parse()?.file_path == path
-                || edge.target_uri().parse()?.file_path == path
-            {
+            if !unchanged || source == path || target == path {
                 batch.put_edge(edge);
+            }
+        })?;
+        for (key, (_, seen)) in &previous {
+            if !seen {
+                batch.remove_edge(key.clone());
             }
         }
         report.write = store.write_batch(&batch)?;
@@ -275,7 +286,7 @@ fn replace(
     if applied.is_err() {
         graph.clear_resolved_edges();
         restore_file_undo(graph, scope, modules, path, undo, existed)?;
-        for edge in previous.into_values() {
+        for (edge, _) in previous.into_values() {
             graph.add_edge(edge)?;
         }
     }
@@ -597,6 +608,50 @@ fn main() {
         // parses; the store must remain internally consistent either way.
         let _ = engine.update_file("src/lib.rs");
         assert!(engine.store().verify().is_ok());
+    }
+
+    #[test]
+    fn failed_deletion_restores_callers_indexes_and_file_hash() {
+        let (dir, writer) = engine();
+        drop(writer);
+        let reader = crate::Engine::open_readonly(dir.path(), Default::default()).unwrap();
+        let mut graph = reader.store().load_graph().unwrap();
+        let mut scope = ScopeIndex::build(&graph);
+        let mut modules = ModuleIndex::from_graph(&graph);
+        let snapshot = |graph: &MemoryGraph| {
+            let mut edges = super::super::all_graph_edges(graph).unwrap();
+            edges.sort_by_key(|e| crate::edge_key(e.source_uri(), e.target_uri(), e.kind()));
+            (
+                graph.node_count(),
+                edges,
+                reader.stored_hash("src/lib.rs").unwrap(),
+            )
+        };
+        let before = snapshot(&graph);
+        assert!(
+            before
+                .1
+                .iter()
+                .any(|edge| edge.kind() == crate::EdgeKind::Calls)
+        );
+        // Enter below Engine's writer preflight so the transaction fails
+        // after the in-memory deletion and caller resolution have run.
+        let result = remove_file(
+            &mut graph,
+            reader.store(),
+            &reader.linker,
+            &mut scope,
+            &mut modules,
+            reader.repo_name(),
+            "src/lib.rs",
+        );
+        assert!(matches!(
+            result,
+            Err(EngineError::Storage(crate::StorageError::ReadOnly))
+        ));
+        assert_eq!(snapshot(&graph), before);
+        assert_eq!(modules, ModuleIndex::from_graph(&graph));
+        reader.store().verify().unwrap();
     }
 
     #[test]

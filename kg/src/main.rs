@@ -600,22 +600,26 @@ fn run_export_command(
         Err(code) => return Ok(code),
     };
 
-    let report = engine.query().export(ExportOptions {
+    let options = ExportOptions {
         edge_kinds,
         max_nodes: max_nodes.unwrap_or(usize::MAX),
         max_edges: max_edges.unwrap_or(usize::MAX),
-    })?;
+    };
 
-    print_query_output(
-        QueryOutput::Export(&report),
+    use std::io::Write;
+    let mut stdout = std::io::BufWriter::new(std::io::stdout().lock());
+    engine.export_to_writer(
+        &options,
         format.map(Into::into).unwrap_or(OutputFormat::Json),
-        RenderOptions {
+        &RenderOptions {
             // An export is explicitly unbounded; do not cut it at the
             // interactive 64 KiB render budget.
             max_bytes: usize::MAX,
             ..Default::default()
         },
-    );
+        &mut stdout,
+    )?;
+    stdout.flush()?;
     Ok(0)
 }
 

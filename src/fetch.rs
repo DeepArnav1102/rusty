@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use crate::auth::Credentials;
+use crate::auth::RemoteClient;
 use crate::objects::ObjectType as Kind;
 use crate::path_check::{safe_join, validate_component, validate_object_hash};
 use crate::remote;
@@ -17,7 +17,7 @@ pub fn fetch(repo_path: &Path) -> Result<()> {
 
 pub(crate) fn fetch_locked(repo_path: &Path, _lock: &crate::state::lock::RepoLock) -> Result<()> {
     let origin = remote::get_remote(repo_path, "origin")?;
-    let creds = crate::auth::require_auth(&origin)?;
+    let creds = crate::auth::require_auth(&origin)?.connect()?;
     println!("Fetching from {origin}...");
     let refs = remote::get_all_refs(&origin, &creds)?;
     let dir = safe_join(repo_path, "refs/remotes/origin")?;
@@ -81,13 +81,17 @@ pub(crate) fn fetch_locked(repo_path: &Path, _lock: &crate::state::lock::RepoLoc
 // A cache hit saves a download, never a connectivity check. Deduplicate by
 // (kind, digest): identical bytes may legitimately occur in different stores.
 #[derive(Default)]
-struct Traversal {
+pub(crate) struct Traversal {
     seen: HashSet<(Kind, String)>,
     pending: BTreeMap<Kind, Vec<String>>,
 }
 
 impl Traversal {
-    fn enqueue(&mut self, kind: Kind, hash: String) -> Result<()> {
+    pub(crate) fn next_group(&mut self) -> Option<(Kind, Vec<String>)> {
+        self.pending.pop_first()
+    }
+
+    pub(crate) fn enqueue(&mut self, kind: Kind, hash: String) -> Result<()> {
         validate_object_hash(&hash)?;
         if self.seen.insert((kind, hash.clone())) {
             self.pending.entry(kind).or_default().push(hash);
@@ -95,7 +99,7 @@ impl Traversal {
         Ok(())
     }
 
-    fn inspect(&mut self, kind: Kind, hash: &str, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn inspect(&mut self, kind: Kind, hash: &str, bytes: &[u8]) -> Result<()> {
         match kind {
             Kind::Commit => {
                 let (commit, _) = crate::commit::parse_commit(bytes, hash)?;
@@ -131,14 +135,14 @@ impl Traversal {
 fn fetch_reachable<'a>(
     repo: &Path,
     origin: &str,
-    creds: &Credentials,
+    creds: &RemoteClient,
     tips: impl Iterator<Item = &'a String>,
 ) -> Result<()> {
     let mut walk = Traversal::default();
     for tip in tips {
         walk.enqueue(Kind::Commit, tip.clone())?;
     }
-    while let Some((kind, hashes)) = walk.pending.pop_first() {
+    while let Some((kind, hashes)) = walk.next_group() {
         let name = kind.name();
         let object_path = |hash: &str| safe_join(repo, &format!("objects/{name}s/{hash}"));
         for chunk in hashes.chunks(100) {
@@ -151,6 +155,12 @@ fn fetch_reachable<'a>(
                 }
                 if !path.is_file() {
                     bail!("Invalid cached {name} {hash}");
+                }
+                if kind == Kind::Blob {
+                    if crate::objects::hash_file(&path)? != *hash {
+                        bail!("Corrupt cached {name} {hash}");
+                    }
+                    continue;
                 }
                 let bytes = fs::read(path)?;
                 if crate::objects::hash_bytes(&bytes) != *hash {
@@ -204,12 +214,14 @@ mod tests {
             "commit",
             json!({"message":"tip","tree":empty,"parent":parent}),
         );
-        let creds = Credentials {
+        let creds = crate::auth::Credentials {
             email: String::new(),
             token: String::new(),
-            server: String::new(),
+            server: "http://localhost".into(),
             username: None,
-        };
+        }
+        .connect()
+        .unwrap();
         let check = || fetch_reachable(root, "", &creds, std::iter::once(&tip));
         check().unwrap();
         fs::write(root.join("objects/blobs").join(empty), b"damaged").unwrap();

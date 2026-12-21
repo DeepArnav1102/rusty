@@ -378,24 +378,24 @@ fn patience_range(
     for &s in a_slice {
         *a_counts.entry(s).or_insert(0) += 1;
     }
-    let mut b_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for &s in b_slice {
-        *b_counts.entry(s).or_insert(0) += 1;
+    let mut b_positions = std::collections::HashMap::new();
+    for (ib, &s) in b_slice.iter().enumerate() {
+        b_positions
+            .entry(s)
+            .and_modify(|pos| *pos = None)
+            .or_insert(Some(ib));
     }
 
     let mut anchors: Vec<(usize, usize)> = Vec::new(); // (a_index, b_index) absolute
     for (ia, &s) in a_slice.iter().enumerate() {
-        if a_counts.get(s).copied() == Some(1) && b_counts.get(s).copied() == Some(1) {
-            // Find the matching index in b.
-            if let Some(ib) = b_slice.iter().position(|&t| t == s) {
-                anchors.push((a_off + ia, b_off + ib));
-            }
+        if a_counts[s] == 1
+            && let Some(&Some(ib)) = b_positions.get(s)
+        {
+            anchors.push((a_off + ia, b_off + ib));
         }
     }
 
-    // Sort anchors by a index; find longest increasing subsequence by b index
-    // to get a valid common subsequence.
-    anchors.sort_by_key(|&(ia, _)| ia);
+    // Enumeration already orders anchors by the first input.
     let lis = longest_increasing_subsequence(&anchors);
 
     if lis.is_empty() {
