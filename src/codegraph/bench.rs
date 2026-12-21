@@ -2,7 +2,9 @@
 //!
 //! `rusty graph bench` builds its own synthetic repository under a temporary
 //! directory, indexes it once, and then measures the operations that Phase 3
-//! optimizations (F1–F8) are allowed to change:
+//! optimizations (F1–F8) are allowed to change. With `--repo PATH` it instead
+//! indexes an existing repository into an isolated temporary store and reports
+//! whole-repository query latency percentiles and token usage:
 //!
 //! * hooks on a fixed same-symbol workload (1/10/100 files) so the graph does
 //!   not grow between samples;
@@ -21,7 +23,7 @@
 //! order is fixed by the report structs and text output is one `key: value`
 //! line per metric.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -65,6 +67,15 @@ const EXPORT_BATCH: usize = 2;
 const PARSE_CACHE_BATCH: usize = 4;
 const MAX_REBUILD_SAMPLES: usize = 5;
 const MAX_MERGE_SAMPLES: usize = 5;
+
+/// Schema version of the whole-repository benchmark report.
+pub const REPO_BENCH_SCHEMA_VERSION: u32 = 1;
+/// Number of real repository symbols sampled per multi-target query workload.
+const REPO_NEIGHBORHOOD_TARGETS: usize = 4;
+const REPO_IMPACT_TARGETS: usize = 4;
+const REPO_CALLCHAIN_TARGETS: usize = 3;
+const REPO_CALLCHAIN_MAX_SOURCES: usize = 64;
+const REPO_CALLCHAIN_MAX_DEPTH: usize = 4;
 
 /// p50/p95/p99 latency summary in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -173,6 +184,96 @@ pub struct TokenBenchSummary {
     pub json_savings_pct: f64,
     pub markdown_savings_pct: f64,
     pub entries: Vec<TokenQueryEntry>,
+}
+
+/// One concrete symbol target selected for a whole-repository query workload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoTaskTarget {
+    pub task: String,
+    pub primary_uri: Option<String>,
+    pub primary_name: String,
+    pub secondary_uri: Option<String>,
+    pub secondary_name: Option<String>,
+}
+
+/// Combined latency and token measurement for one whole-repo `(task, format)`
+/// workload. Multi-target tasks aggregate all their query instances.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoTokenEntry {
+    pub task: String,
+    pub format: String,
+    /// Number of real repository targets aggregated in this entry.
+    pub queries: usize,
+    /// Per-target query+render latency on a warm store-backed engine.
+    pub warm_query_render_ms: Latency,
+    /// Per-target fresh read-only open + query + render latency.
+    pub cold_open_query_render_ms: Latency,
+    pub output_bytes: u64,
+    pub output_chars: u64,
+    pub output_lines: u64,
+    /// Deterministic `bytes.div_ceil(4)` token estimate summed across targets.
+    pub estimated_tokens: u64,
+    pub render_sha256: String,
+    pub deterministic: bool,
+    pub expected_content_present: bool,
+    /// JSON envelope parses with `schema_version` (true by definition for
+    /// non-JSON formats).
+    pub json_valid: bool,
+    pub oracle_files: usize,
+    pub oracle_unique_files: usize,
+    pub oracle_raw_bytes: u64,
+    pub oracle_raw_tokens: u64,
+    pub oracle_raw_read_ms: Latency,
+    pub token_savings_pct: f64,
+    pub token_ratio: f64,
+}
+
+/// Query metrics gathered by the isolated whole-repository worker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoQuerySummary {
+    pub store_backed: bool,
+    pub graph_loaded_after: bool,
+    pub all_deterministic: bool,
+    pub all_expected_content_present: bool,
+    pub all_json_valid: bool,
+    pub token_estimator: String,
+    pub oracle_methodology: String,
+    pub task_targets: Vec<RepoTaskTarget>,
+    pub total_oracle_raw_tokens: u64,
+    pub total_kg_tokens_llm: u64,
+    pub total_kg_tokens_compact: u64,
+    pub total_kg_tokens_json: u64,
+    pub total_kg_tokens_markdown: u64,
+    pub llm_savings_pct: f64,
+    pub compact_savings_pct: f64,
+    pub json_savings_pct: f64,
+    pub markdown_savings_pct: f64,
+    pub entries: Vec<RepoTokenEntry>,
+}
+
+/// Whole-repository benchmark report. Indexing runs against an isolated
+/// temporary store; the benchmark never mutates the inspected repository.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoBenchReport {
+    pub schema_version: u32,
+    pub repo_path: String,
+    pub repo_name: String,
+    pub iterations: usize,
+    pub warmup: usize,
+    pub chunk_size: usize,
+    pub source_files: usize,
+    pub indexed_files: usize,
+    pub source_files_match: bool,
+    pub repo_raw_bytes: u64,
+    pub repo_raw_tokens: u64,
+    pub graph_nodes: usize,
+    pub graph_edges: usize,
+    pub store_bytes: u64,
+    pub store_verified: bool,
+    pub index_repository_ms: Latency,
+    pub peak_rss_bytes: Option<u64>,
+    #[serde(flatten)]
+    pub query: RepoQuerySummary,
 }
 
 /// One token-usage metric's comparison against a saved baseline.
@@ -306,6 +407,16 @@ pub fn run_bench(options: BenchOptions) -> Result<()> {
         // Worker processes always capture their own peak RSS.
         let output = execute_worker(&spec, true)?;
         println!("{}", serde_json::to_string(&output)?);
+        return Ok(());
+    }
+
+    if let Some(repo) = options.repo.clone() {
+        let report = run_repo_bench_report(&options, &repo)?;
+        if options.json {
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        } else {
+            print_repo_report(&report);
+        }
         return Ok(());
     }
 
@@ -727,6 +838,119 @@ fn run_bench_report_with_options(options: &BenchOptions) -> Result<BenchReport> 
     })
 }
 
+fn repo_engine_config(store_dir: &Path, chunk_size: usize) -> EngineConfig {
+    let mut config = KgConfig::default().engine_config();
+    config.store_dir = store_dir.to_path_buf();
+    config.rebuild_chunk_size = chunk_size.max(1);
+    config
+}
+
+fn run_repo_bench_report(options: &BenchOptions, repo_path: &Path) -> Result<RepoBenchReport> {
+    if options.baseline.is_some() || options.save_baseline.is_some() {
+        bail!("--baseline and --save-baseline are only supported for the synthetic benchmark");
+    }
+    if !options.waive.is_empty() {
+        bail!("--waive is only supported together with --baseline");
+    }
+    let options = normalize_options(options.clone());
+    let repo_path = repo_path
+        .canonicalize()
+        .with_context(|| format!("resolving repository path {}", repo_path.display()))?;
+    if !repo_path.is_dir() {
+        bail!(
+            "benchmark repository is not a directory: {}",
+            repo_path.display()
+        );
+    }
+
+    let root = tempfile::tempdir()?;
+    let store_dir = root.path().join("prepared-store");
+    let config = repo_engine_config(&store_dir, options.chunk_size);
+    let mut engine = Engine::open_with_config(&repo_path, config.clone())?;
+    let index_report = engine.index_repository()?;
+    let repo_name = engine.repo_name().to_string();
+    let stats = engine.graph()?.stats();
+    let verify = engine.store().verify()?;
+    drop(engine);
+    let store_bytes = fs::metadata(store_dir.join(kg::DEFAULT_GRAPH_FILE))?.len();
+    let store_verified =
+        verify.nodes == stats.total_nodes && verify.edges == stats.total_edges && verify.files > 0;
+
+    let registry = LanguageRegistry::new()?;
+    let discovery = kg::DiscoveryOptions {
+        use_ignore: config.use_ignore,
+        extra_skipped_paths: Vec::new(),
+        ignore_filenames: config.ignore_filenames.clone(),
+    };
+    let source_files = kg::discover_source_files_with_options(&repo_path, &registry, &discovery)?;
+    let mut repo_raw_bytes = 0u64;
+    for rel in &source_files {
+        repo_raw_bytes += fs::metadata(repo_path.join(rel))
+            .with_context(|| format!("reading metadata for source file {rel}"))?
+            .len();
+    }
+    let repo_raw_tokens = kg::query::estimate_tokens(repo_raw_bytes as usize) as u64;
+    let source_file_count = source_files.len();
+    let indexed_files = index_report.files_indexed;
+    let source_files_match = source_file_count == indexed_files;
+
+    let index_iterations = options.iterations;
+    let index_warmup = options.warmup;
+    let index_repository_ms = measure_repeated(index_iterations, index_warmup, 1, |_| {
+        let temporary = tempfile::tempdir()?;
+        let config = repo_engine_config(temporary.path(), options.chunk_size);
+        let mut engine = Engine::open_with_config(&repo_path, config)?;
+        let report = engine.index_repository()?;
+        std::hint::black_box((
+            report.files_indexed,
+            report.nodes_written,
+            report.edges_written,
+        ));
+        Ok(())
+    })?;
+
+    let worker = run_workload(
+        &options,
+        WorkloadSpec {
+            name: "repo_bench".to_string(),
+            files: options.files,
+            functions: options.functions,
+            iterations: options.iterations,
+            warmup: options.warmup,
+            chunk_size: options.chunk_size,
+            repo: Some(repo_path.clone()),
+            store: Some(store_dir),
+            base: None,
+            ours: None,
+            theirs: None,
+            target: None,
+        },
+    )?;
+    let query: RepoQuerySummary = serde_json::from_str(&worker.text("repo_summary_json")?)
+        .context("parsing repo_bench summary JSON")?;
+
+    Ok(RepoBenchReport {
+        schema_version: REPO_BENCH_SCHEMA_VERSION,
+        repo_path: repo_path.display().to_string(),
+        repo_name,
+        iterations: options.iterations,
+        warmup: options.warmup,
+        chunk_size: options.chunk_size,
+        source_files: source_file_count,
+        indexed_files,
+        source_files_match,
+        repo_raw_bytes,
+        repo_raw_tokens,
+        graph_nodes: stats.total_nodes,
+        graph_edges: stats.total_edges,
+        store_bytes,
+        store_verified,
+        index_repository_ms,
+        peak_rss_bytes: worker.peak_rss_bytes,
+        query,
+    })
+}
+
 fn prepare_store(
     source_repo: &Path,
     store_dir: &Path,
@@ -978,6 +1202,7 @@ fn execute_worker(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOutpu
         "f4_catchup" => worker_f4_catchup(spec, capture_peak),
         "merge" => worker_merge(spec, capture_peak),
         "token_bench" => worker_token_bench(spec, capture_peak),
+        "repo_bench" => worker_repo_bench(spec, capture_peak),
         other => bail!("unknown benchmark worker workload '{other}'"),
     }
 }
@@ -2044,6 +2269,736 @@ fn check_expected_symbols(
     }
 }
 
+struct RepoNodeInfo {
+    name: String,
+    callable: bool,
+}
+
+struct PendingRepoEntry {
+    task: String,
+    format: OutputFormat,
+    targets: Vec<RepoTaskTarget>,
+    queries: usize,
+    warm_query_render_ms: Latency,
+    output_bytes: u64,
+    output_chars: u64,
+    output_lines: u64,
+    estimated_tokens: u64,
+    render_sha256: String,
+    deterministic: bool,
+    expected_content_present: bool,
+    json_valid: bool,
+    oracle_files: usize,
+    oracle_unique_files: usize,
+    oracle_raw_bytes: u64,
+    oracle_raw_tokens: u64,
+    oracle_raw_read_ms: Latency,
+    token_savings_pct: f64,
+    token_ratio: f64,
+}
+
+fn worker_repo_bench(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOutput> {
+    let repo = required_repo(spec)?;
+    let store_dir = required_store(spec)?;
+    let config = repo_engine_config(store_dir, spec.chunk_size);
+    let engine = Engine::open_readonly(repo, config.clone())?;
+    if engine.graph_loaded() {
+        bail!("repo_bench opened read-only engine with graph already loaded");
+    }
+    let repo_name = engine.repo_name().to_string();
+    let query = engine.query();
+    let store_backed = query.is_store_backed();
+    if !store_backed {
+        bail!("repo_bench expected a store-backed QueryEngine");
+    }
+
+    let registry = LanguageRegistry::new()?;
+    let discovery = kg::DiscoveryOptions {
+        use_ignore: config.use_ignore,
+        extra_skipped_paths: Vec::new(),
+        ignore_filenames: config.ignore_filenames.clone(),
+    };
+    let repo_source_files = kg::discover_source_files_with_options(repo, &registry, &discovery)?;
+    let plan = select_repo_task_targets(engine.store(), &repo_name)?;
+    let render_opts = RenderOptions::default();
+    let formats = [
+        OutputFormat::Compact,
+        OutputFormat::LlmCompact,
+        OutputFormat::Json,
+        OutputFormat::Markdown,
+    ];
+    let tasks = ["overview", "neighborhood", "impact", "callchain"];
+
+    let mut pending = Vec::new();
+    let mut task_targets = Vec::new();
+    let mut total_oracle_raw_tokens = 0u64;
+    let mut total_kg_tokens_llm = 0u64;
+    let mut total_kg_tokens_compact = 0u64;
+    let mut total_kg_tokens_json = 0u64;
+    let mut total_kg_tokens_markdown = 0u64;
+    let mut all_deterministic = true;
+    let mut all_expected_content_present = true;
+    let mut all_json_valid = true;
+
+    for task in tasks {
+        let targets: Vec<RepoTaskTarget> = plan
+            .iter()
+            .filter(|target| target.task == task)
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            continue;
+        }
+
+        let mut oracle_paths_per_target = Vec::with_capacity(targets.len());
+        let mut oracle_files = 0usize;
+        let mut oracle_unique_files = BTreeSet::new();
+        let mut oracle_raw_bytes = 0u64;
+        let mut oracle_raw_tokens = 0u64;
+        for target in &targets {
+            let paths = repo_oracle_files_for_task(&query, task, target, &repo_source_files)?;
+            let mut target_raw_bytes = 0u64;
+            for rel in &paths {
+                target_raw_bytes += fs::metadata(repo.join(rel))
+                    .with_context(|| format!("reading metadata for oracle file {rel}"))?
+                    .len();
+                oracle_unique_files.insert(rel.clone());
+            }
+            oracle_files += paths.len();
+            oracle_raw_bytes += target_raw_bytes;
+            oracle_raw_tokens += kg::query::estimate_tokens(target_raw_bytes as usize) as u64;
+            oracle_paths_per_target.push(paths.into_iter().collect::<Vec<_>>());
+        }
+        total_oracle_raw_tokens += oracle_raw_tokens;
+        let oracle_raw_read_ms = measure_repo_oracle_read_latency(
+            repo,
+            &oracle_paths_per_target,
+            spec.iterations,
+            spec.warmup,
+        )?;
+        task_targets.extend(targets.iter().cloned());
+
+        for format in formats {
+            let warm_query_render_ms = measure_repo_warm_task_format(
+                &query,
+                task,
+                &targets,
+                format,
+                &render_opts,
+                spec.iterations,
+                spec.warmup,
+            )?;
+            let outputs = render_repo_task_outputs(&query, task, &targets, format, &render_opts)?;
+            let outputs_repeat =
+                render_repo_task_outputs(&query, task, &targets, format, &render_opts)?;
+            let deterministic = outputs == outputs_repeat;
+            if !deterministic {
+                all_deterministic = false;
+            }
+
+            let mut hasher = Sha256::new();
+            let mut output_bytes = 0u64;
+            let mut output_chars = 0u64;
+            let mut output_lines = 0u64;
+            let mut estimated_tokens = 0u64;
+            let mut expected_content_present = true;
+            let mut json_valid = true;
+            for ((text, estimate), target) in outputs.iter().zip(&targets) {
+                hasher.update(
+                    target
+                        .primary_uri
+                        .as_deref()
+                        .unwrap_or("overview")
+                        .as_bytes(),
+                );
+                if let Some(secondary) = &target.secondary_uri {
+                    hasher.update(b"->");
+                    hasher.update(secondary.as_bytes());
+                }
+                hasher.update([0]);
+                hasher.update(text.as_bytes());
+                hasher.update([0xff]);
+                output_bytes += text.len() as u64;
+                output_chars += text.chars().count() as u64;
+                output_lines += text.lines().count() as u64;
+                estimated_tokens += *estimate as u64;
+                if !repo_expected_content_present(task, text, target) {
+                    expected_content_present = false;
+                }
+                if format == OutputFormat::Json {
+                    let valid = serde_json::from_str::<serde_json::Value>(text)
+                        .ok()
+                        .is_some_and(|value| value.get("schema_version").is_some());
+                    if !valid {
+                        json_valid = false;
+                    }
+                }
+            }
+            if !expected_content_present {
+                all_expected_content_present = false;
+            }
+            if !json_valid {
+                all_json_valid = false;
+            }
+            let render_sha256 = hex::encode(hasher.finalize());
+
+            let (token_savings_pct, token_ratio) = if oracle_raw_tokens > 0 {
+                let ratio = estimated_tokens as f64 / oracle_raw_tokens as f64;
+                ((1.0 - ratio) * 100.0, ratio)
+            } else {
+                (0.0, 0.0)
+            };
+            match format {
+                OutputFormat::LlmCompact => total_kg_tokens_llm += estimated_tokens,
+                OutputFormat::Compact => total_kg_tokens_compact += estimated_tokens,
+                OutputFormat::Json => total_kg_tokens_json += estimated_tokens,
+                OutputFormat::Markdown => total_kg_tokens_markdown += estimated_tokens,
+                _ => {}
+            }
+            pending.push(PendingRepoEntry {
+                task: task.to_string(),
+                format,
+                targets: targets.clone(),
+                queries: targets.len(),
+                warm_query_render_ms,
+                output_bytes,
+                output_chars,
+                output_lines,
+                estimated_tokens,
+                render_sha256,
+                deterministic,
+                expected_content_present,
+                json_valid,
+                oracle_files,
+                oracle_unique_files: oracle_unique_files.len(),
+                oracle_raw_bytes,
+                oracle_raw_tokens,
+                oracle_raw_read_ms: oracle_raw_read_ms.clone(),
+                token_savings_pct,
+                token_ratio,
+            });
+        }
+    }
+
+    let graph_loaded_after = engine.graph_loaded();
+    drop(query);
+    drop(engine);
+
+    let mut entries = Vec::with_capacity(pending.len());
+    for item in pending {
+        let cold_open_query_render_ms = measure_repo_cold_task_format(
+            repo,
+            &config,
+            &item.task,
+            &item.targets,
+            item.format,
+            &render_opts,
+            spec.iterations,
+            spec.warmup,
+        )?;
+        entries.push(RepoTokenEntry {
+            task: item.task,
+            format: item.format.as_str().to_string(),
+            queries: item.queries,
+            warm_query_render_ms: item.warm_query_render_ms,
+            cold_open_query_render_ms,
+            output_bytes: item.output_bytes,
+            output_chars: item.output_chars,
+            output_lines: item.output_lines,
+            estimated_tokens: item.estimated_tokens,
+            render_sha256: item.render_sha256,
+            deterministic: item.deterministic,
+            expected_content_present: item.expected_content_present,
+            json_valid: item.json_valid,
+            oracle_files: item.oracle_files,
+            oracle_unique_files: item.oracle_unique_files,
+            oracle_raw_bytes: item.oracle_raw_bytes,
+            oracle_raw_tokens: item.oracle_raw_tokens,
+            oracle_raw_read_ms: item.oracle_raw_read_ms,
+            token_savings_pct: item.token_savings_pct,
+            token_ratio: item.token_ratio,
+        });
+    }
+
+    let pct = |kg_tokens: u64| -> f64 {
+        if total_oracle_raw_tokens > 0 {
+            (1.0 - (kg_tokens as f64 / total_oracle_raw_tokens as f64)) * 100.0
+        } else {
+            0.0
+        }
+    };
+    let summary = RepoQuerySummary {
+        store_backed,
+        graph_loaded_after,
+        all_deterministic,
+        all_expected_content_present,
+        all_json_valid,
+        token_estimator: "bytes_div_ceil_4".to_string(),
+        oracle_methodology: "per_query_exact_answer_files_raw_bytes_lower_bound".to_string(),
+        task_targets,
+        total_oracle_raw_tokens,
+        total_kg_tokens_llm,
+        total_kg_tokens_compact,
+        total_kg_tokens_json,
+        total_kg_tokens_markdown,
+        llm_savings_pct: pct(total_kg_tokens_llm),
+        compact_savings_pct: pct(total_kg_tokens_compact),
+        json_savings_pct: pct(total_kg_tokens_json),
+        markdown_savings_pct: pct(total_kg_tokens_markdown),
+        entries,
+    };
+
+    let mut output = WorkerOutput::new("repo_bench");
+    output.set_text("repo_summary_json", serde_json::to_string(&summary)?);
+    if capture_peak {
+        output.peak_rss_bytes = peak_rss_bytes();
+    }
+    Ok(output)
+}
+
+fn select_repo_task_targets(
+    store: &kg::GraphStore,
+    repo_name: &str,
+) -> Result<Vec<RepoTaskTarget>> {
+    let mut nodes: BTreeMap<String, RepoNodeInfo> = BTreeMap::new();
+    store.for_each_node(|node| {
+        nodes.insert(
+            node.uri().as_str().to_string(),
+            RepoNodeInfo {
+                name: node.name().to_string(),
+                callable: node.kind().is_callable(),
+            },
+        );
+        Ok(true)
+    })?;
+
+    let mut forward: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut incoming: BTreeMap<String, usize> = BTreeMap::new();
+    let mut incident = BTreeSet::new();
+    store.for_each_edge_ordered(|edge| {
+        if edge.kind() == EdgeKind::Calls {
+            let source = edge.source_uri().as_str().to_string();
+            let target = edge.target_uri().as_str().to_string();
+            if source != target && nodes.contains_key(&source) && nodes.contains_key(&target) {
+                forward
+                    .entry(source.clone())
+                    .or_default()
+                    .insert(target.clone());
+                *incoming.entry(target.clone()).or_insert(0) += 1;
+                incident.insert(source);
+                incident.insert(target);
+            }
+        }
+        Ok(true)
+    })?;
+
+    let callables: Vec<String> = nodes
+        .iter()
+        .filter(|(_, node)| node.callable)
+        .map(|(uri, _)| uri.clone())
+        .collect();
+    let all_nodes: Vec<String> = nodes.keys().cloned().collect();
+
+    let neighborhood_candidates: Vec<String> = callables
+        .iter()
+        .filter(|uri| incident.contains(*uri))
+        .cloned()
+        .collect();
+    let neighborhood_pool = if !neighborhood_candidates.is_empty() {
+        neighborhood_candidates
+    } else if !callables.is_empty() {
+        callables.clone()
+    } else {
+        all_nodes.clone()
+    };
+    let neighborhood_targets = spread_slice(&neighborhood_pool, REPO_NEIGHBORHOOD_TARGETS);
+
+    let impact_candidates: Vec<String> = callables
+        .iter()
+        .filter(|uri| incoming.get(*uri).copied().unwrap_or(0) > 0)
+        .cloned()
+        .collect();
+    let impact_pool = if !impact_candidates.is_empty() {
+        impact_candidates
+    } else if !callables.is_empty() {
+        callables.clone()
+    } else {
+        all_nodes.clone()
+    };
+    let impact_targets = spread_slice(&impact_pool, REPO_IMPACT_TARGETS);
+
+    let sources: Vec<String> = callables
+        .iter()
+        .filter(|uri| forward.get(*uri).is_some_and(|targets| !targets.is_empty()))
+        .cloned()
+        .collect();
+    let sampled_sources = spread_slice(&sources, REPO_CALLCHAIN_MAX_SOURCES);
+    let mut pairs = Vec::new();
+    for source in sampled_sources {
+        if let Some(target) = find_repo_callchain_target(&source, &forward, &nodes) {
+            pairs.push((source, target));
+        }
+    }
+    let mut callchain_pairs = spread_slice(&pairs, REPO_CALLCHAIN_TARGETS);
+    if callchain_pairs.is_empty()
+        && let Some(first) = callables.first().or_else(|| all_nodes.first())
+    {
+        callchain_pairs.push((first.clone(), first.clone()));
+    }
+
+    let mut result = Vec::new();
+    result.push(RepoTaskTarget {
+        task: "overview".to_string(),
+        primary_uri: None,
+        primary_name: repo_name.to_string(),
+        secondary_uri: None,
+        secondary_name: None,
+    });
+    for uri in neighborhood_targets {
+        let name = nodes
+            .get(&uri)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        result.push(RepoTaskTarget {
+            task: "neighborhood".to_string(),
+            primary_uri: Some(uri),
+            primary_name: name,
+            secondary_uri: None,
+            secondary_name: None,
+        });
+    }
+    for uri in impact_targets {
+        let name = nodes
+            .get(&uri)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        result.push(RepoTaskTarget {
+            task: "impact".to_string(),
+            primary_uri: Some(uri),
+            primary_name: name,
+            secondary_uri: None,
+            secondary_name: None,
+        });
+    }
+    for (from, to) in callchain_pairs {
+        let primary_name = nodes
+            .get(&from)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        let secondary_name = nodes
+            .get(&to)
+            .map(|node| node.name.clone())
+            .unwrap_or_default();
+        result.push(RepoTaskTarget {
+            task: "callchain".to_string(),
+            primary_uri: Some(from),
+            primary_name,
+            secondary_uri: Some(to),
+            secondary_name: Some(secondary_name),
+        });
+    }
+    Ok(result)
+}
+
+fn find_repo_callchain_target(
+    source: &str,
+    forward: &BTreeMap<String, BTreeSet<String>>,
+    nodes: &BTreeMap<String, RepoNodeInfo>,
+) -> Option<String> {
+    let mut visited = BTreeSet::new();
+    visited.insert(source.to_string());
+    let mut queue = VecDeque::new();
+    queue.push_back((source.to_string(), 0usize));
+    let mut direct_fallback = None;
+    let mut expanded = 0usize;
+
+    while let Some((current, depth)) = queue.pop_front() {
+        if depth >= REPO_CALLCHAIN_MAX_DEPTH || expanded >= 2048 {
+            continue;
+        }
+        expanded += 1;
+        let Some(nexts) = forward.get(&current) else {
+            continue;
+        };
+        for next in nexts {
+            if !visited.insert(next.clone()) {
+                continue;
+            }
+            let next_depth = depth + 1;
+            if nodes.get(next).is_some_and(|node| node.callable) {
+                if next_depth >= 2 {
+                    return Some(next.clone());
+                }
+                if direct_fallback.is_none() {
+                    direct_fallback = Some(next.clone());
+                }
+            }
+            queue.push_back((next.clone(), next_depth));
+        }
+    }
+    direct_fallback
+}
+
+fn spread_slice<T: Clone>(items: &[T], count: usize) -> Vec<T> {
+    if items.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    if items.len() <= count {
+        return items.to_vec();
+    }
+    if count == 1 {
+        return vec![items[items.len() / 2].clone()];
+    }
+    (0..count)
+        .map(|index| items[index * (items.len() - 1) / (count - 1)].clone())
+        .collect()
+}
+
+fn repo_oracle_files_for_task(
+    query: &kg::QueryEngine<'_>,
+    task: &str,
+    target: &RepoTaskTarget,
+    repo_source_files: &[String],
+) -> Result<BTreeSet<String>> {
+    let mut paths = BTreeSet::new();
+    match task {
+        "overview" => {
+            paths.extend(repo_source_files.iter().cloned());
+        }
+        "neighborhood" => {
+            let uri = target
+                .primary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("neighborhood target is missing a URI"))?;
+            let report = query.neighborhood(uri, NeighborhoodOptions::default())?;
+            for node in report.roots.iter().chain(report.nodes.iter()) {
+                paths.insert(node.file_path.clone());
+            }
+        }
+        "impact" => {
+            let uri = target
+                .primary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("impact target is missing a URI"))?;
+            let report = query.blast_radius(uri, BlastRadiusOptions::default())?;
+            for node in report
+                .roots
+                .iter()
+                .chain(report.direct_callers.iter())
+                .chain(report.transitive_dependents.iter())
+            {
+                paths.insert(node.file_path.clone());
+            }
+            for file in &report.impacted_files {
+                paths.insert(file.clone());
+            }
+        }
+        "callchain" => {
+            let from = target
+                .primary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("callchain target is missing a source URI"))?;
+            let to = target
+                .secondary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("callchain target is missing a target URI"))?;
+            let report = query.callchain(from, to, CallchainOptions::default())?;
+            paths.insert(report.from.file_path.clone());
+            paths.insert(report.to.file_path.clone());
+            for path in &report.paths {
+                for symbol in &path.symbols {
+                    paths.insert(symbol.file_path.clone());
+                }
+            }
+        }
+        other => bail!("unknown repo_bench task '{other}'"),
+    }
+    Ok(paths)
+}
+
+fn render_repo_task(
+    query: &kg::QueryEngine<'_>,
+    task: &str,
+    target: &RepoTaskTarget,
+    format: OutputFormat,
+    render_opts: RenderOptions,
+) -> Result<(String, usize)> {
+    match task {
+        "overview" => {
+            let report = query.overview(OverviewOptions::default())?;
+            Ok(kg::QueryOutput::Overview(&report).render_with_estimate(format, render_opts))
+        }
+        "neighborhood" => {
+            let uri = target
+                .primary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("neighborhood target is missing a URI"))?;
+            let report = query.neighborhood(uri, NeighborhoodOptions::default())?;
+            Ok(kg::QueryOutput::Neighborhood(&report).render_with_estimate(format, render_opts))
+        }
+        "impact" => {
+            let uri = target
+                .primary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("impact target is missing a URI"))?;
+            let report = query.blast_radius(uri, BlastRadiusOptions::default())?;
+            Ok(kg::QueryOutput::Impact(&report).render_with_estimate(format, render_opts))
+        }
+        "callchain" => {
+            let from = target
+                .primary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("callchain target is missing a source URI"))?;
+            let to = target
+                .secondary_uri
+                .as_deref()
+                .ok_or_else(|| anyhow!("callchain target is missing a target URI"))?;
+            let report = query.callchain(from, to, CallchainOptions::default())?;
+            Ok(kg::QueryOutput::Callchain(&report).render_with_estimate(format, render_opts))
+        }
+        other => bail!("unknown repo_bench task '{other}'"),
+    }
+}
+
+fn render_repo_task_outputs(
+    query: &kg::QueryEngine<'_>,
+    task: &str,
+    targets: &[RepoTaskTarget],
+    format: OutputFormat,
+    render_opts: &RenderOptions,
+) -> Result<Vec<(String, usize)>> {
+    targets
+        .iter()
+        .map(|target| render_repo_task(query, task, target, format, render_opts.clone()))
+        .collect()
+}
+
+fn repo_expected_content_present(task: &str, rendered: &str, target: &RepoTaskTarget) -> bool {
+    match task {
+        "overview" => !rendered.trim().is_empty() && rendered.contains(&target.primary_name),
+        "neighborhood" | "impact" => rendered.contains(&target.primary_name),
+        "callchain" => {
+            let Some(secondary) = target.secondary_name.as_deref() else {
+                return false;
+            };
+            rendered.contains(&target.primary_name) && rendered.contains(secondary)
+        }
+        _ => false,
+    }
+}
+
+fn measure_repo_warm_task_format(
+    query: &kg::QueryEngine<'_>,
+    task: &str,
+    targets: &[RepoTaskTarget],
+    format: OutputFormat,
+    render_opts: &RenderOptions,
+    iterations: usize,
+    warmup: usize,
+) -> Result<Latency> {
+    for _ in 0..warmup {
+        for target in targets {
+            let (text, estimate) =
+                render_repo_task(query, task, target, format, render_opts.clone())?;
+            std::hint::black_box((text.len(), estimate));
+        }
+    }
+    let mut samples = Vec::with_capacity(iterations.saturating_mul(targets.len()));
+    for _ in 0..iterations {
+        for target in targets {
+            let start = Instant::now();
+            let (text, estimate) =
+                render_repo_task(query, task, target, format, render_opts.clone())?;
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            std::hint::black_box((text.len(), estimate));
+            samples.push(elapsed_ms);
+        }
+    }
+    Ok(Latency::from_samples_with_ops(samples, 1))
+}
+
+fn measure_repo_cold_task_format(
+    repo: &Path,
+    config: &EngineConfig,
+    task: &str,
+    targets: &[RepoTaskTarget],
+    format: OutputFormat,
+    render_opts: &RenderOptions,
+    iterations: usize,
+    warmup: usize,
+) -> Result<Latency> {
+    let cold_warmup = warmup.min(1);
+    for _ in 0..cold_warmup {
+        for target in targets {
+            let engine = Engine::open_readonly(repo, config.clone())?;
+            let query = engine.query();
+            if !query.is_store_backed() {
+                bail!("cold repo_bench query was not store-backed");
+            }
+            let (text, estimate) =
+                render_repo_task(&query, task, target, format, render_opts.clone())?;
+            std::hint::black_box((text.len(), estimate));
+            if engine.graph_loaded() {
+                bail!("cold repo_bench query loaded the full graph");
+            }
+        }
+    }
+    let mut samples = Vec::with_capacity(iterations.saturating_mul(targets.len()));
+    for _ in 0..iterations {
+        for target in targets {
+            let start = Instant::now();
+            let engine = Engine::open_readonly(repo, config.clone())?;
+            let query = engine.query();
+            if !query.is_store_backed() {
+                bail!("cold repo_bench query was not store-backed");
+            }
+            let (text, estimate) =
+                render_repo_task(&query, task, target, format, render_opts.clone())?;
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            if engine.graph_loaded() {
+                bail!("cold repo_bench query loaded the full graph");
+            }
+            std::hint::black_box((text.len(), estimate));
+            samples.push(elapsed_ms);
+        }
+    }
+    Ok(Latency::from_samples_with_ops(samples, 1))
+}
+
+fn measure_repo_oracle_read_latency(
+    repo: &Path,
+    files_per_target: &[Vec<String>],
+    iterations: usize,
+    warmup: usize,
+) -> Result<Latency> {
+    for _ in 0..warmup {
+        for files in files_per_target {
+            for rel in files {
+                let bytes = fs::read(repo.join(rel))
+                    .with_context(|| format!("reading oracle file {rel}"))?;
+                std::hint::black_box(bytes.len());
+            }
+        }
+    }
+    let total_targets: usize = files_per_target.len();
+    let mut samples = Vec::with_capacity(iterations.saturating_mul(total_targets));
+    for _ in 0..iterations {
+        for files in files_per_target {
+            let start = Instant::now();
+            let mut total_bytes = 0usize;
+            for rel in files {
+                total_bytes += fs::read(repo.join(rel))
+                    .with_context(|| format!("reading oracle file {rel}"))?
+                    .len();
+            }
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            std::hint::black_box(total_bytes);
+            samples.push(elapsed_ms);
+        }
+    }
+    Ok(Latency::from_samples_with_ops(samples, 1))
+}
+
 struct ParseCacheBenchmark {
     uncached: Latency,
     cached: Latency,
@@ -2427,6 +3382,106 @@ fn percentile(sorted: &[f64], percentile: f64) -> f64 {
     } else {
         let weight = rank - lower as f64;
         sorted[lower] * (1.0 - weight) + sorted[upper] * weight
+    }
+}
+
+fn print_repo_report(report: &RepoBenchReport) {
+    println!(
+        "rusty graph bench --repo (schema {})",
+        report.schema_version
+    );
+    println!("repo_path: {}", report.repo_path);
+    println!("repo_name: {}", report.repo_name);
+    println!(
+        "workload: source_files={} indexed_files={} source_files_match={} iterations={} warmup={} chunk_size={}",
+        report.source_files,
+        report.indexed_files,
+        report.source_files_match,
+        report.iterations,
+        report.warmup,
+        report.chunk_size
+    );
+    println!(
+        "repo_source: raw_bytes={} raw_tokens={}",
+        report.repo_raw_bytes, report.repo_raw_tokens
+    );
+    println!(
+        "graph: nodes={} edges={} store_bytes={} verified={}",
+        report.graph_nodes, report.graph_edges, report.store_bytes, report.store_verified
+    );
+    println!(
+        "index_repository_ms: p50={:.4} p95={:.4} p99={:.4} samples={} ops_per_sample={}",
+        report.index_repository_ms.p50_ms,
+        report.index_repository_ms.p95_ms,
+        report.index_repository_ms.p99_ms,
+        report.index_repository_ms.samples,
+        report.index_repository_ms.ops_per_sample
+    );
+    match report.peak_rss_bytes {
+        Some(bytes) => println!("peak_rss_bytes: {bytes}"),
+        None => println!("peak_rss_bytes: unavailable"),
+    }
+    println!(
+        "checks: store_backed={} graph_loaded_after={} deterministic={} expected_content={} json_valid={} estimator={} oracle={}",
+        report.query.store_backed,
+        report.query.graph_loaded_after,
+        report.query.all_deterministic,
+        report.query.all_expected_content_present,
+        report.query.all_json_valid,
+        report.query.token_estimator,
+        report.query.oracle_methodology
+    );
+    for target in &report.query.task_targets {
+        match (&target.primary_uri, &target.secondary_uri) {
+            (Some(primary), Some(secondary)) => {
+                println!("target.{}.chain: {} -> {}", target.task, primary, secondary)
+            }
+            (Some(primary), None) => println!("target.{}: {}", target.task, primary),
+            (None, _) => println!("target.{}: {}", target.task, target.primary_name),
+        }
+    }
+    println!(
+        "token_summary: oracle_tokens={} llm_tokens={} ({:.2}% saved) compact_tokens={} ({:.2}% saved) json_tokens={} ({:.2}% saved) markdown_tokens={} ({:.2}% saved)",
+        report.query.total_oracle_raw_tokens,
+        report.query.total_kg_tokens_llm,
+        report.query.llm_savings_pct,
+        report.query.total_kg_tokens_compact,
+        report.query.compact_savings_pct,
+        report.query.total_kg_tokens_json,
+        report.query.json_savings_pct,
+        report.query.total_kg_tokens_markdown,
+        report.query.markdown_savings_pct,
+    );
+    for entry in &report.query.entries {
+        println!(
+            "token_query.{}.{}: queries={} warm_p50={:.4} warm_p95={:.4} warm_p99={:.4} cold_p50={:.4} cold_p95={:.4} cold_p99={:.4} bytes={} chars={} lines={} tokens={} oracle_files={} oracle_unique_files={} oracle_raw_bytes={} oracle_tokens={} oracle_read_p50={:.4} oracle_read_p95={:.4} oracle_read_p99={:.4} savings={:.2}% ratio={:.4} sha256={} deterministic={} expected_content={} json_valid={}",
+            entry.task,
+            entry.format,
+            entry.queries,
+            entry.warm_query_render_ms.p50_ms,
+            entry.warm_query_render_ms.p95_ms,
+            entry.warm_query_render_ms.p99_ms,
+            entry.cold_open_query_render_ms.p50_ms,
+            entry.cold_open_query_render_ms.p95_ms,
+            entry.cold_open_query_render_ms.p99_ms,
+            entry.output_bytes,
+            entry.output_chars,
+            entry.output_lines,
+            entry.estimated_tokens,
+            entry.oracle_files,
+            entry.oracle_unique_files,
+            entry.oracle_raw_bytes,
+            entry.oracle_raw_tokens,
+            entry.oracle_raw_read_ms.p50_ms,
+            entry.oracle_raw_read_ms.p95_ms,
+            entry.oracle_raw_read_ms.p99_ms,
+            entry.token_savings_pct,
+            entry.token_ratio,
+            entry.render_sha256,
+            entry.deterministic,
+            entry.expected_content_present,
+            entry.json_valid
+        );
     }
 }
 
@@ -3005,6 +4060,67 @@ mod tests {
         assert_eq!(json["export_bytes_equal"], true);
         assert_eq!(json["f3_graph_equal"], true);
         assert_eq!(json["f4_graph_equal"], true);
+    }
+
+    #[test]
+    fn repo_bench_reports_whole_repository_latency_and_tokens() {
+        let repo = tempfile::tempdir().unwrap();
+        let fixture =
+            kg::testing::write_repository(repo.path(), &kg::testing::SyntheticConfig::rust(8, 2))
+                .unwrap();
+        assert_eq!(fixture.files, 8);
+        let options = normalize_options(small_options());
+        let report = run_repo_bench_report(&options, repo.path()).unwrap();
+
+        assert_eq!(report.schema_version, REPO_BENCH_SCHEMA_VERSION);
+        assert_eq!(report.source_files, 8);
+        assert_eq!(report.indexed_files, 8);
+        assert!(report.source_files_match);
+        assert!(report.repo_raw_bytes > 0);
+        assert!(report.repo_raw_tokens > 0);
+        assert!(report.graph_nodes > 0);
+        assert!(report.graph_edges > 0);
+        assert!(report.store_bytes > 0);
+        assert!(report.store_verified);
+        assert!(report.index_repository_ms.p99_ms >= 0.0);
+        assert!(report.query.store_backed);
+        assert!(!report.query.graph_loaded_after);
+        assert!(report.query.all_deterministic);
+        assert!(report.query.all_expected_content_present);
+        assert!(report.query.all_json_valid);
+        assert_eq!(report.query.entries.len(), 16);
+        assert!(report.query.total_oracle_raw_tokens > 0);
+        for entry in &report.query.entries {
+            assert!(entry.queries > 0);
+            assert!(entry.output_bytes > 0);
+            assert!(entry.estimated_tokens > 0);
+            assert!(entry.deterministic);
+            assert!(entry.expected_content_present);
+            assert!(entry.json_valid);
+            assert!(entry.oracle_files > 0);
+            assert!(entry.oracle_unique_files > 0);
+            assert!(entry.oracle_raw_bytes > 0);
+            assert!(entry.oracle_raw_tokens > 0);
+            assert_eq!(
+                entry.warm_query_render_ms.samples,
+                entry.queries * options.iterations
+            );
+            assert_eq!(
+                entry.cold_open_query_render_ms.samples,
+                entry.queries * options.iterations
+            );
+            assert_eq!(entry.warm_query_render_ms.ops_per_sample, 1);
+            assert!(entry.warm_query_render_ms.p99_ms >= entry.warm_query_render_ms.p95_ms);
+            assert!(
+                entry.cold_open_query_render_ms.p99_ms >= entry.cold_open_query_render_ms.p95_ms
+            );
+        }
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["schema_version"], REPO_BENCH_SCHEMA_VERSION);
+        assert_eq!(json["source_files"], 8);
+        assert_eq!(json["token_estimator"], "bytes_div_ceil_4");
+        assert_eq!(json["entries"].as_array().unwrap().len(), 16);
+        assert!(json["task_targets"].as_array().unwrap().len() > 1);
     }
 
     #[test]
