@@ -686,7 +686,7 @@ rusty recover reset --dry-run
 | `rusty graph query <subcommand>` | Run read-only structural queries. |
 | `rusty graph export [--format F]` | Export the graph as JSON, DOT, Mermaid, Markdown, or compact text. |
 | `rusty graph mcp` | Serve read-only MCP tools over stdio. |
-| `rusty graph bench` | Run the isolated, configurable performance suite and optional baseline regression gate. |
+| `rusty graph bench` | Run the isolated synthetic performance suite and optional baseline gate, or `--repo PATH` for a read-only whole-repository latency and token benchmark. |
 
 See the [Knowledge Graph](#knowledge-graph) and [MCP Guide](#mcp-guide) sections for full details.
 
@@ -1255,17 +1255,19 @@ These are tracked, not hidden. The benchmark suite exists so regressions are vis
 
 ### `rusty graph bench` (isolated, reproducible suite)
 
-`rusty graph bench` builds a deterministic synthetic repository under a temporary directory and never mutates the repository it is invoked from. Schema v3 reports one latency distribution (`p50_ms`, `p95_ms`, `p99_ms`, `samples`, `ops_per_sample`) per operation plus equivalence checks, per-workload memory measurements, and a combined latency + token-usage matrix across query tasks and output formats:
+`rusty graph bench` builds a deterministic synthetic repository under a temporary directory and never mutates the repository it is invoked from. With `--repo PATH` it instead indexes an existing repository into an isolated temporary store and benchmarks that repository's real files, symbols, calls, and rendered query outputs; the inspected repository is never modified. Schema v3 (synthetic) reports one latency distribution (`p50_ms`, `p95_ms`, `p99_ms`, `samples`, `ops_per_sample`) per operation plus equivalence checks, per-workload memory measurements, and a combined latency + token-usage matrix across query tasks and output formats. Whole-repository mode emits schema v1.
 
 ```bash
 rusty graph bench --files 1000 --functions 3 --iterations 5 --warmup 2
 rusty graph bench --json --save-baseline bench-baseline.json > bench.json
 rusty graph bench --baseline bench-baseline.json --max-regression-pct 5
+rusty graph bench --repo . --iterations 20 --warmup 5 --json > repo-bench.json
 ```
 
 | Option | Default | Purpose |
 |---|---:|---|
-| `--files` | `1000` | Synthetic source files (large enough for index and memory effects to separate). |
+| `--repo PATH` | — | Benchmark the existing repository at `PATH` read-only instead of a synthetic fixture (whole-repository schema v1). |
+| `--files` | `1000` | Synthetic source files (large enough for index and memory effects to separate); ignored by `--repo`. |
 | `--functions` | `3` | Functions per synthetic file. |
 | `--iterations` / `--warmup` | `5` / `2` | Measured and warmup samples; timing-sensitive workloads batch multiple operations per sample. |
 | `--chunk-size` | `64` | Files per atomic rebuild chunk for the F3 comparison. |
@@ -1290,6 +1292,8 @@ What the suite measures directly, with the invariant that guards each optimizati
 - **Combined latency + token usage (`token_queries`):** runs the 4 core store-backed queries (`overview`, `neighborhood`, `impact`, `callchain`) across all 4 agent/human formats (`compact`, `llm`, `json`, `markdown`) with `RenderOptions::default()`, reporting warm query+render latency, cold open+query+render latency, exact output bytes/chars/lines, deterministic token estimate (`bytes.div_ceil(4)` via `kg::query::estimate_tokens`), render SHA-256 determinism, and expected symbol presence. Each task is compared against an oracle raw-source lower bound derived from the exact files containing the query's answer (plus timed raw file reads).
 
 The baseline gate compares every latency metric's `p95_ms` (including `token_<task>_<format>_warm_ms` and `token_<task>_<format>_cold_ms`) and every token count (`token_<task>_<format>_tokens`) against the saved report and fails when any metric exceeds `--max-regression-pct` unless a matching `--waive METRIC=REASON` is supplied. The JSON report includes `comparison.passed`, `failed_metrics`, `token_comparisons`, and the recorded waiver reasons. Schema mismatches are rejected, so regenerate a baseline after changing the report format. On small fixtures, noise-sensitive metrics can exceed 5%; prefer the default 1000-file fixture for release baselines and document any waiver explicitly.
+
+**Whole-repository mode (`--repo PATH`, schema v1).** This mode discovers the repository's source files using the same ignore rules as indexing, indexes them into a temporary `.redb` store (verified node/edge/file counts), and records full-index latency as `index_repository_ms`. It selects one `overview` target plus deterministic cohorts of real callables for `neighborhood`, `impact`, and reachable `callchain` workloads, spread across URI-sorted repository symbols and identified by exact `sym://` URIs in `task_targets`. Each `(task, format)` entry aggregates all targets for that task (`queries` gives the target count): `warm_query_render_ms` times individual query+render calls on a warm store-backed engine, and `cold_open_query_render_ms` times a fresh read-only engine open plus query+render per sample. Both report p50/p95/p99 with one operation per sample (samples = `queries * iterations`), so tail percentiles reflect individual query latency rather than batched averages. Output metrics include exact bytes/chars/lines, `estimated_tokens` using the documented `bytes.div_ceil(4)` estimator (not a model-specific tokenizer), render SHA-256, determinism, expected-symbol presence, JSON schema validity (applicable to `json`; true by definition for other formats), and an oracle raw-source baseline for the exact files needed to answer each target (`oracle_files` counts per-target reads; `oracle_unique_files` is their union). `repo_raw_bytes`/`repo_raw_tokens` cover all discovered source files. `peak_rss_bytes` is the isolated worker's peak RSS. Whole-repository mode does not support `--baseline`, `--save-baseline`, or `--waive`; use the synthetic suite for p95 regression gates. On hybrid-core or noisy desktop hosts, pin the process to one core (for example `taskset -c 1 rusty graph bench --repo . --iterations 30 --warmup 5 --json`) so p95/p99 tails are not distorted by cross-core migration or background load.
 
 ### `rusty diff` vs `git diff`
 

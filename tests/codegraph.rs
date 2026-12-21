@@ -1809,6 +1809,121 @@ mod graph_tests {
     }
 
     #[test]
+    fn f8_graph_bench_repo_mode_benchmarks_working_tree_without_mutating_it() {
+        let repo = TempDir::new().expect("tempdir");
+        assert_rusty_ok(repo.path(), &["init"], "rusty init");
+        write_file(
+            repo.path(),
+            "src/lib.rs",
+            "pub fn bench_caller() { bench_target(); }\n",
+        );
+        write_file(
+            repo.path(),
+            "src/target.rs",
+            "pub fn bench_target() -> u32 { 42 }\n",
+        );
+        assert_rusty_ok(repo.path(), &["add", "src/lib.rs"], "rusty add");
+        assert_rusty_ok(repo.path(), &["add", "src/target.rs"], "rusty add");
+        commit(repo.path(), "base");
+        let before_cursor = last_commit(repo.path());
+        let graph_path = repo.path().join(STORE_DIR).join("graph.redb");
+        let before_bytes = fs::read(&graph_path).unwrap();
+
+        let out = run_rusty_output(
+            repo.path(),
+            &[
+                "graph",
+                "bench",
+                "--repo",
+                ".",
+                "--json",
+                "--iterations",
+                "2",
+                "--warmup",
+                "0",
+                "--chunk-size",
+                "16",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "graph bench --repo failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .expect("graph bench --repo --json must emit only valid JSON");
+        assert_eq!(report["schema_version"], 1);
+        let expected_name = repo.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(report["repo_name"], expected_name);
+        assert_eq!(report["source_files"], 2);
+        assert_eq!(report["indexed_files"], 2);
+        assert_eq!(report["source_files_match"], true);
+        assert!(report["repo_raw_bytes"].as_u64().unwrap() > 0);
+        assert!(report["repo_raw_tokens"].as_u64().unwrap() > 0);
+        assert!(report["graph_nodes"].as_u64().unwrap() > 0);
+        assert!(report["graph_edges"].as_u64().unwrap() > 0);
+        assert!(report["store_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(report["store_verified"], true);
+        assert_eq!(report["index_repository_ms"]["samples"], 2);
+        assert_eq!(report["index_repository_ms"]["ops_per_sample"], 1);
+        assert!(report["peak_rss_bytes"].is_u64() || report["peak_rss_bytes"].is_null());
+        assert_eq!(report["store_backed"], true);
+        assert_eq!(report["graph_loaded_after"], false);
+        assert_eq!(report["all_deterministic"], true);
+        assert_eq!(report["all_expected_content_present"], true);
+        assert_eq!(report["all_json_valid"], true);
+        assert_eq!(report["token_estimator"], "bytes_div_ceil_4");
+        assert!(report["total_oracle_raw_tokens"].as_u64().unwrap() > 0);
+        assert!(report["total_kg_tokens_llm"].as_u64().unwrap() > 0);
+        assert!(
+            report["task_targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|target| target["primary_uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.starts_with("sym://")))
+        );
+        let entries = report["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 16);
+        for entry in entries {
+            let queries = entry["queries"].as_u64().unwrap();
+            assert!(queries > 0);
+            assert!(entry["warm_query_render_ms"]["samples"].as_u64().unwrap() >= queries * 2);
+            assert!(
+                entry["cold_open_query_render_ms"]["samples"]
+                    .as_u64()
+                    .unwrap()
+                    >= queries * 2
+            );
+            assert_eq!(entry["warm_query_render_ms"]["ops_per_sample"], 1);
+            assert_eq!(entry["cold_open_query_render_ms"]["ops_per_sample"], 1);
+            assert!(
+                entry["warm_query_render_ms"]["p99_ms"].as_f64().unwrap()
+                    >= entry["warm_query_render_ms"]["p95_ms"].as_f64().unwrap()
+            );
+            assert!(
+                entry["cold_open_query_render_ms"]["p99_ms"]
+                    .as_f64()
+                    .unwrap()
+                    >= entry["cold_open_query_render_ms"]["p95_ms"]
+                        .as_f64()
+                        .unwrap()
+            );
+            assert!(entry["output_bytes"].as_u64().unwrap() > 0);
+            assert!(entry["estimated_tokens"].as_u64().unwrap() > 0);
+            assert!(entry["oracle_files"].as_u64().unwrap() > 0);
+            assert!(entry["oracle_raw_tokens"].as_u64().unwrap() > 0);
+            assert_eq!(entry["deterministic"], true);
+            assert_eq!(entry["expected_content_present"], true);
+            assert_eq!(entry["json_valid"], true);
+        }
+
+        assert_eq!(fs::read(&graph_path).unwrap(), before_bytes);
+        assert_eq!(last_commit(repo.path()), before_cursor);
+    }
+
+    #[test]
     fn f8_graph_bench_baseline_gate_rejects_regression_and_accepts_waiver() {
         let repo = TempDir::new().expect("tempdir");
         assert_rusty_ok(repo.path(), &["init"], "rusty init");
