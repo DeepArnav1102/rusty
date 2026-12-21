@@ -406,6 +406,9 @@ pub fn run() -> Result<()> {
 
             let _guard = match &command {
                 cli::GraphCommands::Init
+                | cli::GraphCommands::Backup
+                | cli::GraphCommands::Recover
+                | cli::GraphCommands::Rebuild
                 | cli::GraphCommands::Index { .. }
                 | cli::GraphCommands::Update { .. }
                 | cli::GraphCommands::Remove { .. }
@@ -417,6 +420,10 @@ pub fn run() -> Result<()> {
             };
             match command {
                 cli::GraphCommands::Init => codegraph::run_graph_init(&repo_path)?,
+                cli::GraphCommands::Verify
+                | cli::GraphCommands::Backup
+                | cli::GraphCommands::Recover
+                | cli::GraphCommands::Rebuild => codegraph::maintenance(&repo_path, command)?,
                 cli::GraphCommands::Status { stats, json } => {
                     codegraph::run_status(&repo_path, stats, json)?
                 }

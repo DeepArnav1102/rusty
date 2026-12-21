@@ -150,11 +150,7 @@ pub fn on_reset(
 
 /// No-op when the `knowledge-graph` feature is compiled out.
 #[cfg(not(feature = "knowledge-graph"))]
-pub fn on_rebase(
-    _repo_path: &Path,
-    _target_hash: &str,
-    _config: &config::KgConfig,
-) -> Result<()> {
+pub fn on_rebase(_repo_path: &Path, _target_hash: &str, _config: &config::KgConfig) -> Result<()> {
     Ok(())
 }
 
@@ -172,11 +168,7 @@ pub fn on_cherry_pick(
 /// No-op when the `knowledge-graph` feature is compiled out.
 #[cfg(not(feature = "knowledge-graph"))]
 #[allow(dead_code)]
-pub fn on_tag(
-    _repo_path: &Path,
-    _target_hash: &str,
-    _config: &config::KgConfig,
-) -> Result<()> {
+pub fn on_tag(_repo_path: &Path, _target_hash: &str, _config: &config::KgConfig) -> Result<()> {
     Ok(())
 }
 
@@ -226,6 +218,11 @@ pub struct GraphStatusReport {
     pub stale: bool,
     pub last_commit: Option<String>,
     pub head: Option<String>,
+    pub snapshot_kind: Option<String>,
+    pub storage_schema_version: Option<u32>,
+    pub excluded_blobs: BTreeMap<String, String>,
+    pub pending_paths: usize,
+    pub failures: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_version: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,14 +230,16 @@ pub struct GraphStatusReport {
 }
 
 #[cfg(feature = "knowledge-graph")]
-pub(crate) fn status_report(repo_path: &Path) -> Result<Option<(GraphStatusReport, Option<kg::Engine>)>> {
+pub(crate) fn status_report(
+    repo_path: &Path,
+) -> Result<Option<(GraphStatusReport, Option<kg::Engine>)>> {
     let config = requested_config(repo_path);
     if !config.enabled {
         return Ok(None);
     }
 
     let root = repo_root(repo_path);
-    let head = crate::repository::get_head_commit(repo_path).ok().flatten();
+    let head = crate::repository::get_head_commit(repo_path)?;
     match kg::status_kg_repository_with_store(root, Some(&config.store_dir))? {
         kg::StatusOutcome::NotInitialized { .. } => Ok(Some((
             GraphStatusReport {
@@ -248,22 +247,33 @@ pub(crate) fn status_report(repo_path: &Path) -> Result<Option<(GraphStatusRepor
                 stale: false,
                 last_commit: None,
                 head,
+                snapshot_kind: None,
+                storage_schema_version: None,
+                excluded_blobs: BTreeMap::new(),
+                pending_paths: 0,
+                failures: BTreeMap::new(),
                 schema_version: None,
                 kg_dir: None,
             },
             None,
         ))),
         kg::StatusOutcome::Active { kg_dir, manifest } => {
-            let sentinel_stale = hooks::stale_sentinel_path(root, &config).is_file();
             let engine = kg::Engine::open_readonly(root, config.engine_config())?;
-            let stale = engine.store().is_stale().unwrap_or(false) || sentinel_stale;
-            let last_commit = engine.store().last_commit().ok().flatten();
+            let store = engine.store();
+            let stale = !hooks::fresh(repo_path, &config, store, head.as_deref())?;
+            let last_commit = store.last_commit()?;
+            let pending = hooks::pending(store)?.unwrap_or_default();
             Ok(Some((
                 GraphStatusReport {
                     active: true,
                     stale,
                     last_commit,
                     head,
+                    snapshot_kind: store.get_meta("snapshot_kind")?,
+                    storage_schema_version: Some(store.schema_version()?),
+                    excluded_blobs: hooks::exclusions(store)?,
+                    pending_paths: pending.remaining,
+                    failures: pending.failures,
                     schema_version: Some(manifest.schema_version),
                     kg_dir: Some(kg_dir.display().to_string()),
                 },
@@ -303,14 +313,23 @@ pub fn run_status(repo_path: &Path, stats: bool, json: bool) -> Result<()> {
                     println!("{}", serde_json::to_string(&report)?);
                 } else {
                     println!(
-                        "knowledge graph: active at {} (schema version {}, status: {}, last_commit: {})",
+                        "knowledge graph: active at {} (manifest schema version {}, storage schema version {}, snapshot: {}, status: {}, last_commit: {}, pending: {})",
                         report.kg_dir.as_deref().unwrap_or("<unknown>"),
                         report.schema_version.unwrap_or_default(),
+                        report.storage_schema_version.unwrap_or_default(),
+                        report.snapshot_kind.as_deref().unwrap_or("unknown"),
                         if report.stale { "stale" } else { "synced" },
-                        report.last_commit.as_deref().unwrap_or("<none>")
+                        report.last_commit.as_deref().unwrap_or("<none>"),
+                        report.pending_paths
                     );
+                    for (path, hash) in report.excluded_blobs {
+                        println!("  excluded (non-UTF-8): {path} ({hash})");
+                    }
+                    for (path, error) in report.failures {
+                        println!("  failed: {path}: {error}");
+                    }
                     if stats {
-                        print_graph_stats(&engine);
+                        print_graph_stats(&engine)?;
                     }
                 }
             }
@@ -352,6 +371,62 @@ pub fn run_graph_init(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(feature = "knowledge-graph"))]
+pub fn maintenance(_: &Path, _: crate::cli::GraphCommands) -> Result<()> {
+    Err(unavailable())
+}
+
+#[cfg(feature = "knowledge-graph")]
+pub fn maintenance(repo: &Path, command: crate::cli::GraphCommands) -> Result<()> {
+    use crate::cli::GraphCommands::*;
+    let config = requested_config(repo);
+    anyhow::ensure!(config.enabled, "knowledge graph is disabled");
+    let root = repo_root(repo);
+    match command {
+        Verify => {
+            let engine = open_existing_readonly_engine(repo, &config)?;
+            let report = engine.store().verify()?;
+            let head = crate::repository::get_head_commit(repo)?;
+            anyhow::ensure!(
+                hooks::fresh(repo, &config, engine.store(), head.as_deref())?,
+                "graph records verified but committed coverage is incomplete or stale; inspect `rusty graph status`"
+            );
+            println!(
+                "Verified {} files, {} nodes, {} edges",
+                report.files, report.nodes, report.edges
+            );
+        }
+        Backup => println!(
+            "Backed up graph to {}",
+            kg::Engine::backup(root, config.engine_config())?.display()
+        ),
+        Recover => {
+            let source = kg::Engine::recover(root, config.engine_config())?;
+            println!(
+                "Recovered graph from {}; run `rusty graph status` to check coverage",
+                source.display()
+            );
+        }
+        Rebuild => {
+            let head = crate::repository::get_head_commit(repo)?.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no HEAD commit to rebuild; use `rusty graph index` for the worktree"
+                )
+            })?;
+            let commit = crate::commit::get_commit(repo, &head)?;
+            let files = crate::tree::load_tree_files(repo, &commit.tree)?;
+            kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
+            kg::Engine::rebuild_with(root, config.engine_config(), |engine| {
+                hooks::sync_snapshot(engine, repo, &config, &head, &files, usize::MAX)
+            })?;
+            hooks::clear_stale_sentinel(root, &config);
+            println!("Rebuilt graph for {head}");
+        }
+        _ => unreachable!("maintenance commands only"),
+    }
+    Ok(())
+}
+
 /// Rebuild the graph from the current working tree.
 #[cfg(feature = "knowledge-graph")]
 pub fn run_index(repo_path: &Path, no_ignore: bool) -> Result<()> {
@@ -366,6 +441,7 @@ pub fn run_index(repo_path: &Path, no_ignore: bool) -> Result<()> {
     engine_config.use_ignore = !no_ignore;
     let mut engine = kg::Engine::open_with_config(root, engine_config)?;
     let report = engine.index_repository()?;
+    hooks::clear_stale_sentinel(root, &config);
     println!(
         "Indexed {} file(s), removed {}: {} nodes, {} edges, {} calls linked, {} imports linked",
         report.files_indexed,
@@ -391,6 +467,7 @@ pub fn run_update(repo_path: &Path, files: &[String], force: bool) -> Result<()>
     kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
     let mut engine = kg::Engine::open_with_config(root, config.engine_config())?;
     let cwd = std::env::current_dir()?;
+    hooks::worktree(&engine)?;
 
     for file in files {
         let path = cwd.join(file);
@@ -425,6 +502,7 @@ pub fn run_remove(repo_path: &Path, files: &[String]) -> Result<()> {
     kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
     let mut engine = kg::Engine::open_with_config(root, config.engine_config())?;
     let cwd = std::env::current_dir()?;
+    hooks::worktree(&engine)?;
 
     for file in files {
         let path = cwd.join(file);
@@ -443,8 +521,7 @@ pub fn run_remove(repo_path: &Path, files: &[String]) -> Result<()> {
 /// Apply an incremental hook update manually (`kg hook` equivalent).
 ///
 /// With no `--file`/`--stdin`, the graph is synchronized to `--commit` (or
-/// `HEAD`) by diffing against the graph's `last_commit` cursor or the commit's
-/// first parent. This is the manual recovery path for a skipped hook.
+/// `HEAD`) by reconciling the indexed manifest against the committed tree.
 #[cfg(feature = "knowledge-graph")]
 pub fn run_hook(
     repo_path: &Path,
@@ -459,16 +536,30 @@ pub fn run_hook(
 
     let root = repo_root(repo_path);
     kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
+    if files.is_empty() && !stdin {
+        let hash = match commit {
+            Some(hash) => hash.to_owned(),
+            None => crate::repository::get_head_commit(repo_path)?.ok_or_else(|| {
+                anyhow::anyhow!("no commits to hook; pass --commit, --file, or --stdin")
+            })?,
+        };
+        hooks::reconcile_to_commit_with_limit(
+            repo_path,
+            &hash,
+            kg::HookEvent::Manual,
+            &config,
+            usize::MAX,
+        )?;
+        println!("Last indexed commit: {hash}");
+        return Ok(());
+    }
+    anyhow::ensure!(
+        commit.is_none(),
+        "--commit cannot be combined with worktree paths"
+    );
     let mut engine = kg::Engine::open_with_config(root, config.engine_config())?;
-
-    let commit_hash = match commit {
-        Some(commit) => Some(commit.to_string()),
-        None => crate::repository::get_head_commit(repo_path)?,
-    };
-
+    hooks::worktree(&engine)?;
     let mut request = kg::HookRequest::new(kg::VcsKind::Rusty, kg::HookEvent::Manual);
-    request.commit = commit_hash.clone();
-
     if !files.is_empty() {
         let cwd = std::env::current_dir()?;
         let mut normalized = Vec::with_capacity(files.len());
@@ -478,42 +569,6 @@ pub fn run_hook(
         request.files = normalized;
     } else if stdin {
         request.read_stdin = true;
-    } else {
-        let Some(hash) = commit_hash.as_deref() else {
-            anyhow::bail!("no commits to hook; pass --commit, --file, or --stdin");
-        };
-        let target = crate::commit::get_commit(repo_path, hash)?;
-        let natural_base = target
-            .parents
-            .first()
-            .and_then(|parent| crate::commit::get_commit(repo_path, parent).ok())
-            .map(|parent| parent.tree);
-
-        let cursor = engine.store().last_commit().ok().flatten();
-        let cursor_is_usable = match cursor.as_deref() {
-            Some(cursor) => crate::merge::is_ancestor(repo_path, cursor, hash).unwrap_or(false),
-            None => false,
-        };
-        let base = if cursor_is_usable {
-            changes::graph_base_tree(&engine, repo_path, natural_base.as_deref())
-        } else {
-            natural_base
-        };
-
-        let diff = changes::diff_trees(repo_path, base.as_deref(), &target.tree)?;
-        if diff.is_empty() {
-            if let Some(hash) = commit_hash.as_deref() {
-                engine.store().set_last_commit(hash)?;
-            }
-            println!(
-                "Hook manual (rusty) applied 0 file(s): 0 updated, 0 unchanged, 0 removed, 0 missing, 0 skipped, 0 failed"
-            );
-            if let Some(hash) = commit_hash {
-                println!("Last indexed commit: {hash}");
-            }
-            return Ok(());
-        }
-        request.files = diff.touched_paths();
     }
 
     let report = engine.run_hook(&request)?;
@@ -727,12 +782,25 @@ pub fn run_mcp(
         max_nodes,
         default_format: mcp_format(format),
     };
-    kg::mcp::run_stdio(config)?;
+    kg::mcp::run_stdio_with_freshness(
+        config,
+        Some(|root, dir, store| {
+            let repo = root.join(".rusty");
+            let config = requested_config(&repo);
+            let head = crate::repository::get_head_commit(&repo)?;
+            Ok(config.enabled
+                && config.engine_config().resolve_store_dir(root) == dir
+                && hooks::fresh(&repo, &config, store, head.as_deref())?)
+        }),
+    )?;
     Ok(())
 }
 
 #[cfg(feature = "knowledge-graph")]
-fn open_existing_readonly_engine(repo_path: &Path, config: &config::KgConfig) -> Result<kg::Engine> {
+fn open_existing_readonly_engine(
+    repo_path: &Path,
+    config: &config::KgConfig,
+) -> Result<kg::Engine> {
     let root = repo_root(repo_path);
     match kg::status_kg_repository_with_store(root, Some(&config.store_dir))? {
         kg::StatusOutcome::NotInitialized { .. } => {
@@ -745,20 +813,14 @@ fn open_existing_readonly_engine(repo_path: &Path, config: &config::KgConfig) ->
 }
 
 #[cfg(feature = "knowledge-graph")]
-fn print_graph_stats(engine: &kg::Engine) {
-    let stats = engine
-        .stats()
-        .unwrap_or_else(|_| engine.graph().stats().clone());
-    let stale = engine.store().is_stale().unwrap_or(false);
-    let last_commit = engine.store().last_commit().ok().flatten();
+fn print_graph_stats(engine: &kg::Engine) -> Result<()> {
+    let stats = engine.stats()?;
     println!(
-        "Graph at {}: {} nodes, {} edges, {} files (status: {}, last_commit: {})",
+        "Graph at {}: {} nodes, {} edges, {} files",
         engine.store_path().display(),
         stats.total_nodes,
         stats.total_edges,
-        stats.total_files,
-        if stale { "stale" } else { "synced" },
-        last_commit.as_deref().unwrap_or("<none>")
+        stats.total_files
     );
     let mut node_kinds: Vec<_> = stats.nodes_by_kind.iter().collect();
     node_kinds.sort_by(|left, right| left.0.cmp(right.0));
@@ -770,6 +832,7 @@ fn print_graph_stats(engine: &kg::Engine) {
     for (kind, count) in edge_kinds {
         println!("  edge {kind}: {count}");
     }
+    Ok(())
 }
 
 #[cfg(feature = "knowledge-graph")]
@@ -1049,13 +1112,13 @@ mod tests {
         let config = requested_config(&repo_path);
 
         let first = open_existing_readonly_engine(&repo_path, &config).unwrap();
-        let nodes = first.graph().stats().total_nodes;
+        let nodes = first.graph().unwrap().stats().total_nodes;
         drop(first);
 
         let mut snapshot = kg::mcp::Snapshot::new(dir.path(), &config.store_dir).unwrap();
         assert_eq!(snapshot.snapshot().unwrap().graph.node_count(), nodes);
 
         let second = open_existing_readonly_engine(&repo_path, &config).unwrap();
-        assert_eq!(second.graph().stats().total_nodes, nodes);
+        assert_eq!(second.graph().unwrap().stats().total_nodes, nodes);
     }
 }

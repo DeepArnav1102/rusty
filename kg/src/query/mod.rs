@@ -13,7 +13,7 @@
 //! # fn demo(engine: &Engine) -> Result<(), Box<dyn std::error::Error>> {
 //! let query = engine.query();
 //! let overview = query.overview(Default::default())?;
-//! assert_eq!(overview.nodes, engine.graph().node_count());
+//! assert_eq!(overview.nodes, engine.graph()?.node_count());
 //! # Ok(())
 //! # }
 //! ```
@@ -59,8 +59,7 @@ pub use overview::{
     ModuleSummary, OverviewOptions, OverviewReport,
 };
 pub use serializers::{
-    JSON_SCHEMA_VERSION, OutputFormat, QueryOutput, RenderOptions, estimate_tokens,
-    short_symbol_id,
+    JSON_SCHEMA_VERSION, OutputFormat, QueryOutput, RenderOptions, estimate_tokens, short_symbol_id,
 };
 
 /// A stable, presentation-ready reference to a graph node.
@@ -283,14 +282,18 @@ impl<'g> QueryEngine<'g> {
     ///
     /// For a store-backed engine this loads the full graph on first call; normal
     /// read-only queries do not call this and never trigger a full load.
-    pub fn graph(&self) -> &MemoryGraph {
+    pub fn graph(&self) -> Result<&MemoryGraph, QueryError> {
         match self.source {
-            QuerySourceRef::Memory(graph) => graph,
-            QuerySourceRef::Store(store) => self.lazy_graph.get_or_init(|| {
-                store
+            QuerySourceRef::Memory(graph) => Ok(graph),
+            QuerySourceRef::Store(store) => {
+                if let Some(graph) = self.lazy_graph.get() {
+                    return Ok(graph);
+                }
+                let loaded = store
                     .load_graph()
-                    .expect("failed to load graph for explicit graph access")
-            }),
+                    .map_err(|e| QueryError::Storage(e.to_string()))?;
+                Ok(self.lazy_graph.get_or_init(|| loaded))
+            }
         }
     }
 
@@ -300,10 +303,7 @@ impl<'g> QueryEngine<'g> {
     }
 
     /// Read all indexed nodes for one repository-relative file.
-    pub fn nodes_for_file(
-        &self,
-        file_path: &str,
-    ) -> Result<Vec<CodeEntityNode>, QueryError> {
+    pub fn nodes_for_file(&self, file_path: &str) -> Result<Vec<CodeEntityNode>, QueryError> {
         self.source.nodes_for_file(file_path)
     }
 
@@ -422,39 +422,24 @@ impl<'g> QueryEngine<'g> {
     ///
     /// Unlike the other queries this cannot fail on symbol resolution; the only
     /// limits are the optional node and edge caps in [`ExportOptions`].
-    pub fn export(&self, opts: ExportOptions) -> ExportReport {
-        let _span = tracing::debug_span!(
-            "query.export",
-            max_nodes = ?opts.max_nodes,
-            max_edges = ?opts.max_edges
-        )
-        .entered();
-        let repo_name = self
-            .repo_name()
-            .unwrap_or_else(|| "unknown".to_string());
+    pub fn export(&self, opts: ExportOptions) -> Result<ExportReport, QueryError> {
+        let repo_name = self.repo_name().unwrap_or_else(|| "unknown".to_string());
         match self.source {
-            QuerySourceRef::Memory(graph) => export::build(graph, repo_name, opts),
-            QuerySourceRef::Store(_) => self
-                .try_export(opts)
-                .expect("failed to export from the persistent store"),
+            QuerySourceRef::Memory(graph) => Ok(export::build(graph, repo_name, opts)),
+            QuerySourceRef::Store(_) => export::build_source(&self.source, repo_name, opts),
         }
     }
 
-    /// Fallible variant of [`QueryEngine::export`] that surfaces store errors.
+    /// Alias retained for callers using the original fallible interface.
     pub fn try_export(&self, opts: ExportOptions) -> Result<ExportReport, QueryError> {
-        let repo_name = self
-            .repo_name()
-            .unwrap_or_else(|| "unknown".to_string());
-        export::build_source(&self.source, repo_name, opts)
+        self.export(opts)
     }
 
     /// Repository shape: languages, modules, core types, and entrypoints.
     pub fn overview(&self, opts: OverviewOptions) -> Result<OverviewReport, QueryError> {
         let _span =
             tracing::debug_span!("query.overview", max_modules = opts.max_modules).entered();
-        let repo_name = self
-            .repo_name()
-            .unwrap_or_else(|| "unknown".to_string());
+        let repo_name = self.repo_name().unwrap_or_else(|| "unknown".to_string());
         overview::build_source(
             &self.source,
             repo_name,
@@ -636,7 +621,7 @@ mod integration_tests {
         let mem_chain = memory
             .callchain("main", "save", callchain_opts.clone())
             .unwrap();
-        let mem_export = memory.export(export_opts.clone());
+        let mem_export = memory.export(export_opts.clone()).unwrap();
         let mem_file_nodes = memory.nodes_for_file("main.rs").unwrap();
         let mem_unknown = memory.resolve_symbol("definitely_missing_symbol");
         assert!(mem_unknown.is_err());
@@ -651,9 +636,7 @@ mod integration_tests {
 
         assert_eq!(store_query.overview(overview_opts).unwrap(), mem_overview);
         assert_eq!(
-            store_query
-                .neighborhood("save", neighborhood_opts)
-                .unwrap(),
+            store_query.neighborhood("save", neighborhood_opts).unwrap(),
             mem_neighborhood
         );
         assert_eq!(
@@ -666,12 +649,16 @@ mod integration_tests {
                 .unwrap(),
             mem_chain
         );
-        assert_eq!(store_query.export(export_opts), mem_export);
+        assert_eq!(store_query.export(export_opts).unwrap(), mem_export);
         assert_eq!(
             store_query.nodes_for_file("main.rs").unwrap(),
             mem_file_nodes
         );
-        assert!(store_query.resolve_symbol("definitely_missing_symbol").is_err());
+        assert!(
+            store_query
+                .resolve_symbol("definitely_missing_symbol")
+                .is_err()
+        );
         assert!(!lazy.graph_loaded());
         assert!(!store_query.memory_graph_loaded());
     }

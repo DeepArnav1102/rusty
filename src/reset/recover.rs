@@ -157,7 +157,7 @@ pub fn run_recover_reset(repo: &Repository, options: &RecoverOptions) -> Result<
     restore_recovery_record(repo, &record).context("Failed to restore ref")?;
     append_recovery_ledger(repo, &record)?;
 
-    let kg_config = crate::codegraph::config::KgConfig::load(&repo.rusty_dir);
+    let kg_config = crate::codegraph::requested_config(&repo.rusty_dir);
     crate::codegraph::on_reset(&repo.rusty_dir, record.from_commit.as_deref(), &kg_config)?;
 
     println!(

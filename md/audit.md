@@ -4,7 +4,9 @@
 
 **Phase 0 follow-up (`e411ed5`):** [Phase 0 decisions and verification](PHASE_0_DECISIONS.md) covers P0-01 through P0-06. Rusty passed 333 default and 248 graph-disabled tests. Standalone KG reproduced the baseline lock-retry failure.
 
-**Phase 1 follow-up:** [Repository reliability decisions and verification](PHASE_1_DECISIONS.md) covers the six Phase 1 goals in §14, including the new `rusty recover operation` command. The final matrix passed **986** tests: 350 Rusty default, 265 graph-disabled and 371 standalone KG, with no failures or ignored tests. The intermittent KG lock test passed this time; P2-55 and P1-44 remain open. The source locations, test counts and findings below describe the audited commit unless explicitly marked as follow-up.
+**Phase 1 follow-up (`c378bad`):** [Repository reliability decisions and verification](PHASE_1_DECISIONS.md) covers the six Phase 1 goals in §14, including the new `rusty recover operation` command. The final matrix passed **986** tests: 350 Rusty default, 265 graph-disabled and 371 standalone KG, with no failures or ignored tests. The intermittent KG lock test passed this time; P2-55 and P1-44 were still open at this point.
+
+**Phase 2 follow-up:** [Knowledge graph decisions and verification](PHASE_2_DECISIONS.md) covers the six Phase 2 goals in §14, including verified rebuild publication (P1-44) and `rusty graph verify`, `backup`, `recover` and `rebuild`. The final matrix passed **997** tests: 357 Rusty default, 265 graph-disabled and 375 standalone KG. After reproducing the MCP contention failure, the retry tests were synchronized with observed contention (P2-55). Two consecutive complete KG runs passed. The source locations, test counts and findings below describe the audited commit unless explicitly marked as follow-up.
 
 ## 1. Audit overview
 
@@ -934,6 +936,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 **Completion criterion:** Every repository mutation has defined preconditions, commit points, and recovery behavior.
 
 ### Phase 2 — Knowledge graph correctness
+
+**Implementation:** [decisions, snapshot semantics, maintenance commands and tests](PHASE_2_DECISIONS.md).
 
 1. Publish verified rebuilds as complete generations and retain a recoverable previous store (P1-27, P1-44).
 2. Reconcile partially applied plans when targets change. Persist exclusions and surface failed paths (P1-45–47).

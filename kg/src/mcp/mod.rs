@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use crate::query::OutputFormat;
 
 pub use protocol::{LEGACY_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSION};
-pub use snapshot::{CachedGraph, Snapshot, SnapshotError};
+pub use snapshot::{CachedGraph, Freshness, Snapshot, SnapshotError};
 pub use tools::{ToolConfig, ToolOutcome};
 
 /// Startup configuration for `kg mcp`.
@@ -80,8 +80,17 @@ impl McpError {
 
 /// Serve one client session on stdin/stdout until EOF.
 pub fn run_stdio(config: McpConfig) -> Result<(), McpError> {
-    let snapshot = Snapshot::new(&config.repo_path, &config.store_dir)
+    run_stdio_with_freshness(config, None)
+}
+
+/// Serve with an optional host-specific committed snapshot check.
+pub fn run_stdio_with_freshness(
+    config: McpConfig,
+    freshness: Option<Freshness>,
+) -> Result<(), McpError> {
+    let mut snapshot = Snapshot::new(&config.repo_path, &config.store_dir)
         .map_err(|error| McpError::Startup(error.to_string()))?;
+    snapshot.freshness = freshness;
     let tool_config = ToolConfig {
         default_format: config.default_format,
         max_nodes: config.max_nodes,
