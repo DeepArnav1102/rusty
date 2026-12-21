@@ -426,11 +426,19 @@ impl GraphStore {
     /// Read all nodes matching an unqualified symbol name using the persistent
     /// name index. Results are sorted by canonical URI.
     pub fn nodes_by_name(&self, name: &str) -> Result<Vec<CodeEntityNode>, StorageError> {
+        self.nodes_by_name_limit(name, usize::MAX)
+    }
+
+    pub(crate) fn nodes_by_name_limit(
+        &self,
+        name: &str,
+        limit: usize,
+    ) -> Result<Vec<CodeEntityNode>, StorageError> {
         let transaction = self.db.begin_read()?;
         let names = transaction.open_table(TABLE_NODE_NAMES)?;
         let nodes = transaction.open_table(TABLE_NODES)?;
         let mut uris = Vec::new();
-        for entry in names.range((name, "")..)? {
+        for entry in names.range((name, "")..)?.take(limit) {
             let (key, _) = entry?;
             let (indexed_name, uri) = key.value();
             if indexed_name != name {
@@ -466,12 +474,12 @@ impl GraphStore {
 
     /// Edges whose canonical source URI is `source`, ordered by edge key.
     pub fn edges_from_source(&self, source: &SymbolUri) -> Result<Vec<CodeEdge>, StorageError> {
-        self.edge_index_lookup(TABLE_EDGE_SOURCES, source.as_str())
+        self.adjacent_edges(source, false, usize::MAX)
     }
 
     /// Edges whose canonical target URI is `target`, ordered by edge key.
     pub fn edges_into_target(&self, target: &SymbolUri) -> Result<Vec<CodeEdge>, StorageError> {
-        self.edge_index_lookup(TABLE_EDGE_TARGETS, target.as_str())
+        self.adjacent_edges(target, true, usize::MAX)
     }
 
     /// Edges with at least one endpoint in `file_path`, deduplicated and
@@ -501,16 +509,23 @@ impl GraphStore {
         Ok(result)
     }
 
-    fn edge_index_lookup(
+    pub(crate) fn adjacent_edges(
         &self,
-        definition: redb::TableDefinition<(&str, &str), ()>,
-        uri: &str,
+        node: &SymbolUri,
+        incoming: bool,
+        limit: usize,
     ) -> Result<Vec<CodeEdge>, StorageError> {
+        let definition = if incoming {
+            TABLE_EDGE_TARGETS
+        } else {
+            TABLE_EDGE_SOURCES
+        };
+        let uri = node.as_str();
         let transaction = self.db.begin_read()?;
         let index = transaction.open_table(definition)?;
         let edges = transaction.open_table(TABLE_EDGES)?;
         let mut keys = Vec::new();
-        for entry in index.range((uri, "")..)? {
+        for entry in index.range((uri, "")..)?.take(limit) {
             let (key, _) = entry?;
             let (indexed_uri, edge_key) = key.value();
             if indexed_uri != uri {
@@ -599,14 +614,22 @@ impl GraphStore {
 
     /// Read all nodes for one file, ordered by canonical URI.
     pub fn nodes_for_file(&self, file_path: &str) -> Result<Vec<CodeEntityNode>, StorageError> {
+        self.nodes_for_file_limit(file_path, usize::MAX)
+    }
+
+    pub(crate) fn nodes_for_file_limit(
+        &self,
+        file_path: &str,
+        limit: usize,
+    ) -> Result<Vec<CodeEntityNode>, StorageError> {
         let transaction = self.db.begin_read()?;
         let Some(index) = read_file_index(&transaction, file_path)? else {
             return Ok(Vec::new());
         };
 
         let table = transaction.open_table(TABLE_NODES)?;
-        let mut nodes = Vec::with_capacity(index.len());
-        for uri in index.nodes() {
+        let mut nodes = Vec::with_capacity(index.len().min(limit));
+        for uri in index.nodes().iter().take(limit) {
             match table.get(uri.as_str())? {
                 Some(value) => nodes.push(schema::decode_node(value.value())?),
                 None => {

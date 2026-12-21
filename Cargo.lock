@@ -2333,6 +2333,7 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
+ "globset",
  "hex",
  "ignore",
  "kg",
@@ -2345,6 +2346,8 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
  "walkdir",
 ]
 

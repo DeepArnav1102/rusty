@@ -113,13 +113,13 @@ The knowledge graph is **derived state**, not source of truth. It lives beside h
 - **Bounded queries:** every traversal has depth, node, and output caps.
 - **Explainable risk:** blast-radius reports include a risk level and the reasons behind it.
 - **Multiple output formats:** compact text, JSON, DOT, Mermaid, Markdown.
-- **Read-only MCP server:** exposes seven task-shaped tools over stdio JSON-RPC 2.0, with no source-code leakage and no write capability.
+- **Read-only MCP server:** exposes seven graph tools over stdio JSON-RPC 2.0.
 
 ### Operational properties
 
 - **No daemon**, no network listener, no system service, no external database.
 - **No shell execution** for remote operations; all HTTP goes through `reqwest`.
-- **No source code returned by MCP** — only symbol metadata and graph structure.
+- **MCP data:** graph structure and indexed metadata, including source-derived signatures and docstrings.
 - **Graceful degradation:** building with `--no-default-features` removes the graph, and every graph entry point reports that it is unavailable.
 - **Panic boundary around graph hooks:** a graph panic can never unwind through a VCS operation.
 
@@ -519,18 +519,20 @@ rusty commit -m "Refactor"
 
 | Command | Description |
 |---|---|
-| `rusty diff` | Compare the working tree against `HEAD` (equivalent to `git diff HEAD`). |
+| `rusty diff` | Compare `HEAD` to the working tree, including non-ignored untracked files. |
 | `rusty diff --cached` | Compare the index against `HEAD` (staged changes only). |
 | `rusty diff <commit>` | Compare `<commit>` against the working tree. |
-| `rusty diff <a> <b>` | Compare two commits, branches, or trees directly. |
-| `rusty diff -- <path>...` | Restrict the diff to the given paths or prefixes. |
+| `rusty diff <a> <b>` | Compare revisions, `tree:<64-hex-id>`, `index` or `worktree`. |
+| `rusty diff -- <path>...` | Restrict by repo-relative file, directory or quoted glob. `*` stays within one component; `**` spans directories. |
+
+Files tracked in HEAD or the index remain visible under new ignore rules. A literal directory `src` includes `src/lib.rs`, never `src2/lib.rs`. For example, `rusty diff HEAD~2 team/topic -- 'src/**/*.rs'` compares Rust files using the same revision syntax as other commands. A rename can match either path.
 
 **Output formats** (`--format`, or the shorthands `--json`, `--stat`, and `--numstat`):
 
 ```bash
 rusty diff                                  # unified patch
 rusty diff --format side-by-side            # two-column review view
-rusty diff --json                           # stable schema_version 1 JSON
+rusty diff --json                           # schema_version 2 JSON
 rusty diff --stat                           # per-file diffstat
 rusty diff --numstat                        # added/deleted counts for tooling
 ```
@@ -548,7 +550,9 @@ rusty diff --ignore-whitespace              # omit whitespace-only changes
 rusty diff --semantic                       # definitions + caller impact (graph builds)
 ```
 
-`--semantic` is additive: without the knowledge-graph feature it fails with a clear error, and without an indexed graph it still reports line and definition changes but omits callers. `--find-renames` pairs byte-identical blobs first, then falls back to line similarity.
+`--semantic` requires a graph-enabled build. Definition changes come from the compared files. Callers are included only when the fresh committed graph matches the old tree. `--find-renames` pairs byte-identical blobs first, then falls back to line similarity. `--rename-similarity` accepts 0–100; zero selects exact matches only.
+
+**JSON v2 migration:** `files[].status` describes the operation even for binary content. Check for a non-null `binary` summary instead of comparing `status` with `"Binary"`. NUL or invalid UTF-8 anywhere on either side selects binary output. Each hunk line has a `terminated` flag: append LF to `content` only when true. CR in CRLF remains in `content`. Unified patches mark unterminated lines with `\ No newline at end of file`.
 
 **Semantic output**
 
@@ -959,16 +963,20 @@ Protocol errors use standard JSON-RPC codes plus `-32022 UnsupportedProtocolVers
 | `kg_find_callers` | List direct callers with file and line locations. | `symbol` |
 | `kg_callchain` | Find the shortest call path(s) between two symbols. | `from`, `to` |
 | `kg_diff_impact` | Blast radius for symbols in supplied paths or symbols, aggregated across changed files. | `paths` or `symbols` |
-| `kg_get_symbol` | Look up one symbol's URI, kind, file, span, signature, and docstring. Never returns source code. | `symbol` |
+| `kg_get_symbol` | Look up one symbol's URI, kind, file, span, signature, and docstring. | `symbol` |
 
 **Common parameters**
 
 - `symbol`: full URI, qualified name (`Linker::link`), or unique short name (`link`).
-- `format`: `compact` (default, prompt-friendly) or `json` (programmatic).
+- `format`: `llm` (prompt-friendly), `compact`, or `json` on tools that support formatted output.
 - `depth` / `max_depth`: traversal depth, bounded by tool-specific caps.
-- `max_nodes` / `max_results`: output size bounds.
+- `max_nodes` / `max_results`: output size bounds. For `kg_diff_impact`, unique roots and dependents share one node allowance.
+- `token_budget`: approximate payload budget at four bytes per token; default 4,096 tokens. Smaller pages are tried before returning a byte-limit notice.
+- `if_state`: replay the `state` from a previous result with the **same tool and arguments**, including cursor and format. Changing arguments, graph identity or freshness prevents an `unchanged` response.
 
-**Tool schemas** reject unknown properties (`additionalProperties: false`) and enforce integer minimums and maximums. There are no path-bearing tool arguments in v1.
+For `kg_query_neighborhood` and `kg_blast_radius`, pass `next_cursor` back as `cursor` until it is absent. The server reruns a deterministic bounded query on each call. Restart pagination if the graph changes. `graph_truncated: true` in JSON means the traversal hit its cap; a final page can be truncated without a continuation. Neighborhood edges can reference nodes from earlier pages. Impact files are page-local; risk covers the traversal.
+
+Tool schemas reject unknown properties. `kg_diff_impact.paths` accepts repository-relative paths for lookup in the graph's file index.
 
 ### Client configuration
 
@@ -1009,7 +1017,7 @@ If `kg.store_dir` is customized in `.rusty/config`, use that path instead.
 | `--path` | `.` | Repository root. |
 | `--store-dir` | `.kg` | Store directory, relative to the repository unless absolute. |
 | `--max-nodes` | `200` | Lower the per-response node cap (never above 1,000). |
-| `--format` | `compact` | Default tool output format. |
+| `--format` | `llm` | Default tool output format. |
 | `--log-level` | `info` | Tracing filter; logs go to `stderr`. |
 
 **CLI flags for `rusty graph mcp`**
@@ -1017,7 +1025,7 @@ If `kg.store_dir` is customized in `.rusty/config`, use that path instead.
 | Flag | Default | Meaning |
 |---|---|---|
 | `--max-nodes` | `200` | Lower the per-response node cap. |
-| `--format` | `compact` | Default tool output format (`compact` or `json`). |
+| `--format` | `llm` | Default tool output format (`llm`, `compact` or `json`). |
 
 ### Safety limits
 
@@ -1031,15 +1039,19 @@ If `kg.store_dir` is customized in `.rusty/config`, use that path instead.
 | Callchain paths cap | 5 |
 | Request size cap | 1 MiB |
 | Response size cap | 1 MiB |
-| Tool text payload cap | 768 KiB |
+| Tool payload cap (text and structured data) | 768 KiB |
+| Graph reads per tool call | 100,000 nodes and 100,000 edges |
+| Per lookup | 5,000 indexed nodes or 8,192 adjacent edges |
+| Callchain search | 5,000 visited nodes and 16,384 predecessor candidates |
+| Graph execution deadline | 5 seconds, checked cooperatively |
 
-The effective per-call node cap is `min(tool max_nodes, --max-nodes, 1000)`.
+The effective page size is at most `min(tool max_nodes, --max-nodes, 1000)`. Exhausting a search budget returns a tool error rather than claiming there is no path. Oversized input is drained through the next newline. A bounded queue keeps responses ordered; `notifications/cancelled` targets only pending or active tool IDs.
 
 Additional guarantees:
 
-- The server never writes to the graph, never acquires `.lock`, and never blocks indexing or VCS hooks.
+- The server holds a shared lock during a query, releases it between calls and reports persistent writer contention as retryable.
 - It refuses to start unless the repository, manifest, and `graph.redb` exist and validate. It never creates a store.
-- It never reads or returns source-code contents.
+- Responses can include indexed paths, names, source locations, signatures and docstrings. `kg_get_symbol` labels signature and docstring text as untrusted, filters controls and limits those fields to 256 and 512 characters respectively. Structured graph reports can also contain indexed symbol fields.
 - Store paths, environment variables, and stack traces go to `stderr`, never into protocol messages.
 - The store is treated as untrusted and validated by the storage codec on load.
 - No network listener, no shell, no daemon.
@@ -1392,7 +1404,7 @@ Rusty's trust boundary is the repository and the remote server. The codebase app
 - **No shell execution** for remote operations; all HTTP uses `reqwest`.
 - **Credential permissions** are `0600` on Unix.
 - **Recovery refuses to overwrite** files it cannot prove it owns.
-- **MCP is read-only** and never returns source code.
+- **MCP is read-only** and can return source-derived symbol metadata.
 
 ---
 
