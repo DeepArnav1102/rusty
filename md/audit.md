@@ -8,6 +8,8 @@
 
 **Phase 2 follow-up:** [Knowledge graph decisions and verification](PHASE_2_DECISIONS.md) covers the six Phase 2 goals in §14, including verified rebuild publication (P1-44) and `rusty graph verify`, `backup`, `recover` and `rebuild`. The final matrix passed **997** tests: 357 Rusty default, 265 graph-disabled and 375 standalone KG. After reproducing the MCP contention failure, the retry tests were synchronized with observed contention (P2-55). Two consecutive complete KG runs passed. The source locations, test counts and findings below describe the audited commit unless explicitly marked as follow-up.
 
+**Phase 3 follow-up:** [Diff and MCP decisions and verification](PHASE_3_DECISIONS.md) covers the six Phase 3 goals in §14. Diff JSON v2 separates binary summaries from file operations and preserves line endings. MCP now bounds input, page sizes and traversal work, and validates state per query. The final matrix passed **1,015** tests: 364 Rusty default, 270 graph-disabled and 381 standalone KG, with no failures or ignored tests.
+
 ## 1. Audit overview
 
 | Property | Details |
@@ -949,6 +951,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 **Completion criterion:** Incremental indexing produces equivalent results to a full rebuild, with explicit reporting of incomplete coverage.
 
 ### Phase 3 — Diff and MCP correctness
+
+**Implementation:** [decisions, diff JSON migration, MCP limits and tests](PHASE_3_DECISIONS.md).
 
 1. Integrate ignore handling.
 2. Preserve encoding and newline information.
