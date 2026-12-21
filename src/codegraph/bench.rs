@@ -742,7 +742,7 @@ fn prepare_store(
             index_report.files_indexed
         );
     }
-    let stats = engine.graph().stats();
+    let stats = engine.graph()?.stats();
     let verify = engine.store().verify()?;
     let encoding_stats = engine.store().encoding_stats()?;
     drop(engine);
@@ -1010,7 +1010,7 @@ fn worker_hook(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOutput> 
 
     let paths = fixture_paths(spec.files);
     let variants = hook_variants(repo, &paths)?;
-    let initial = engine.graph().stats();
+    let initial = engine.graph()?.stats();
 
     let mut output = WorkerOutput::new("hook");
     for (batch_size, metric) in [
@@ -1029,7 +1029,7 @@ fn worker_hook(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOutput> 
         output.set_latency(metric, latency);
     }
 
-    let final_stats = engine.graph().stats();
+    let final_stats = engine.graph()?.stats();
     let stable = final_stats.total_nodes == initial.total_nodes
         && final_stats.total_edges == initial.total_edges
         && final_stats.total_files == initial.total_files
@@ -1173,7 +1173,7 @@ fn worker_query(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOutput>
     // full in-memory graph in this process.
     let lazy_peak_rss = if capture_peak { peak_rss_bytes() } else { None };
 
-    let _graph = engine.graph();
+    let _graph = engine.graph()?;
     let memory_query = engine.query();
     if memory_query.is_store_backed() {
         bail!("query engine stayed store-backed after loading the graph");
@@ -1208,7 +1208,7 @@ fn worker_eager_open(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOu
         if !engine.graph_loaded() {
             bail!("eager writer open did not load the graph");
         }
-        std::hint::black_box(engine.graph().node_count());
+        std::hint::black_box(engine.graph()?.node_count());
         Ok(())
     })?;
     let mut output = WorkerOutput::new("eager_open");
@@ -1306,13 +1306,13 @@ fn worker_export(spec: &WorkloadSpec, capture_peak: bool, streaming: bool) -> Re
         Ok(output)
     } else {
         let latency = measure_repeated(spec.iterations, spec.warmup, EXPORT_BATCH, |_| {
-            let report = engine.query().export(export_opts.clone());
+            let report = engine.query().export(export_opts.clone())?;
             let text =
                 kg::QueryOutput::Export(&report).render(OutputFormat::Json, render_opts.clone());
             std::hint::black_box(text.len());
             Ok(())
         })?;
-        let report = engine.query().export(export_opts);
+        let report = engine.query().export(export_opts)?;
         let text = kg::QueryOutput::Export(&report).render(OutputFormat::Json, render_opts);
         let bytes = text.len() as u64;
         let sha256 = hex::encode(Sha256::digest(text.as_bytes()));
@@ -2194,11 +2194,13 @@ impl CatchUpFixture {
         let base = crate::commit::create_commit(&repo_path, "bench base".to_string())?;
         // Seed the graph and cursor at the base commit, then advance the VCS
         // tree without running graph hooks so the prepared store is stale.
-        for _ in 0..=base_files.div_ceil(64) {
+        // Hooks are disabled in the fixture. A reader must never initialize
+        // the store as a side effect of checking its cursor.
+        for _ in 0..base_files.div_ceil(64) {
+            super::hooks::reconcile_to_commit(&repo_path, &base, HookEvent::PostCommit, &config)?;
             if catch_up_reached(dir.path(), &config, &base)? {
                 break;
             }
-            super::hooks::reconcile_to_commit(&repo_path, &base, HookEvent::PostCommit, &config)?;
         }
         if !catch_up_reached(dir.path(), &config, &base)? {
             bail!("failed to seed the catch-up fixture at its base commit");
@@ -2298,12 +2300,14 @@ impl MergeFixture {
         fs::write(repo_path.join("config"), "{\n    \"remotes\": {}\n}\n")?;
 
         let config = KgConfig::default();
-        // Index the current (theirs) tree once so pre-check impact queries run
-        // against a real graph; drop the engine before workers open the store.
-        {
-            let mut engine = Engine::open_with_config(dir.path(), config.engine_config())?;
-            engine.index_repository()?;
-        }
+        // The precheck consumes an `ours` snapshot and builds `theirs` in scratch.
+        super::hooks::reconcile_to_commit_with_limit(
+            &repo_path,
+            &ours,
+            HookEvent::Manual,
+            &config,
+            usize::MAX,
+        )?;
 
         Ok(Self {
             dir,
