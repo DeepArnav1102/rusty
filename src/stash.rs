@@ -506,18 +506,6 @@ fn clear_stashes(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn split_lines(bytes: &[u8]) -> Vec<String> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    let text = std::str::from_utf8(bytes).unwrap_or("");
-    let mut lines: Vec<String> = text.split('\n').map(|s| s.to_string()).collect();
-    if lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
-    lines
-}
-
 fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
     let base = head_files(repo_path, entry.base_commit.as_deref())?;
     let target = &entry.worktree_files;
@@ -551,7 +539,7 @@ fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
         {
             files.push(FileDiff {
                 path: path.clone(),
-                status: FileStatus::Binary,
+                status,
                 old_hash: old_hash.cloned(),
                 new_hash: new_hash.cloned(),
                 binary: Some(summarize(&path, old_bytes.as_deref(), new_bytes.as_deref())),
@@ -563,10 +551,8 @@ fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
             continue;
         }
 
-        let old_lines = split_lines(old_bytes.as_deref().unwrap_or(&[]));
-        let new_lines = split_lines(new_bytes.as_deref().unwrap_or(&[]));
-        let old_refs: Vec<&str> = old_lines.iter().map(String::as_str).collect();
-        let new_refs: Vec<&str> = new_lines.iter().map(String::as_str).collect();
+        let old_refs = crate::diff::to_lines(old_bytes.as_deref().unwrap_or_default())?;
+        let new_refs = crate::diff::to_lines(new_bytes.as_deref().unwrap_or_default())?;
 
         let algorithm = effective_algorithm(DiffAlgorithm::Myers, &path, false);
         let differ = resolve(algorithm);

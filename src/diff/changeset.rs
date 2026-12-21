@@ -143,36 +143,23 @@ pub enum TreeSpec {
 
 /// Resolve a user-supplied spec into a `TreeSpec`.
 ///
-/// Supported forms: `HEAD`, a branch name, a commit/tree hash, `index`,
-/// `worktree`, or empty (caller picks a default).
+/// Only diff-specific keywords are parsed here. All other expressions go
+/// unchanged to the shared revision resolver, including remote branches.
 pub fn resolve_spec(spec: &str) -> Result<TreeSpec> {
     let s = spec.trim();
     if s.is_empty() {
         bail!("empty diff spec");
     }
     match s {
-        "HEAD" => Ok(TreeSpec::Commit("HEAD".to_string())),
         "index" => Ok(TreeSpec::Index),
         "worktree" => Ok(TreeSpec::Worktree),
-        other => {
-            // Branch names live under refs/heads/. Try that first for
-            // non-hash-looking input, otherwise treat as a raw object hash.
-            if other.starts_with("refs/")
-                || other.starts_with("origin/")
-                || other.contains(['~', '^'])
-                || is_object_hash(other)
-            {
-                Ok(TreeSpec::Commit(other.to_string()))
-            } else {
-                Ok(TreeSpec::Commit(format!("refs/heads/{other}")))
-            }
+        _ if s.starts_with("tree:") => {
+            let hash = &s[5..];
+            crate::path_check::validate_object_hash(hash)?;
+            Ok(TreeSpec::Tree(hash.to_owned()))
         }
+        _ => Ok(TreeSpec::Commit(s.to_owned())),
     }
-}
-
-fn is_object_hash(s: &str) -> bool {
-    let s = s.trim();
-    (4..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Load a `Side` from a `TreeSpec`, resolving commits to their trees.
@@ -198,7 +185,7 @@ pub fn load_side(repo_path: &Path, spec: &TreeSpec) -> Result<Side> {
             let repo_root = repo_path
                 .parent()
                 .context("working tree root is the repository root")?;
-            let files = walk_worktree(repo_root)?;
+            let files = walk_worktree(repo_path, repo_root)?;
             Ok(Side::Worktree { files })
         }
         TreeSpec::Commit(spec) => {
@@ -212,50 +199,38 @@ pub fn load_side(repo_path: &Path, spec: &TreeSpec) -> Result<Side> {
     }
 }
 
-/// Walk the working tree, returning repo-relative path -> (sha256 hash, bytes).
-/// Skips the `.rusty` directory and symlinks/special files.
-fn walk_worktree(repo_root: &Path) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-    let mut files: BTreeMap<String, (String, Vec<u8>)> = BTreeMap::new();
-    collect_dir(repo_root, "", &mut files)?;
-    Ok(files)
-}
-
-fn collect_dir(
-    dir: &Path,
-    prefix: &str,
-    files: &mut BTreeMap<String, (String, Vec<u8>)>,
-) -> Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if file_type.is_dir() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name == ".rusty" || name == ".git" {
+/// Discover untracked files as status does. Probe tracked paths separately
+/// because discovery can prune an entire ignored directory.
+fn walk_worktree(repo: &Path, root: &Path) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
+    use crate::ignore::{IgnoreConfig, IgnoreEngine};
+    let mut ignore = IgnoreEngine::load(root, &IgnoreConfig::load(repo));
+    let mut paths = std::collections::BTreeSet::from_iter(ignore.discover(root)?);
+    paths.extend(crate::index::Index::load(repo)?.entries.into_keys());
+    if let Some(head) = crate::repository::get_head_commit(repo)? {
+        let tree = crate::commit::get_commit(repo, &head)?.tree;
+        paths.extend(load_tree_files(repo, &tree)?.into_keys());
+    }
+    let mut files = BTreeMap::new();
+    for rel in paths {
+        let path = crate::path_check::safe_join(root, &rel)?;
+        match path.metadata() {
+            Ok(meta) if meta.is_file() => {
+                let bytes = std::fs::read(&path)?;
+                files.insert(rel, (crate::objects::hash_bytes(&bytes), bytes));
+            }
+            Ok(_) => continue,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
                 continue;
             }
-            let child_prefix = if prefix.is_empty() {
-                name
-            } else {
-                format!("{}/{}", prefix, name)
-            };
-            collect_dir(&path, &child_prefix, files)?;
-        } else if file_type.is_file() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            let rel = if prefix.is_empty() {
-                name
-            } else {
-                format!("{}/{}", prefix, name)
-            };
-            let bytes = std::fs::read(&path)?;
-            let hash = crate::objects::hash_bytes(&bytes);
-            files.insert(rel, (hash, bytes));
+            Err(e) => return Err(e.into()),
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// Changed paths between two sides: added, modified, deleted.
@@ -363,7 +338,7 @@ mod tests {
         assert!(matches!(resolve_spec(&h).unwrap(), TreeSpec::Commit(s) if s == h));
         assert!(matches!(
             resolve_spec("main").unwrap(),
-            TreeSpec::Commit(s) if s == "refs/heads/main"
+            TreeSpec::Commit(s) if s == "main"
         ));
     }
 

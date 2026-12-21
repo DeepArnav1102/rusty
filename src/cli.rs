@@ -68,7 +68,7 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "c")]
         cached: bool,
 
-        /// Only show changes for these paths (repeatable)
+        /// Limit to repo-relative files, directories, or globs (* within a directory, ** across directories)
         #[arg(last = true)]
         pathspec: Vec<String>,
 
@@ -90,8 +90,8 @@ pub enum Commands {
         #[arg(short = 'M', long, visible_alias = "M")]
         find_renames: bool,
 
-        /// Similarity threshold for rename detection (0-100)
-        #[arg(short, long, visible_alias = "r", default_value = "50")]
+        /// Similarity threshold for rename detection (0 = exact matches only)
+        #[arg(short, long, visible_alias = "r", default_value = "50", value_parser = clap::value_parser!(u8).range(0..=100))]
         rename_similarity: u8,
 
         /// Produce a minimal diff (slower)
