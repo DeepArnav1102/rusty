@@ -6,7 +6,7 @@ rust-version = "1.88"
 authors = ["Rusty VCS Contributors"]
 description = "High-performance multi-language code knowledge graph engine"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/rusty-vcs/kg"
+repository = "https://github.com/DeepArnav1102/rusty"
 readme = "README.md"
 keywords = ["code-intelligence", "knowledge-graph", "tree-sitter", "mcp"]
 categories = ["development-tools", "parser-implementations"]
@@ -46,11 +46,11 @@ petgraph = { version = "0.7.1", features = ["serde-1"] }
 # Storage Engine (for persistence)
 redb = "2.3.0"
 tempfile = "3.16.0"
-memmap2 = "0.9.5"
 
 # Multi-Language Tree-Sitter Parsers (Phase 2 ingestion layer)
 tree-sitter = "0.24.7"
-tree-sitter-language = "0.1.3"
+# Keep both lockfiles and downstream library builds compatible with Rust 1.88.
+tree-sitter-language = "=0.1.7"
 tree-sitter-rust = "0.23.2"
 tree-sitter-python = "0.23.6"
 tree-sitter-typescript = "0.23.2"

@@ -12,6 +12,8 @@
 
 **Phase 4 follow-up:** [Performance decisions, measurements and verification](PHASE_4_DECISIONS.md) covers the six Phase 4 goals in §14. All eight corrected diff scenarios passed parity before timing. The largest gains were in filtered worktree comparisons and unique patience anchors. Some small workloads were slower. Synthetic graph benchmarks now require schema v4, matching workloads and passing correctness checks. The final matrix passed **1,028** tests: 371 Rusty default, 275 graph-disabled and 382 standalone KG.
 
+**Phase 5 follow-up:** [Release engineering decisions and verification](PHASE_5_DECISIONS.md) covers the six Phase 5 goals in §14. The [root workflow](../.github/workflows/ci.yml) checks both Rusty configurations and standalone KG. The local matrix passed **1,029 tests per toolchain** on Rust 1.88.0 and stable 1.100.1, including the MCP retry tests under normal scheduling. See the [release policy](../RELEASE.md) for packaging, compatibility and upgrade checks.
+
 ## 1. Audit overview
 
 | Property | Details |
@@ -979,6 +981,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 **Completion criterion:** Performance improvements are supported by equivalent workloads and reproducible measurements.
 
 ### Phase 5 — Release engineering
+
+**Implementation:** [decisions, dependency review and verification](PHASE_5_DECISIONS.md) and [release checklist](../RELEASE.md).
 
 1. Stabilize the MCP retry test (P2-55) and require the complete matrix to pass with normal test scheduling.
 2. Establish root-level CI.
