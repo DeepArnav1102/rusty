@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 use crate::codegraph::SemanticCheck;
 use crate::diff::differ::DiffAlgorithm;
@@ -67,7 +68,7 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "c")]
         cached: bool,
 
-        /// Only show changes for these paths (repeatable)
+        /// Limit to repo-relative files, directories, or globs (* within a directory, ** across directories)
         #[arg(last = true)]
         pathspec: Vec<String>,
 
@@ -89,8 +90,8 @@ pub enum Commands {
         #[arg(short = 'M', long, visible_alias = "M")]
         find_renames: bool,
 
-        /// Similarity threshold for rename detection (0-100)
-        #[arg(short, long, visible_alias = "r", default_value = "50")]
+        /// Similarity threshold for rename detection (0 = exact matches only)
+        #[arg(short, long, visible_alias = "r", default_value = "50", value_parser = clap::value_parser!(u8).range(0..=100))]
         rename_similarity: u8,
 
         /// Produce a minimal diff (slower)
@@ -340,6 +341,14 @@ pub enum Commands {
 pub enum GraphCommands {
     /// Create the graph store without touching VCS metadata
     Init,
+    /// Verify graph records, indexes and committed coverage
+    Verify,
+    /// Save an independent verified graph backup
+    Backup,
+    /// Restore the verified backup or previous generation
+    Recover,
+    /// Replace the graph from committed HEAD, even if the old store cannot open
+    Rebuild,
     /// Report whether the graph store exists and is usable
     Status {
         /// Print node, edge, and file counts by kind
@@ -372,8 +381,8 @@ pub enum GraphCommands {
     },
     /// Apply an incremental hook update manually (default: sync the graph to HEAD)
     Hook {
-        /// Commit hash to record as the last indexed commit (default: HEAD)
-        #[arg(short, long, visible_alias = "c")]
+        /// Synchronize from this commit's blobs (default: HEAD)
+        #[arg(short, long, visible_alias = "c", conflicts_with_all = ["files", "stdin"])]
         commit: Option<String>,
         /// Explicit changed file, repository-relative (repeatable)
         #[arg(short, long = "file", visible_alias = "f")]
@@ -410,6 +419,59 @@ pub enum GraphCommands {
         /// Default tool output format
         #[arg(short, long, visible_alias = "f", value_enum, default_value_t = GraphMcpFormat::Llm)]
         format: GraphMcpFormat,
+    },
+    /// Measure hook, query, export, rebuild, index, encoding, and parse-cache
+    /// performance on an isolated synthetic fixture, or query latency and token
+    /// usage across an existing repository with `--repo`
+    Bench {
+        /// Emit machine-readable JSON
+        #[arg(short, long, visible_alias = "j")]
+        json: bool,
+        /// Benchmark this existing repository read-only instead of the synthetic fixture
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+        /// Measured samples per operation (default: 5)
+        #[arg(long, default_value_t = 5)]
+        iterations: usize,
+        /// Number of synthetic source files in the fixture (default: 1000)
+        #[arg(long, default_value_t = 1000)]
+        files: usize,
+        /// Functions per synthetic source file (default: 3)
+        #[arg(long, default_value_t = 3)]
+        functions: usize,
+        /// Warmup samples per operation (default: 2)
+        #[arg(long, default_value_t = 2)]
+        warmup: usize,
+        /// Files per atomic rebuild chunk for the chunked rebuild measurement
+        #[arg(long, default_value_t = 64)]
+        chunk_size: usize,
+        /// Compare p95 latencies against a saved baseline report
+        #[arg(long, value_name = "PATH")]
+        baseline: Option<PathBuf>,
+        /// Write the current report as a baseline JSON file
+        #[arg(long, value_name = "PATH")]
+        save_baseline: Option<PathBuf>,
+        /// Maximum allowed p95 regression percentage before failing (default: 5)
+        #[arg(long, default_value_t = 5.0)]
+        max_regression_pct: f64,
+        /// Document an allowed regression as `METRIC=REASON` (repeatable)
+        #[arg(long, value_name = "METRIC=REASON")]
+        waive: Vec<String>,
+        /// Internal workload worker mode
+        #[arg(long, hide = true)]
+        worker: Option<String>,
+        #[arg(long, hide = true)]
+        worker_repo: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        worker_store: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        worker_base: Option<String>,
+        #[arg(long, hide = true)]
+        worker_ours: Option<String>,
+        #[arg(long, hide = true)]
+        worker_theirs: Option<String>,
+        #[arg(long, hide = true)]
+        worker_target: Option<String>,
     },
 }
 
@@ -523,6 +585,8 @@ pub enum GraphQueryCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum RecoverCommands {
+    /// Recover an interrupted VCS operation without undoing a completed reset
+    Operation,
     /// Inspect or restore the ref moved by the most recent completed reset
     Reset {
         /// Preview the recovery without changing the ref

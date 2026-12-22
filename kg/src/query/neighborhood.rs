@@ -2,12 +2,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+#[cfg(test)]
 use petgraph::stable_graph::NodeIndex;
 
+#[cfg(test)]
 use crate::graph::MemoryGraph;
-use crate::model::EdgeKind;
+use crate::model::{EdgeKind, SymbolUri};
 
-use super::{SubgraphEdge, SymbolRef, TraversalDirection};
+use super::source::QuerySource;
+use super::{QueryError, SubgraphEdge, SymbolRef, TraversalDirection};
 
 pub const DEFAULT_NEIGHBORHOOD_DEPTH: usize = 2;
 pub const DEFAULT_NEIGHBORHOOD_NODES: usize = 200;
@@ -50,9 +53,10 @@ pub struct SubgraphResult {
     pub truncated: bool,
 }
 
-type EdgeKey = (NodeIndex, NodeIndex, EdgeKind);
+type EdgeKey = (SymbolUri, SymbolUri, EdgeKind);
 
-/// Build a neighborhood from already-resolved roots.
+#[cfg(test)]
+/// Build a neighborhood from already-resolved graph indices.
 pub(crate) fn build(
     graph: &MemoryGraph,
     roots: &[NodeIndex],
@@ -60,22 +64,41 @@ pub(crate) fn build(
     depth_cap: usize,
     node_cap: usize,
 ) -> SubgraphResult {
+    let root_uris: Vec<SymbolUri> = roots
+        .iter()
+        .filter_map(|index| graph.get_node(*index).map(|node| node.uri().clone()))
+        .collect();
+    build_source(graph, &root_uris, opts, depth_cap, node_cap)
+        .expect("in-memory graph queries cannot fail")
+}
+
+/// Build a neighborhood from canonical root URIs using any query source.
+pub(crate) fn build_source<S: QuerySource>(
+    source: &S,
+    roots: &[SymbolUri],
+    opts: NeighborhoodOptions,
+    depth_cap: usize,
+    node_cap: usize,
+) -> Result<SubgraphResult, QueryError> {
     let max_depth = opts
         .max_depth
         .clamp(1, depth_cap.min(HARD_MAX_NEIGHBORHOOD_DEPTH));
     let max_nodes = opts
         .max_nodes
         .clamp(1, node_cap.min(HARD_MAX_NEIGHBORHOOD_NODES));
+    if roots.len() > max_nodes {
+        return Err(QueryError::BudgetExceeded("neighborhood roots"));
+    }
 
     let allowed = allowed_edges(opts.edge_kinds.as_deref());
-    let mut visited: HashMap<NodeIndex, usize> = HashMap::new();
-    let mut queue: VecDeque<(NodeIndex, usize)> = VecDeque::new();
+    let mut visited: HashMap<SymbolUri, usize> = HashMap::new();
+    let mut queue: VecDeque<(SymbolUri, usize)> = VecDeque::new();
     let mut edges: HashMap<EdgeKey, SubgraphEdge> = HashMap::new();
     let mut truncated = false;
 
-    for &root in roots {
-        if visited.insert(root, 0).is_none() {
-            queue.push_back((root, 0));
+    for root in roots {
+        if visited.insert(root.clone(), 0).is_none() {
+            queue.push_back((root.clone(), 0));
         }
     }
 
@@ -93,64 +116,47 @@ pub(crate) fn build(
             TraversalDirection::Incoming | TraversalDirection::Both
         );
 
-        let mut consider = |neighbor: NodeIndex, edge: &crate::graph::GraphEdge| {
-            if !allowed.contains(&edge.kind()) {
-                return;
-            }
-
-            let known = visited.contains_key(&neighbor);
-            if !known && visited.len() >= max_nodes {
-                truncated = true;
-                return;
-            }
-
-            if !known {
-                visited.insert(neighbor, depth + 1);
-                queue.push_back((neighbor, depth + 1));
-            }
-
-            let (source, target) = match opts.direction {
-                TraversalDirection::Incoming => (neighbor, current),
-                _ => (edge.source(), edge.target()),
-            };
-            let key = (source, target, edge.kind());
-            if let (Some(source_node), Some(target_node)) =
-                (graph.get_node(source), graph.get_node(target))
-            {
-                edges.entry(key).or_insert_with(|| {
-                    SubgraphEdge::from_graph_edge(source_node, target_node, edge)
-                });
-            }
-        };
-
-        let mut candidates: Vec<(NodeIndex, &crate::graph::GraphEdge)> = Vec::new();
+        let mut candidates: Vec<(SymbolUri, crate::model::CodeEdge)> = Vec::new();
         if traverse_outgoing {
-            for (neighbor_node, edge) in graph.outgoing_edges(current) {
-                let neighbor = graph
-                    .get_node_index(neighbor_node.uri())
-                    .expect("outgoing edge target must be indexed");
-                candidates.push((neighbor, edge));
+            for edge in source.outgoing_edges(&current)? {
+                candidates.push((edge.target_uri().clone(), edge));
             }
         }
         if traverse_incoming {
-            for (neighbor_node, edge) in graph.incoming_edges(current) {
-                let neighbor = graph
-                    .get_node_index(neighbor_node.uri())
-                    .expect("incoming edge source must be indexed");
-                candidates.push((neighbor, edge));
+            for edge in source.incoming_edges(&current)? {
+                candidates.push((edge.source_uri().clone(), edge));
             }
         }
         candidates.sort_by(|a, b| {
             rank_edge(b.1.kind())
                 .cmp(&rank_edge(a.1.kind()))
-                .then_with(|| {
-                    let uri_a = graph.get_node(a.0).map(|n| n.uri().as_str()).unwrap_or("");
-                    let uri_b = graph.get_node(b.0).map(|n| n.uri().as_str()).unwrap_or("");
-                    uri_a.cmp(uri_b)
-                })
+                .then_with(|| a.0.as_str().cmp(b.0.as_str()))
         });
+
         for (neighbor, edge) in candidates {
-            consider(neighbor, edge);
+            if !allowed.contains(&edge.kind()) {
+                continue;
+            }
+
+            let known = visited.contains_key(&neighbor);
+            if !known && visited.len() >= max_nodes {
+                truncated = true;
+                continue;
+            }
+
+            if !known {
+                visited.insert(neighbor.clone(), depth + 1);
+                queue.push_back((neighbor, depth + 1));
+            }
+
+            let key = (
+                edge.source_uri().clone(),
+                edge.target_uri().clone(),
+                edge.kind(),
+            );
+            edges
+                .entry(key)
+                .or_insert_with(|| SubgraphEdge::from_code_edge(&edge));
         }
     }
 
@@ -158,11 +164,15 @@ pub(crate) fn build(
     let mut edges: Vec<SubgraphEdge> = edges
         .into_values()
         .filter(|edge| {
-            graph
-                .get_node_by_uri(&edge.source_uri.parse().expect("edge URI must stay valid"))
-                .is_some()
-                && uri_is_visited(graph, &visited, &edge.source_uri)
-                && uri_is_visited(graph, &visited, &edge.target_uri)
+            let source = edge
+                .source_uri
+                .parse::<SymbolUri>()
+                .expect("edge URI must stay valid");
+            let target = edge
+                .target_uri
+                .parse::<SymbolUri>()
+                .expect("edge URI must stay valid");
+            visited.contains_key(&source) && visited.contains_key(&target)
         })
         .collect();
     edges.sort_by(|left, right| {
@@ -177,11 +187,12 @@ pub(crate) fn build(
             })
     });
 
-    let mut nodes: Vec<SymbolRef> = visited
-        .keys()
-        .filter_map(|idx| graph.get_node(*idx))
-        .map(SymbolRef::from_node)
-        .collect();
+    let mut nodes: Vec<SymbolRef> = Vec::new();
+    for uri in visited.keys() {
+        if let Some(node) = source.get_node(uri)? {
+            nodes.push(SymbolRef::from_node(&node));
+        }
+    }
     nodes.sort_by(|left, right| {
         (&left.file_path, left.start_line, &left.uri).cmp(&(
             &right.file_path,
@@ -190,24 +201,25 @@ pub(crate) fn build(
         ))
     });
 
-    let root_refs: Vec<SymbolRef> = roots
-        .iter()
-        .filter_map(|idx| graph.get_node(*idx))
-        .map(SymbolRef::from_node)
-        .collect();
+    let mut root_refs = Vec::with_capacity(roots.len());
+    for uri in roots {
+        if let Some(node) = source.get_node(uri)? {
+            root_refs.push(SymbolRef::from_node(&node));
+        }
+    }
 
-    SubgraphResult {
+    Ok(SubgraphResult {
         root: root_refs
             .first()
             .cloned()
-            .expect("a neighborhood always has at least one root"),
+            .ok_or_else(|| QueryError::Storage("missing neighborhood root".into()))?,
         roots: root_refs,
         nodes,
         edges,
         direction: opts.direction,
         max_depth,
         truncated,
-    }
+    })
 }
 
 pub(crate) fn rank_edge(kind: EdgeKind) -> u8 {
@@ -228,13 +240,6 @@ pub(crate) fn rank_edge(kind: EdgeKind) -> u8 {
         EdgeKind::MemberOf => 15,
         EdgeKind::CoChangedWith => 5,
     }
-}
-
-fn uri_is_visited(graph: &MemoryGraph, visited: &HashMap<NodeIndex, usize>, uri: &str) -> bool {
-    uri.parse::<crate::model::SymbolUri>()
-        .ok()
-        .and_then(|uri| graph.get_node_index(&uri))
-        .is_some_and(|idx| visited.contains_key(&idx))
 }
 
 fn allowed_edges(explicit: Option<&[EdgeKind]>) -> HashSet<EdgeKind> {
@@ -260,9 +265,6 @@ fn allowed_edges(explicit: Option<&[EdgeKind]>) -> HashSet<EdgeKind> {
         .collect(),
     }
 }
-
-// Local alias so the closure can name the graph edge type without importing it
-// into the module's public surface.
 
 #[cfg(test)]
 mod tests {

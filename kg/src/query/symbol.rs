@@ -5,11 +5,14 @@
 //! exact URI, qualified suffix, unqualified name. More than one match is an
 //! error unless the caller explicitly asked for `--all`.
 
+#[cfg(test)]
 use petgraph::stable_graph::NodeIndex;
 
+#[cfg(test)]
 use crate::graph::MemoryGraph;
 use crate::model::{CodeEntityNode, SymbolUri};
 
+use super::source::QuerySource;
 use super::{QueryError, SymbolRef};
 
 /// Parsed user query: `[repo::][scope::...]name[:kind]`.
@@ -66,19 +69,46 @@ fn is_kind_token(value: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
+#[cfg(test)]
 /// Resolve exactly one node or fail with [`QueryError`].
 pub(crate) fn resolve_one(graph: &MemoryGraph, query: &str) -> Result<NodeIndex, QueryError> {
-    let mut matches = resolve_internal(graph, query)?;
+    let uri = resolve_one_source(graph, query)?;
+    Ok(graph
+        .get_node_index(&uri)
+        .expect("resolved URI must exist in the graph"))
+}
+
+#[cfg(test)]
+/// Resolve every matching node or fail with [`QueryError::UnknownSymbol`].
+pub(crate) fn resolve_all(graph: &MemoryGraph, query: &str) -> Result<Vec<NodeIndex>, QueryError> {
+    let uris = resolve_all_source(graph, query)?;
+    Ok(uris
+        .into_iter()
+        .map(|uri| {
+            graph
+                .get_node_index(&uri)
+                .expect("resolved URI must exist in the graph")
+        })
+        .collect())
+}
+
+/// Store-backed variant of [`resolve_one`] returning the canonical URI.
+pub(crate) fn resolve_one_source<S: QuerySource>(
+    source: &S,
+    query: &str,
+) -> Result<SymbolUri, QueryError> {
+    let mut matches = resolve_internal_source(source, query)?;
     match matches.len() {
+        0 => Err(unknown_source(source, query)?),
         1 => Ok(matches.remove(0)),
-        0 => Err(unknown(graph, query)),
         _ => {
-            matches.sort_by(|left, right| node_uri(graph, *left).cmp(node_uri(graph, *right)));
-            let candidates = matches
-                .into_iter()
-                .filter_map(|idx| graph.get_node(idx))
-                .map(SymbolRef::from_node)
-                .collect();
+            matches.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+            let mut candidates = Vec::with_capacity(matches.len());
+            for uri in matches {
+                if let Some(node) = source.get_node(&uri)? {
+                    candidates.push(SymbolRef::from_node(&node));
+                }
+            }
             Err(QueryError::AmbiguousSymbol {
                 query: query.trim().to_string(),
                 candidates,
@@ -87,18 +117,24 @@ pub(crate) fn resolve_one(graph: &MemoryGraph, query: &str) -> Result<NodeIndex,
     }
 }
 
-/// Resolve every matching node or fail with [`QueryError::UnknownSymbol`].
-pub(crate) fn resolve_all(graph: &MemoryGraph, query: &str) -> Result<Vec<NodeIndex>, QueryError> {
-    let mut matches = resolve_internal(graph, query)?;
+/// Store-backed variant of [`resolve_all`] returning canonical URIs.
+pub(crate) fn resolve_all_source<S: QuerySource>(
+    source: &S,
+    query: &str,
+) -> Result<Vec<SymbolUri>, QueryError> {
+    let mut matches = resolve_internal_source(source, query)?;
     if matches.is_empty() {
-        return Err(unknown(graph, query));
+        return Err(unknown_source(source, query)?);
     }
-    matches.sort_by(|left, right| node_uri(graph, *left).cmp(node_uri(graph, *right)));
+    matches.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     matches.dedup();
     Ok(matches)
 }
 
-fn resolve_internal(graph: &MemoryGraph, query: &str) -> Result<Vec<NodeIndex>, QueryError> {
+fn resolve_internal_source<S: QuerySource>(
+    source: &S,
+    query: &str,
+) -> Result<Vec<SymbolUri>, QueryError> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Err(QueryError::UnknownSymbol {
@@ -109,20 +145,26 @@ fn resolve_internal(graph: &MemoryGraph, query: &str) -> Result<Vec<NodeIndex>, 
 
     // 1. Exact canonical URI.
     if trimmed.starts_with("sym://") {
-        let uri: SymbolUri = trimmed.parse().map_err(|_| unknown(graph, trimmed))?;
-        return Ok(graph.get_node_index(&uri).into_iter().collect());
+        let uri: SymbolUri = match trimmed.parse() {
+            Ok(uri) => uri,
+            Err(_) => return Err(unknown_source(source, trimmed)?),
+        };
+        return Ok(if source.get_node(&uri)?.is_some() {
+            vec![uri]
+        } else {
+            Vec::new()
+        });
     }
 
     // 1b. Short symbol ID (`sym:ab12cd34`).
     if trimmed.starts_with("sym:") && !trimmed.starts_with("sym://") {
         let mut matches = Vec::new();
-        for idx in graph.graph().node_indices() {
-            if let Some(node) = graph.get_node(idx)
-                && super::serializers::short_symbol_id(node.uri().as_str()) == trimmed
-            {
-                matches.push(idx);
+        source.for_each_node(&mut |node| {
+            if super::serializers::short_symbol_id(node.uri().as_str()) == trimmed {
+                matches.push(node.uri().clone());
             }
-        }
+            Ok(())
+        })?;
         return Ok(matches);
     }
 
@@ -131,32 +173,19 @@ fn resolve_internal(graph: &MemoryGraph, query: &str) -> Result<Vec<NodeIndex>, 
         return Ok(Vec::new());
     }
 
-    // 2. Qualified suffix (scope components plus name, with optional repo prefix).
-    // Every match must share `name_query.name`, so narrow via `name_index` instead
-    // of scanning the full graph.
-    if name_query.is_qualified() {
-        let mut matches = Vec::new();
-        for idx in graph.find_nodes_by_name(&name_query.name).iter().copied() {
-            if let Some(node) = graph.get_node(idx)
-                && node_matches(node, &name_query)
-            {
-                matches.push(idx);
-            }
+    let nodes = source.nodes_by_name(&name_query.name)?;
+    let mut matches = Vec::new();
+    for node in nodes {
+        let matched = if name_query.is_qualified() {
+            node_matches(&node, &name_query)
+        } else {
+            kind_matches(&node, &name_query)
+        };
+        if matched {
+            matches.push(node.uri().clone());
         }
-        return Ok(matches);
     }
-
-    // 3. Unqualified name index.
-    let bucket = graph.find_nodes_by_name(&name_query.name);
-    Ok(bucket
-        .iter()
-        .copied()
-        .filter(|idx| {
-            graph
-                .get_node(*idx)
-                .is_some_and(|node| kind_matches(node, &name_query))
-        })
-        .collect())
+    Ok(matches)
 }
 
 fn node_matches(node: &CodeEntityNode, query: &NameQuery) -> bool {
@@ -197,6 +226,7 @@ fn kind_matches(node: &CodeEntityNode, query: &NameQuery) -> bool {
     }
 }
 
+#[cfg(test)]
 fn node_uri(graph: &MemoryGraph, idx: NodeIndex) -> &str {
     graph
         .get_node(idx)
@@ -204,34 +234,34 @@ fn node_uri(graph: &MemoryGraph, idx: NodeIndex) -> &str {
         .unwrap_or("")
 }
 
-fn unknown(graph: &MemoryGraph, query: &str) -> QueryError {
-    QueryError::UnknownSymbol {
+fn unknown_source<S: QuerySource>(source: &S, query: &str) -> Result<QueryError, QueryError> {
+    Ok(QueryError::UnknownSymbol {
         query: query.to_string(),
-        suggestions: suggestions(graph, query),
-    }
+        suggestions: suggestions_source(source, query)?,
+    })
 }
 
 /// Deterministic near matches: case-insensitive name/URI containment, then URI
 /// order. The list is intentionally small (five) so the CLI stays readable.
-fn suggestions(graph: &MemoryGraph, query: &str) -> Vec<String> {
+fn suggestions_source<S: QuerySource>(source: &S, query: &str) -> Result<Vec<String>, QueryError> {
     let needle = query.trim().to_ascii_lowercase();
     if needle.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let mut matches: Vec<&str> = graph
-        .graph()
-        .node_weights()
-        .filter(|node| {
-            node.name().to_ascii_lowercase().contains(&needle)
-                || node.uri().as_str().to_ascii_lowercase().contains(&needle)
-        })
-        .map(|node| node.uri().as_str())
-        .collect();
+    let mut matches = Vec::new();
+    source.for_each_node(&mut |node| {
+        if node.name().to_ascii_lowercase().contains(&needle)
+            || node.uri().as_str().to_ascii_lowercase().contains(&needle)
+        {
+            matches.push(node.uri().as_str().to_string());
+        }
+        Ok(())
+    })?;
     matches.sort_unstable();
     matches.dedup();
     matches.truncate(5);
-    matches.into_iter().map(str::to_string).collect()
+    Ok(matches)
 }
 
 #[cfg(test)]

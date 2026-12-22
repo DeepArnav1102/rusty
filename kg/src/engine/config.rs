@@ -12,6 +12,11 @@ pub const DEFAULT_STORE_DIR: &str = ".kg";
 /// Default database file name inside the store directory.
 pub const DEFAULT_GRAPH_FILE: &str = "graph.redb";
 
+/// Default number of files parsed and written per atomic batch during a full
+/// rebuild. Smaller chunks bound peak temporary memory; the final graph is
+/// identical for every positive chunk size.
+pub const DEFAULT_REBUILD_CHUNK_SIZE: usize = 64;
+
 /// Options supplied when opening an [`crate::engine::Engine`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineConfig {
@@ -30,6 +35,9 @@ pub struct EngineConfig {
     /// to `.kgignore`; a host application can add its own name, such as
     /// `.rustyignore`.
     pub ignore_filenames: Vec<String>,
+    /// Maximum files processed per atomic batch during a full rebuild.
+    /// Must be greater than zero; zero is treated as one.
+    pub rebuild_chunk_size: usize,
 }
 
 impl Default for EngineConfig {
@@ -40,6 +48,7 @@ impl Default for EngineConfig {
             repo_name: None,
             use_ignore: true,
             ignore_filenames: vec![".kgignore".to_string()],
+            rebuild_chunk_size: DEFAULT_REBUILD_CHUNK_SIZE,
         }
     }
 }

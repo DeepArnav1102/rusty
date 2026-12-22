@@ -2,17 +2,22 @@
 
 use std::collections::{HashMap, VecDeque};
 
+#[cfg(test)]
 use petgraph::stable_graph::NodeIndex;
 
+#[cfg(test)]
 use crate::graph::MemoryGraph;
-use crate::model::EdgeKind;
+use crate::model::{EdgeKind, SymbolUri};
 
+use super::source::QuerySource;
 use super::{QueryError, SubgraphEdge, SymbolRef};
 
 pub const DEFAULT_CALLCHAIN_DEPTH: usize = 8;
 pub const DEFAULT_CALLCHAIN_PATHS: usize = 1;
 pub const HARD_MAX_CALLCHAIN_DEPTH: usize = 32;
 pub const HARD_MAX_CALLCHAIN_PATHS: usize = 5;
+const MAX_VISITED: usize = 5_000;
+const MAX_PREDECESSORS: usize = 16_384;
 
 /// Options for a callchain query.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,12 +53,34 @@ pub struct CallchainReport {
 }
 
 // A predecessor entry is the previous node plus the edge that reached `node`.
-type Predecessors = HashMap<NodeIndex, Vec<(NodeIndex, SubgraphEdge)>>;
+type Predecessors = HashMap<SymbolUri, Vec<(SymbolUri, SubgraphEdge)>>;
 
+#[cfg(test)]
 pub(crate) fn build(
     graph: &MemoryGraph,
     from: NodeIndex,
     to: NodeIndex,
+    opts: CallchainOptions,
+    depth_cap: usize,
+    path_cap: usize,
+) -> Result<CallchainReport, QueryError> {
+    let from_uri = graph
+        .get_node(from)
+        .expect("callchain endpoints must exist in the graph")
+        .uri()
+        .clone();
+    let to_uri = graph
+        .get_node(to)
+        .expect("callchain endpoints must exist in the graph")
+        .uri()
+        .clone();
+    build_source(graph, &from_uri, &to_uri, opts, depth_cap, path_cap)
+}
+
+pub(crate) fn build_source<S: QuerySource>(
+    source: &S,
+    from: &SymbolUri,
+    to: &SymbolUri,
     opts: CallchainOptions,
     depth_cap: usize,
     path_cap: usize,
@@ -65,8 +92,8 @@ pub(crate) fn build(
         .max_paths
         .clamp(1, path_cap.min(HARD_MAX_CALLCHAIN_PATHS));
 
-    let from_ref = from_node(graph, from);
-    let to_ref = from_node(graph, to);
+    let from_ref = from_node(source, from)?;
+    let to_ref = from_node(source, to)?;
 
     if from == to {
         return Ok(CallchainReport {
@@ -81,13 +108,14 @@ pub(crate) fn build(
         });
     }
 
-    let mut distances: HashMap<NodeIndex, usize> = HashMap::new();
+    let mut distances: HashMap<SymbolUri, usize> = HashMap::new();
     let mut predecessors: Predecessors = HashMap::new();
-    let mut queue: VecDeque<(NodeIndex, usize)> = VecDeque::new();
+    let mut queue: VecDeque<(SymbolUri, usize)> = VecDeque::new();
     let mut found_depth: Option<usize> = None;
+    let mut remaining = MAX_PREDECESSORS;
 
-    distances.insert(from, 0);
-    queue.push_back((from, 0));
+    distances.insert(from.clone(), 0);
+    queue.push_back((from.clone(), 0));
 
     while let Some((current, depth)) = queue.pop_front() {
         if found_depth.is_some_and(|target_depth| depth >= target_depth) {
@@ -97,27 +125,42 @@ pub(crate) fn build(
             continue;
         }
 
-        for (neighbor_node, edge) in graph.outgoing_edges(current) {
+        for edge in source.outgoing_edges(&current)? {
             if !matches!(edge.kind(), EdgeKind::Calls | EdgeKind::Instantiates) {
                 continue;
             }
-            let neighbor = graph
-                .get_node_index(neighbor_node.uri())
-                .expect("outgoing edge target must be indexed");
+            let neighbor = edge.target_uri().clone();
             let next_depth = depth + 1;
             let existing = distances.get(&neighbor).copied();
 
             match existing {
                 None => {
-                    distances.insert(neighbor, next_depth);
-                    add_predecessor(&mut predecessors, graph, current, neighbor, edge);
-                    if neighbor == to {
+                    if distances.len() == MAX_VISITED {
+                        return Err(QueryError::BudgetExceeded("visited nodes"));
+                    }
+                    distances.insert(neighbor.clone(), next_depth);
+                    add_predecessor(
+                        source,
+                        &mut predecessors,
+                        &current,
+                        &neighbor,
+                        &edge,
+                        &mut remaining,
+                    )?;
+                    if &neighbor == to {
                         found_depth = Some(next_depth);
                     }
                     queue.push_back((neighbor, next_depth));
                 }
                 Some(value) if value == next_depth => {
-                    add_predecessor(&mut predecessors, graph, current, neighbor, edge);
+                    add_predecessor(
+                        source,
+                        &mut predecessors,
+                        &current,
+                        &neighbor,
+                        &edge,
+                        &mut remaining,
+                    )?;
                 }
                 Some(_) => {}
             }
@@ -133,7 +176,14 @@ pub(crate) fn build(
         });
     };
 
-    let (paths, exhausted) = reconstruct(graph, from, to, target_depth, &predecessors, max_paths);
+    for bucket in predecessors.values_mut() {
+        bucket.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.kind.as_str().cmp(right.1.kind.as_str()))
+        });
+    }
+    let (paths, exhausted) = reconstruct(source, from, to, target_depth, &predecessors, max_paths)?;
     let truncated = !exhausted;
 
     Ok(CallchainReport {
@@ -145,100 +195,80 @@ pub(crate) fn build(
     })
 }
 
-fn add_predecessor(
+fn add_predecessor<S: QuerySource>(
+    source: &S,
     predecessors: &mut Predecessors,
-    graph: &MemoryGraph,
-    source: NodeIndex,
-    target: NodeIndex,
-    edge: &crate::graph::GraphEdge,
-) {
-    let (Some(source_node), Some(target_node)) = (graph.get_node(source), graph.get_node(target))
-    else {
-        return;
-    };
-    let edge = SubgraphEdge::from_graph_edge(source_node, target_node, edge);
-    let bucket = predecessors.entry(target).or_default();
-    if bucket.iter().any(|(node, existing)| {
-        *node == source && existing.kind == edge.kind && existing.call_site == edge.call_site
-    }) {
-        return;
+    from: &SymbolUri,
+    to: &SymbolUri,
+    edge: &crate::model::CodeEdge,
+    remaining: &mut usize,
+) -> Result<(), QueryError> {
+    *remaining = remaining
+        .checked_sub(1)
+        .ok_or(QueryError::BudgetExceeded("predecessors"))?;
+    if source.get_node(from)?.is_none() || source.get_node(to)?.is_none() {
+        return Ok(());
     }
-    bucket.push((source, edge));
-    bucket.sort_by(|left, right| {
-        node_sort_key(graph, left.0)
-            .cmp(&node_sort_key(graph, right.0))
-            .then_with(|| left.1.kind.as_str().cmp(right.1.kind.as_str()))
-    });
-}
-
-fn node_sort_key(graph: &MemoryGraph, idx: NodeIndex) -> String {
-    graph
-        .get_node(idx)
-        .map(|node| node.uri().as_str().to_string())
-        .unwrap_or_default()
+    let edge = SubgraphEdge::from_code_edge(edge);
+    let bucket = predecessors.entry(to.clone()).or_default();
+    if bucket.iter().any(|(node, existing)| {
+        node == from && existing.kind == edge.kind && existing.call_site == edge.call_site
+    }) {
+        return Ok(());
+    }
+    bucket.push((from.clone(), edge));
+    Ok(())
 }
 
 /// Enumerate shortest paths backwards from the target. Returns the paths and
 /// whether the predecessor tree was fully consumed.
-fn reconstruct(
-    graph: &MemoryGraph,
-    from: NodeIndex,
-    to: NodeIndex,
+fn reconstruct<S: QuerySource>(
+    source: &S,
+    from: &SymbolUri,
+    to: &SymbolUri,
     target_depth: usize,
     predecessors: &Predecessors,
     max_paths: usize,
-) -> (Vec<CallchainPath>, bool) {
-    let mut stack: Vec<(NodeIndex, Vec<NodeIndex>, Vec<SubgraphEdge>)> =
-        vec![(to, vec![to], Vec::new())];
+) -> Result<(Vec<CallchainPath>, bool), QueryError> {
+    // DFS stores one cursor per level, not one cloned path per sibling.
+    let mut stack = vec![(to, 0usize)];
+    let mut edges_rev = Vec::new();
     let mut paths: Vec<CallchainPath> = Vec::new();
 
-    while let Some((current, nodes_rev, edges_rev)) = stack.pop() {
+    while let Some(&(current, next)) = stack.last() {
         if current == from {
-            let mut symbols: Vec<SymbolRef> = nodes_rev
+            if paths.len() == max_paths {
+                return Ok((paths, false));
+            }
+            let symbols = stack
                 .iter()
                 .rev()
-                .map(|idx| from_node(graph, *idx))
-                .collect();
-            let mut edges = edges_rev;
-            edges.reverse();
-            // Defensive: keep the path bounded even if a malformed graph
-            // produced a longer predecessor chain.
-            if symbols.len() <= target_depth + 1 {
-                symbols.shrink_to_fit();
-                paths.push(CallchainPath { symbols, edges });
-            }
-            if paths.len() >= max_paths {
-                return (paths, stack.is_empty());
-            }
+                .map(|(uri, _)| from_node(source, uri))
+                .collect::<Result<_, _>>()?;
+            let edges = edges_rev.iter().rev().cloned().collect();
+            paths.push(CallchainPath { symbols, edges });
+        } else if stack.len() <= target_depth
+            && let Some((pred, edge)) = predecessors
+                .get(current)
+                .and_then(|bucket| bucket.get(next))
+        {
+            stack.last_mut().unwrap().1 += 1;
+            stack.push((pred, 0));
+            edges_rev.push(edge.clone());
             continue;
         }
-
-        if nodes_rev.len() > target_depth {
-            continue;
-        }
-
-        if let Some(bucket) = predecessors.get(&current) {
-            // Reverse so the earliest predecessor is explored first, matching
-            // the deterministic sort order when the stack is popped.
-            for (pred, edge) in bucket.iter().rev() {
-                let mut next_nodes = nodes_rev.clone();
-                next_nodes.push(*pred);
-                let mut next_edges = edges_rev.clone();
-                next_edges.push(edge.clone());
-                stack.push((*pred, next_nodes, next_edges));
-            }
-        }
+        stack.pop();
+        edges_rev.pop();
     }
 
-    (paths, true)
+    Ok((paths, true))
 }
 
-fn from_node(graph: &MemoryGraph, idx: NodeIndex) -> SymbolRef {
-    SymbolRef::from_node(
-        graph
-            .get_node(idx)
-            .expect("callchain endpoints must exist in the graph"),
-    )
+fn from_node<S: QuerySource>(source: &S, uri: &SymbolUri) -> Result<SymbolRef, QueryError> {
+    let node = source
+        .get_node(uri)?
+        .ok_or_else(|| QueryError::Storage(format!("missing node '{uri}'")))?;
+    Ok(SymbolRef::from_node(&node))
 }
 
 #[cfg(test)]
@@ -255,6 +285,31 @@ mod tests {
         f.edge(&entry, &load, EdgeKind::Calls);
         f.edge(&load, &save, EdgeKind::Calls);
         (f, entry, load, save)
+    }
+
+    #[test]
+    fn wide_layers_exhaust_predecessors_instead_of_claiming_no_path() {
+        let mut f = Fixture::new("wide");
+        let start = f.add("a.rs", None, "start", NodeKind::Function, 1);
+        let end = f.add("a.rs", None, "end", NodeKind::Function, 2);
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for i in 1..=128 {
+            let node = f.add("l.rs", None, &format!("l{i}"), NodeKind::Function, i);
+            f.edge(&start, &node, EdgeKind::Calls);
+            left.push(node);
+            right.push(f.add("r.rs", None, &format!("r{i}"), NodeKind::Function, i));
+        }
+        for a in &left {
+            for b in &right {
+                f.edge(a, b, EdgeKind::Calls);
+            }
+        }
+        let engine = crate::query::QueryEngine::new(&f.graph, Default::default());
+        assert!(matches!(
+            engine.callchain(start.as_str(), end.as_str(), Default::default()),
+            Err(QueryError::BudgetExceeded("predecessors"))
+        ));
     }
 
     fn run(

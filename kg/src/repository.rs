@@ -61,7 +61,27 @@ pub fn resolve_repo_dir(repo: &Path) -> Result<PathBuf> {
             canonical.display()
         );
     }
+    if is_bare_repository(&canonical) {
+        bail!(
+            "repository '{}' is bare (no working tree); the knowledge graph requires a checked-out working tree",
+            canonical.display()
+        );
+    }
     Ok(canonical)
+}
+
+/// True when `repo_dir` is itself a VCS metadata directory (bare Git or Rusty
+/// layout) rather than a working tree.
+///
+/// Bare layouts keep `HEAD`, `objects/`, and `refs/` directly at the root.
+/// There are no working-tree source files to index, so the engine refuses
+/// them instead of reporting a misleading successful empty index.
+pub(crate) fn is_bare_repository(repo_dir: &Path) -> bool {
+    repo_dir.join("HEAD").is_file()
+        && repo_dir.join("objects").is_dir()
+        && repo_dir.join("refs").is_dir()
+        && !repo_dir.join(".git").exists()
+        && !repo_dir.join(".rusty").exists()
 }
 
 /// Resolve a store directory option against an already-canonicalized root.
@@ -341,6 +361,32 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("repository path is not a directory")
+        );
+    }
+
+    #[test]
+    fn test_resolve_repo_dir_rejects_bare_layout() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir(dir.path().join("objects")).unwrap();
+        std::fs::create_dir(dir.path().join("refs")).unwrap();
+
+        let err = resolve_repo_dir(dir.path()).unwrap_err();
+        assert!(err.to_string().contains("bare"));
+        assert!(err.to_string().contains("working tree"));
+    }
+
+    #[test]
+    fn test_resolve_repo_dir_accepts_working_tree_with_metadata_dir() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir(dir.path().join("objects")).unwrap();
+        std::fs::create_dir(dir.path().join("refs")).unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+
+        assert_eq!(
+            resolve_repo_dir(dir.path()).unwrap(),
+            dir.path().canonicalize().unwrap()
         );
     }
 

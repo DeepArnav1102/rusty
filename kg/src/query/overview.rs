@@ -5,13 +5,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use petgraph::stable_graph::NodeIndex;
-use petgraph::visit::{EdgeRef, IntoEdgeReferences};
-
+#[cfg(test)]
 use crate::graph::MemoryGraph;
 use crate::model::{EdgeKind, NodeKind};
 
-use super::{SymbolRef, is_entrypoint};
+use super::source::QuerySource;
+use super::{QueryError, SymbolRef, is_entrypoint};
 
 pub const DEFAULT_OVERVIEW_MODULES: usize = 20;
 pub const HARD_MAX_OVERVIEW_MODULES: usize = 200;
@@ -80,26 +79,41 @@ struct ModuleAccum {
     outgoing_calls: usize,
 }
 
+#[cfg(test)]
 pub(crate) fn build(
     graph: &MemoryGraph,
     repo_name: String,
     opts: OverviewOptions,
     module_cap: usize,
 ) -> OverviewReport {
+    build_source(graph, repo_name, opts, module_cap)
+        .expect("in-memory graph queries cannot fail")
+}
+
+pub(crate) fn build_source<S: QuerySource>(
+    source: &S,
+    repo_name: String,
+    opts: OverviewOptions,
+    module_cap: usize,
+) -> Result<OverviewReport, QueryError> {
     let max_modules = opts
         .max_modules
         .clamp(1, module_cap.min(HARD_MAX_OVERVIEW_MODULES));
-    let stats = graph.stats();
     let mut languages: BTreeMap<String, LanguageSummary> = BTreeMap::new();
     let mut modules: HashMap<String, ModuleAccum> = HashMap::new();
-    let mut type_incoming: HashMap<NodeIndex, usize> = HashMap::new();
+    let mut node_files: HashMap<String, String> = HashMap::new();
+    let mut type_incoming: HashMap<String, usize> = HashMap::new();
+    let mut core_type_nodes: HashMap<String, crate::model::CodeEntityNode> = HashMap::new();
     let mut entrypoints: Vec<SymbolRef> = Vec::new();
     let mut entrypoint_seen: HashSet<String> = HashSet::new();
+    let mut node_count = 0usize;
 
-    for idx in graph.graph().node_indices() {
-        let Some(node) = graph.get_node(idx) else {
-            continue;
-        };
+    source.for_each_node(&mut |node| {
+        node_count += 1;
+        node_files.insert(
+            node.uri().as_str().to_string(),
+            node.file_path().to_string(),
+        );
 
         if !node.language().is_empty() {
             let entry = languages
@@ -127,24 +141,31 @@ pub(crate) fn build(
         }
 
         if node.kind().is_type_definition() && is_core_type_kind(node.kind()) {
-            type_incoming.entry(idx).or_insert(0);
+            type_incoming
+                .entry(node.uri().as_str().to_string())
+                .or_insert(0);
+            core_type_nodes.insert(node.uri().as_str().to_string(), node.clone());
         }
 
-        if is_entrypoint(node) && entrypoint_seen.insert(node.uri().as_str().to_string()) {
-            entrypoints.push(SymbolRef::from_node(node));
+        if is_entrypoint(&node) && entrypoint_seen.insert(node.uri().as_str().to_string()) {
+            entrypoints.push(SymbolRef::from_node(&node));
         }
-    }
+        Ok(())
+    })?;
 
-    for edge in graph.graph().edge_references() {
-        let kind = edge.weight().kind();
+    let total_edges = source.edge_count()?;
+    let total_files = modules.len();
+
+    source.for_each_edge(&mut |edge| {
+        let kind = edge.kind();
         if kind == EdgeKind::Calls {
-            if let Some(source) = graph.get_node(edge.source())
-                && let Some(module) = modules.get_mut(source.file_path())
+            if let Some(file_path) = node_files.get(edge.source_uri().as_str())
+                && let Some(module) = modules.get_mut(file_path)
             {
                 module.outgoing_calls += 1;
             }
-            if let Some(target) = graph.get_node(edge.target())
-                && let Some(module) = modules.get_mut(target.file_path())
+            if let Some(file_path) = node_files.get(edge.target_uri().as_str())
+                && let Some(module) = modules.get_mut(file_path)
             {
                 module.incoming_calls += 1;
             }
@@ -159,11 +180,12 @@ pub(crate) fn build(
                 | EdgeKind::ReturnsType
                 | EdgeKind::AcceptsType
                 | EdgeKind::TypedAs
-        ) && let Some(count) = type_incoming.get_mut(&edge.target())
+        ) && let Some(count) = type_incoming.get_mut(edge.target_uri().as_str())
         {
             *count += 1;
         }
-    }
+        Ok(())
+    })?;
 
     let mut languages: Vec<LanguageSummary> = languages.into_values().collect();
     languages.sort_by(|left, right| {
@@ -173,7 +195,6 @@ pub(crate) fn build(
             .then_with(|| left.language.cmp(&right.language))
     });
 
-    let total_modules = modules.len();
     let mut modules: Vec<ModuleSummary> = modules
         .into_iter()
         .map(|(file_path, accum)| ModuleSummary {
@@ -191,14 +212,14 @@ pub(crate) fn build(
             .then_with(|| right.incoming_calls.cmp(&left.incoming_calls))
             .then_with(|| left.file_path.cmp(&right.file_path))
     });
-    let mut truncated = total_modules > max_modules;
+    let mut truncated = modules.len() > max_modules;
     modules.truncate(max_modules);
 
     let total_core_types = type_incoming.len();
     let mut core_types: Vec<CoreTypeSummary> = type_incoming
         .into_iter()
-        .filter_map(|(idx, incoming)| {
-            graph.get_node(idx).map(|node| CoreTypeSummary {
+        .filter_map(|(uri, incoming)| {
+            core_type_nodes.get(&uri).map(|node| CoreTypeSummary {
                 symbol: SymbolRef::from_node(node),
                 incoming,
             })
@@ -224,17 +245,17 @@ pub(crate) fn build(
     truncated |= entrypoints.len() > MAX_ENTRYPOINTS;
     entrypoints.truncate(MAX_ENTRYPOINTS);
 
-    OverviewReport {
+    Ok(OverviewReport {
         repo_name,
-        files: stats.total_files,
-        nodes: stats.total_nodes,
-        edges: stats.total_edges,
+        files: total_files,
+        nodes: node_count,
+        edges: total_edges,
         languages,
         modules,
         core_types,
         entrypoints,
         truncated,
-    }
+    })
 }
 
 fn is_core_type_kind(kind: NodeKind) -> bool {

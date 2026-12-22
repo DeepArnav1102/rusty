@@ -40,7 +40,7 @@ impl EnrichmentReport {
 /// language-specific separator variants, and the bare stem. Resolution asks for
 /// the most specific key first and only falls back to a broader suffix when the
 /// specific key is absent.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ModuleIndex {
     keys: BTreeMap<String, Vec<String>>,
 }
@@ -48,23 +48,11 @@ pub(crate) struct ModuleIndex {
 impl ModuleIndex {
     /// Build the index from repository-relative file paths.
     pub(crate) fn build(files: impl IntoIterator<Item = String>) -> Self {
-        let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut unique: BTreeSet<String> = BTreeSet::new();
-
+        let mut index = Self::default();
         for file_path in files {
-            if !unique.insert(file_path.clone()) {
-                continue;
-            }
-            for key in module_keys(&file_path) {
-                keys.entry(key).or_default().push(file_path.clone());
-            }
+            index.add_file(&file_path);
         }
-        for paths in keys.values_mut() {
-            paths.sort();
-            paths.dedup();
-        }
-
-        Self { keys }
+        index
     }
 
     /// Build the index from the file paths already present in a graph.
@@ -76,6 +64,44 @@ impl ModuleIndex {
             }
         }
         Self::build(files)
+    }
+
+    /// Add one file path to the index. Idempotent.
+    pub(crate) fn add_file(&mut self, file_path: &str) {
+        let path = file_path.to_string();
+        for key in module_keys(&path) {
+            let paths = self.keys.entry(key).or_default();
+            if let Err(position) = paths.binary_search(&path) {
+                paths.insert(position, path.clone());
+            }
+        }
+    }
+
+    /// Remove one file path from every module key. Idempotent.
+    pub(crate) fn remove_file(&mut self, file_path: &str) {
+        let path = file_path.to_string();
+        for key in module_keys(file_path) {
+            let mut empty = false;
+            if let Some(paths) = self.keys.get_mut(&key) {
+                if let Ok(position) = paths.binary_search(&path) {
+                    paths.remove(position);
+                }
+                empty = paths.is_empty();
+            }
+            if empty {
+                self.keys.remove(&key);
+            }
+        }
+    }
+
+    /// True when this file path is currently represented in the index.
+    pub(crate) fn contains_file(&self, file_path: &str) -> bool {
+        let path = file_path.to_string();
+        module_keys(file_path).into_iter().any(|key| {
+            self.keys
+                .get(&key)
+                .is_some_and(|paths| paths.binary_search(&path).is_ok())
+        })
     }
 
     /// Resolve one import source path for a file.
