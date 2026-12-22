@@ -77,7 +77,7 @@
 
 **Rusty** is a from-scratch distributed version control system written in Rust. It implements the primitives you expect from a modern VCS — content-addressed blobs, trees, commits, refs, a staging index, branches, three-way merges, reset, crash recovery, integrity auditing, and a JSON REST remote protocol — and then adds something conventional VCSs do not: a **self-maintaining code knowledge graph** that understands symbols, calls, imports, types, and blast radius across four languages.
 
-Rusty is deliberately transparent. Every object is stored as human-readable JSON or raw bytes, every ref is a file, every index and ref write is atomic, resets are fully journalled, and every error explains what invariant was violated. There is no packfile format, no delta chain, and no hidden database for core history. You can `cat`, `jq`, and `find` your way through a repository.
+Rusty stores objects as JSON or raw bytes and refs as files. You can `cat`, `jq`, and `find` your way through a repository. See [crash safety](#crash-safety-and-the-operation-journal) for the guarantees of each operation and the [release policy](RELEASE.md) for format and toolchain compatibility.
 
 The knowledge graph is **derived state**, not source of truth. It lives beside history under `.rusty/kg`, is rebuilt from the working tree on demand, and is kept in sync by the same lifecycle hooks that write commits and restore checkouts. If the graph fails, your history does not. If you do not want it, one flag turns it off.
 
@@ -215,7 +215,7 @@ These appear only when needed:
 
 **Trees.** `rusty write-tree` converts the index into one or more JSON tree objects and prints the root tree hash. A tree maps entry names to blob and subtree hashes. Entry names are validated against traversal and separator attacks before they are written or flattened.
 
-**Commits.** A commit records a root tree hash, a message, and zero or more parent hashes. Rusty currently stores no author, email, or timestamp — commits are structural, not biographical. `rusty commit -m "<message>"` reads the index, writes the tree, creates the commit, and advances the current branch ref.
+**Commits.** A commit records a root tree hash, a message, and zero or more parent hashes. Author and timestamp are optional so older commits remain readable. `rusty commit -m "<message>"` reads the index, writes the tree, creates the commit, and advances the current branch ref.
 
 **Refs and HEAD.** `HEAD` is either symbolic (`ref: refs/heads/main`) or detached (a raw commit hash). Branch tips are plain files under `refs/heads/`; remote-tracking tips live under `refs/remotes/origin/`. A ref file contains exactly one lowercase hex hash.
 
@@ -250,7 +250,7 @@ It records what the next commit will contain, not what is on disk. `rusty status
 
 ### Crash safety and the operation journal
 
-Rusty writes refs, the index, and recovery records atomically: a temporary sibling is written, `fsync`ed, renamed over the destination, and the parent directory is `fsync`ed. Readers therefore see either the old file or the new one, never a truncated one.
+Index saves and branch creation use atomic file replacement: write a temporary sibling, sync the file and rename it into place. Parent-directory sync is best effort on Unix. Commit, checkout, fetch-ref publication, merge and rebase use a repository lock and a separate undo journal (`transactions/active.json`) for multi-file steps. Run `rusty recover operation` to recover an interrupted step. Readers can observe different files at different stages of a step.
 
 Reset can touch the ref, the index, and the working tree in one command, so it adds a full transaction on top of atomic writes:
 
@@ -299,7 +299,7 @@ rusty reset --worktree -- <paths>
 
 ### Platform support
 
-Rusty builds and runs on Linux, macOS, and Windows. The TUI is fully functional on Unix; stdout capture for the TUI's command console is Unix-specific, so non-Unix platforms run backend commands directly without capture. The remote client uses `reqwest` and does not depend on external tools.
+The [release matrix](.github/workflows/ci.yml) verifies Linux x86-64. macOS and Windows are best effort. Stdout capture for the TUI's command console is Unix-specific, so non-Unix platforms run backend commands directly without capture. The remote client uses `reqwest`.
 
 ### Install from source
 
@@ -317,7 +317,7 @@ Cargo installs both `rusty` and `rty` in its bin directory (usually `~/.cargo/bi
 
 ### Build without the knowledge graph
 
-If you only want VCS functionality and do not have a C compiler available for Tree-sitter:
+If you only want VCS functionality without the Tree-sitter parsers:
 
 ```bash
 cargo install --path . --locked --no-default-features
@@ -399,10 +399,11 @@ rusty commit -m "Use a shorter greeting"
 rusty checkout main
 rusty merge feature/greeting
 
-# 6. Export the graph or serve it to an agent
+# 6. Export the graph
 rusty graph export --format mermaid > graph.mmd
-rusty graph mcp
 ```
+
+Run `rusty graph mcp` to serve the graph to an agent over stdio.
 
 The graph is maintained automatically. Editing and committing a file updates the definitions, calls, and imports that changed; checking out a branch re-synchronizes the graph to the restored tree; merging runs the semantic pre-check and then applies the merged path set.
 
@@ -682,6 +683,10 @@ rusty recover reset --dry-run
 | Command | Description |
 |---|---|
 | `rusty graph init` | Create the graph store without touching VCS metadata. |
+| `rusty graph verify` | Check graph records, indexes and committed coverage. |
+| `rusty graph backup` | Save an independent verified graph backup. |
+| `rusty graph recover` | Restore a verified backup or a previous generation. |
+| `rusty graph rebuild` | Replace the graph from committed `HEAD`, including when the existing store cannot be opened. |
 | `rusty graph status [--stats] [--json]` | Report whether the store exists and is usable; `--stats` adds node/edge/file counts by kind. |
 | `rusty graph index [--no-ignore]` | Rebuild the graph from the current working tree. |
 | `rusty graph update [--force] <files...>` | Incrementally update one or more files. `--force` bypasses the content-hash gate. |
@@ -1182,8 +1187,9 @@ Rusty has three test surfaces: VCS unit/integration tests, knowledge-graph tests
 ### Automated tests
 
 ```bash
-# All Rusty targets
-cargo test
+# Rusty, both supported feature sets
+cargo test --locked --no-fail-fast
+cargo test --locked --no-fail-fast --no-default-features
 
 # Shared CLI and cross-command integration
 cargo test --lib
@@ -1197,7 +1203,7 @@ cargo test reset::tests
 cargo test -- --nocapture
 
 # Knowledge-graph crate
-cargo test --manifest-path kg/Cargo.toml
+cargo test --locked --no-fail-fast --manifest-path kg/Cargo.toml
 ```
 
 The suites use `tempfile` for isolated repositories and stores. Coverage includes:
@@ -1222,22 +1228,25 @@ The suites use `tempfile` for isolated repositories and stores. Coverage include
 
 ### Manual and end-to-end testing
 
-The guides in a source checkout cover every command with expected output and failure modes (the `md/` directories are intentionally gitignored and ship with the working tree rather than the published Git history):
+CI executes the quick starts in both READMEs and the [diff guide's JSON contract](md/RUSTY_DIFF_MANUAL_TESTING.md#11-json-contract-checks) in temporary directories. To run them locally from the root:
 
-- `md/RUSTY_MANUAL_TESTING.md` — every `rusty` command, including a local mock backend.
-- `md/KG_INTEGRATION_TESTING.md` — graph-in-Rusty integration, hooks, merge semantics, and cross-checks against `kg`.
-- `kg/md/TESTING_GUIDE.md` — parser, storage, resolver, query, and MCP verification.
-- `kg/md/MCP_MANUAL_TESTING.md` — scripted MCP sessions.
+```bash
+cargo build --locked --bins
+cargo build --locked --manifest-path kg/Cargo.toml --bin kg
+python3 scripts/check_examples.py
+```
+
+The [release checklist](RELEASE.md) includes the full locked test matrix, dependency checks and release benchmark procedure.
 
 ### Benchmarks as tests
 
-Run the Criterion workloads locally. For a fixture and correctness smoke check without timing, use `cargo test --manifest-path kg/Cargo.toml --bench indexing --bench query`.
+Run the Criterion workloads locally. For a fixture and correctness smoke check without timing, use `cargo test --locked --manifest-path kg/Cargo.toml --bench indexing --bench query`.
 
 ```bash
 cd kg
-cargo bench --bench indexing -- --quick
-cargo bench --bench query -- --quick
-cargo run --release --example phase8_memory
+cargo bench --locked --bench indexing -- --quick
+cargo bench --locked --bench query -- --quick
+cargo run --locked --release --example phase8_memory
 ```
 
 ---
@@ -1385,7 +1394,7 @@ Rusty's trust boundary is the repository and the remote server. The codebase app
 
 ### Other properties
 
-- **Atomic writes** prevent truncated refs, indexes, and journals.
+- **Atomic replacement** protects individual index saves, branch creation and journal updates. See [crash safety](#crash-safety-and-the-operation-journal) for multi-file recovery.
 - **Checksums** on backups prevent restoring corrupted data.
 - **Hash verification** on unmarked downloads rejects content that does not match its claimed hash.
 - **Advisory locking** serializes reset and recovery operations.
