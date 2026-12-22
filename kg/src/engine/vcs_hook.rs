@@ -63,6 +63,12 @@ pub enum HookEvent {
     PostMerge,
     /// After a branch checkout.
     PostCheckout,
+    /// After a rebase moves HEAD to a rewritten commit range.
+    PostRebase,
+    /// After a cherry-pick creates a commit and advances HEAD.
+    PostCherryPick,
+    /// After a tag operation records a target commit.
+    PostTag,
     /// Explicit/manual invocation.
     Manual,
 }
@@ -75,6 +81,9 @@ impl HookEvent {
             HookEvent::PostCommit => "post-commit",
             HookEvent::PostMerge => "post-merge",
             HookEvent::PostCheckout => "post-checkout",
+            HookEvent::PostRebase => "post-rebase",
+            HookEvent::PostCherryPick => "post-cherry-pick",
+            HookEvent::PostTag => "post-tag",
             HookEvent::Manual => "manual",
         }
     }
@@ -95,6 +104,10 @@ impl FromStr for HookEvent {
             "post-commit" | "postcommit" | "commit" => Ok(HookEvent::PostCommit),
             "post-merge" | "postmerge" | "merge" => Ok(HookEvent::PostMerge),
             "post-checkout" | "postcheckout" | "checkout" => Ok(HookEvent::PostCheckout),
+            "post-rebase" | "postrebase" | "rebase" => Ok(HookEvent::PostRebase),
+            "post-cherry-pick" | "postcherrypick" | "cherry-pick" | "cherrypick"
+            | "cherry_pick" => Ok(HookEvent::PostCherryPick),
+            "post-tag" | "posttag" | "tag" => Ok(HookEvent::PostTag),
             "manual" => Ok(HookEvent::Manual),
             other => Err(EngineError::UnknownHookEvent(other.to_string())),
         }
@@ -395,7 +408,11 @@ pub fn discover_changes(
         ]
     } else {
         match event {
-            HookEvent::PostCommit | HookEvent::Manual => vec![
+            HookEvent::PostCommit
+            | HookEvent::Manual
+            | HookEvent::PostRebase
+            | HookEvent::PostCherryPick
+            | HookEvent::PostTag => vec![
                 "diff-tree",
                 "--root",
                 "--no-commit-id",
@@ -474,6 +491,7 @@ pub fn read_stdin_paths() -> Result<Vec<String>, EngineError> {
 /// configuration, and build output. The commit hash is recorded only when no
 /// file failed, so a partially applied commit can be retried.
 pub fn run_hook(engine: &mut Engine, request: &HookRequest) -> Result<HookReport, EngineError> {
+    engine.store().require_writer()?;
     let changes: Vec<FileChange> = if !request.changes.is_empty() {
         request.changes.clone()
     } else if !request.files.is_empty() {
@@ -494,7 +512,7 @@ pub fn run_hook(engine: &mut Engine, request: &HookRequest) -> Result<HookReport
     let mut report = HookReport {
         vcs: request.vcs,
         event: request.event,
-        commit: request.commit.clone(),
+        commit: None,
         files_seen: changes.len(),
         skipped: 0,
         updated: 0,
@@ -518,11 +536,15 @@ pub fn run_hook(engine: &mut Engine, request: &HookRequest) -> Result<HookReport
         apply_change(engine, &change, &mut report);
     }
 
-    if report.failures.is_empty()
+    // Only the Rusty host can validate a whole Rusty commit against its
+    // object store. A list of changed paths cannot attest to that snapshot.
+    if request.vcs == VcsKind::Git
+        && report.failures.is_empty()
         && let Some(commit) = request.commit.as_deref()
         && !commit.is_empty()
     {
         engine.store().set_last_commit(commit)?;
+        report.commit = Some(commit.to_owned());
     }
 
     Ok(report)
@@ -713,6 +735,18 @@ mod tests {
             HookEvent::from_str("checkout").unwrap(),
             HookEvent::PostCheckout
         );
+        assert_eq!(
+            HookEvent::from_str("post-rebase").unwrap(),
+            HookEvent::PostRebase
+        );
+        assert_eq!(
+            HookEvent::from_str("cherry-pick").unwrap(),
+            HookEvent::PostCherryPick
+        );
+        assert_eq!(HookEvent::from_str("tag").unwrap(), HookEvent::PostTag);
+        assert_eq!(HookEvent::PostRebase.as_str(), "post-rebase");
+        assert_eq!(HookEvent::PostCherryPick.as_str(), "post-cherry-pick");
+        assert_eq!(HookEvent::PostTag.as_str(), "post-tag");
         assert!(HookEvent::from_str("nope").is_err());
         assert_eq!(HookEvent::PreCommit.as_str(), "pre-commit");
         assert_eq!(VcsKind::Git.as_str(), "git");
@@ -771,8 +805,20 @@ mod tests {
 
         assert_eq!(report.removed, 1);
         assert_eq!(report.updated, 1);
-        assert!(engine.graph().find_nodes_by_file("src/lib.rs").is_empty());
-        assert!(!engine.graph().find_nodes_by_file("src/core.rs").is_empty());
+        assert!(
+            engine
+                .graph()
+                .unwrap()
+                .find_nodes_by_file("src/lib.rs")
+                .is_empty()
+        );
+        assert!(
+            !engine
+                .graph()
+                .unwrap()
+                .find_nodes_by_file("src/core.rs")
+                .is_empty()
+        );
         assert_eq!(engine.stored_hash("src/lib.rs").unwrap(), None);
         assert!(engine.stored_hash("src/core.rs").unwrap().is_some());
     }
@@ -838,8 +884,20 @@ mod tests {
 
         assert_eq!(report.removed, 1);
         assert_eq!(report.updated, 1);
-        assert!(engine.graph().find_nodes_by_file("src/lib.rs").is_empty());
-        assert!(!engine.graph().find_nodes_by_file("src/core.rs").is_empty());
+        assert!(
+            engine
+                .graph()
+                .unwrap()
+                .find_nodes_by_file("src/lib.rs")
+                .is_empty()
+        );
+        assert!(
+            !engine
+                .graph()
+                .unwrap()
+                .find_nodes_by_file("src/core.rs")
+                .is_empty()
+        );
     }
 
     fn empty_report() -> HookReport {
@@ -890,7 +948,7 @@ mod tests {
     }
 
     #[test]
-    fn test_hook_reports_missing_files_without_failing() {
+    fn test_hook_reports_missing_files_as_failure() {
         let (_directory, mut engine) = engine();
         let request =
             HookRequest::new(VcsKind::Git, HookEvent::Manual).with_files(["src/never-existed.rs"]);
@@ -898,7 +956,8 @@ mod tests {
 
         assert_eq!(report.files_seen, 1);
         assert_eq!(report.missing, 1);
-        assert!(report.failures.is_empty());
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].path, "src/never-existed.rs");
     }
 
     #[test]
@@ -1004,20 +1063,20 @@ mod tests {
     fn test_hook_skips_ignored_files_like_full_discovery() {
         let (directory, mut engine) = engine();
         write(directory.path(), ".kgignore", "generated/\n");
-        write(
-            directory.path(),
-            "generated/code.rs",
-            "pub fn gen() {}\n",
-        );
+        write(directory.path(), "generated/code.rs", "pub fn gen() {}\n");
 
-        let request = HookRequest::new(VcsKind::Rusty, HookEvent::PostCommit)
-            .with_changes([FileChange::added_with_content(
-                "generated/code.rs",
-                "pub fn gen() {}\n",
-            )]);
+        let request = HookRequest::new(VcsKind::Rusty, HookEvent::PostCommit).with_changes([
+            FileChange::added_with_content("generated/code.rs", "pub fn gen() {}\n"),
+        ]);
         let report = engine.run_hook(&request).unwrap();
         assert_eq!(report.skipped, 1);
         assert_eq!(report.updated, 0);
-        assert!(engine.graph().find_nodes_by_file("generated/code.rs").is_empty());
+        assert!(
+            engine
+                .graph()
+                .unwrap()
+                .find_nodes_by_file("generated/code.rs")
+                .is_empty()
+        );
     }
 }
