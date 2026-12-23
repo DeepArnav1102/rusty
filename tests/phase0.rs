@@ -174,6 +174,39 @@ fn server(responses: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Vec<
 }
 
 #[test]
+fn push_negotiates_only_missing_objects_and_stops_on_invalid_checks() {
+    let repo = Repo::new();
+    repo.stage("file", "payload");
+    repo.run(&["commit", "-m", "tip"]);
+    let tip = String::from_utf8(repo.read(".rusty/refs/heads/main")).unwrap();
+    let tip = tip.trim();
+    let commit: Value =
+        serde_json::from_slice(&repo.read(&format!(".rusty/objects/commits/{tip}"))).unwrap();
+    let blob = hash(b"payload");
+    let check = json!({"existing":[tip,commit["tree"]],"missing":[blob]});
+    let (origin, handle) = server(vec![
+        (403, json!({})),
+        (200, json!({"existing":[tip],"missing":[]})),
+        (200, check.clone()),
+        (500, json!({})),
+        (200, check),
+        (200, json!({})),
+        (200, json!({})),
+    ]);
+    repo.remote(&origin, &origin);
+    repo.refuse(&["push"], "403");
+    repo.refuse(&["push"], "Incomplete object check");
+    repo.refuse(&["push"], "500");
+    repo.run(&["push"]);
+    let requests = handle.join().unwrap();
+    assert!(requests[5].starts_with("post /repo/objects/batch-store "));
+    let upload: Value =
+        serde_json::from_str(requests[5].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(upload, json!({"objects":[object("blob", b"payload")]}));
+    assert!(requests[6].starts_with("post /repo/refs "));
+}
+
+#[test]
 fn fetch_refuses_incomplete_history_then_repairs_cached_descendants() {
     let repo = Repo::new();
     let blob = object("blob", b"content");

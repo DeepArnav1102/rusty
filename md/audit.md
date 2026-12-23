@@ -8,6 +8,12 @@
 
 **Phase 2 follow-up:** [Knowledge graph decisions and verification](PHASE_2_DECISIONS.md) covers the six Phase 2 goals in §14, including verified rebuild publication (P1-44) and `rusty graph verify`, `backup`, `recover` and `rebuild`. The final matrix passed **997** tests: 357 Rusty default, 265 graph-disabled and 375 standalone KG. After reproducing the MCP contention failure, the retry tests were synchronized with observed contention (P2-55). Two consecutive complete KG runs passed. The source locations, test counts and findings below describe the audited commit unless explicitly marked as follow-up.
 
+**Phase 3 follow-up:** [Diff and MCP decisions and verification](PHASE_3_DECISIONS.md) covers the six Phase 3 goals in §14. Diff JSON v2 separates binary summaries from file operations and preserves line endings. MCP now bounds input, page sizes and traversal work, and validates state per query. The final matrix passed **1,015** tests: 364 Rusty default, 270 graph-disabled and 381 standalone KG, with no failures or ignored tests.
+
+**Phase 4 follow-up:** [Performance decisions, measurements and verification](PHASE_4_DECISIONS.md) covers the six Phase 4 goals in §14. All eight corrected diff scenarios passed parity before timing. The largest gains were in filtered worktree comparisons and unique patience anchors. Some small workloads were slower. Synthetic graph benchmarks now require schema v4, matching workloads and passing correctness checks. The final matrix passed **1,028** tests: 371 Rusty default, 275 graph-disabled and 382 standalone KG.
+
+**Phase 5 follow-up:** [Release engineering decisions and verification](PHASE_5_DECISIONS.md) covers the six Phase 5 goals in §14. The [root workflow](../.github/workflows/ci.yml) checks both Rusty configurations and standalone KG. The local matrix passed **1,029 tests per toolchain** on Rust 1.88.0 and stable 1.100.1, including the MCP retry tests under normal scheduling. See the [release policy](../RELEASE.md) for packaging, compatibility and upgrade checks.
+
 ## 1. Audit overview
 
 | Property | Details |
@@ -950,6 +956,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 
 ### Phase 3 — Diff and MCP correctness
 
+**Implementation:** [decisions, diff JSON migration, MCP limits and tests](PHASE_3_DECISIONS.md).
+
 1. Integrate ignore handling.
 2. Preserve encoding and newline information.
 3. Fix hunk boundaries and Unicode rendering.
@@ -961,6 +969,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 
 ### Phase 4 — Performance and scalability
 
+**Implementation:** [decisions, benchmark migration, repeat measurements and tests](PHASE_4_DECISIONS.md).
+
 1. Reduce unnecessary worktree reads.
 2. Optimize rename detection and patience anchors.
 3. Improve remote object traversal.
@@ -971,6 +981,8 @@ The original uppercase report at `md/AUDIT.md` reviewed commit `27d9a9a`. This t
 **Completion criterion:** Performance improvements are supported by equivalent workloads and reproducible measurements.
 
 ### Phase 5 — Release engineering
+
+**Implementation:** [decisions, dependency review and verification](PHASE_5_DECISIONS.md) and [release checklist](../RELEASE.md).
 
 1. Stabilize the MCP retry test (P2-55) and require the complete matrix to pass with normal test scheduling.
 2. Establish root-level CI.

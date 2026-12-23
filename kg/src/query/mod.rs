@@ -29,7 +29,7 @@ mod source;
 mod symbol;
 
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 use crate::graph::{GraphEdge, MemoryGraph};
 use crate::model::{CodeEntityNode, EdgeKind, NodeKind, SourceSpan, SymbolUri};
@@ -227,6 +227,7 @@ impl Default for QueryConfig {
 /// materializes records touched by a query; it never loads the full graph.
 pub struct QueryEngine<'g> {
     source: QuerySourceRef<'g>,
+    request: Option<Arc<source::Budget>>,
     config: QueryConfig,
     lazy_graph: std::sync::Arc<OnceLock<MemoryGraph>>,
 }
@@ -235,6 +236,7 @@ impl Clone for QueryEngine<'_> {
     fn clone(&self) -> Self {
         Self {
             source: self.source,
+            request: self.request.clone(),
             config: self.config.clone(),
             lazy_graph: std::sync::Arc::new(OnceLock::new()),
         }
@@ -246,6 +248,7 @@ impl<'g> QueryEngine<'g> {
     pub fn new(graph: &'g MemoryGraph, config: QueryConfig) -> Self {
         Self {
             source: QuerySourceRef::Memory(graph),
+            request: None,
             config,
             lazy_graph: std::sync::Arc::new(OnceLock::new()),
         }
@@ -262,6 +265,7 @@ impl<'g> QueryEngine<'g> {
         }
         Self {
             source: QuerySourceRef::Store(store),
+            request: None,
             config,
             lazy_graph: std::sync::Arc::new(OnceLock::new()),
         }
@@ -302,31 +306,55 @@ impl<'g> QueryEngine<'g> {
         &self.config
     }
 
+    /// Share one budget across all queries made by a single MCP tool call.
+    pub(crate) fn for_request(&self, cancelled: Arc<AtomicBool>) -> Self {
+        let mut query = self.clone();
+        query
+            .request
+            .get_or_insert_with(|| Arc::new(source::Budget::new(cancelled)));
+        query
+    }
+
+    fn bounded(&self) -> source::BoundedSource<'g> {
+        source::BoundedSource {
+            source: self.source,
+            budget: self
+                .request
+                .clone()
+                .unwrap_or_else(|| Arc::new(source::Budget::new(Default::default()))),
+        }
+    }
+
     /// Read all indexed nodes for one repository-relative file.
     pub fn nodes_for_file(&self, file_path: &str) -> Result<Vec<CodeEntityNode>, QueryError> {
+        if self.request.is_some() {
+            return self.bounded().nodes_for_file(file_path);
+        }
         self.source.nodes_for_file(file_path)
     }
 
     /// Resolve one symbol, failing on ambiguity.
     pub fn resolve_symbol(&self, query: &str) -> Result<SymbolRef, QueryError> {
         let _span = tracing::debug_span!("query.resolve_symbol", symbol = query).entered();
-        let uri = symbol::resolve_one_source(&self.source, query)?;
-        self.symbol_ref_for_uri(&uri)
+        let source = self.bounded();
+        let uri = symbol::resolve_one_source(&source, query)?;
+        Self::symbol_ref_for_uri(&source, &uri)
     }
 
     /// Resolve every symbol matching a query.
     pub fn resolve_symbols(&self, query: &str) -> Result<Vec<SymbolRef>, QueryError> {
-        let uris = symbol::resolve_all_source(&self.source, query)?;
-        let mut results = Vec::with_capacity(uris.len());
-        for uri in uris {
-            results.push(self.symbol_ref_for_uri(&uri)?);
-        }
-        Ok(results)
+        let source = self.bounded();
+        symbol::resolve_all_source(&source, query)?
+            .iter()
+            .map(|uri| Self::symbol_ref_for_uri(&source, uri))
+            .collect()
     }
 
-    fn symbol_ref_for_uri(&self, uri: &SymbolUri) -> Result<SymbolRef, QueryError> {
-        let node = self
-            .source
+    fn symbol_ref_for_uri(
+        source: &impl QuerySource,
+        uri: &SymbolUri,
+    ) -> Result<SymbolRef, QueryError> {
+        let node = source
             .get_node(uri)?
             .ok_or_else(|| QueryError::Storage(format!("resolved symbol '{uri}' disappeared")))?;
         Ok(SymbolRef::from_node(&node))
@@ -345,9 +373,10 @@ impl<'g> QueryEngine<'g> {
             direction = opts.direction.as_str()
         )
         .entered();
-        let root = symbol::resolve_one_source(&self.source, query)?;
+        let source = self.bounded();
+        let root = symbol::resolve_one_source(&source, query)?;
         neighborhood::build_source(
-            &self.source,
+            &source,
             &[root],
             opts,
             self.config.max_neighborhood_depth,
@@ -367,9 +396,10 @@ impl<'g> QueryEngine<'g> {
             depth = opts.max_depth
         )
         .entered();
-        let roots = symbol::resolve_all_source(&self.source, query)?;
+        let source = self.bounded();
+        let roots = symbol::resolve_all_source(&source, query)?;
         neighborhood::build_source(
-            &self.source,
+            &source,
             &roots,
             opts,
             self.config.max_neighborhood_depth,
@@ -386,9 +416,10 @@ impl<'g> QueryEngine<'g> {
         let _span =
             tracing::debug_span!("query.blast_radius", symbol = query, depth = opts.max_depth)
                 .entered();
-        let root = symbol::resolve_one_source(&self.source, query)?;
+        let source = self.bounded();
+        let root = symbol::resolve_one_source(&source, query)?;
         blast_radius::build_source(
-            &self.source,
+            &source,
             &[root],
             opts,
             self.config.max_impact_depth,
@@ -408,10 +439,25 @@ impl<'g> QueryEngine<'g> {
             depth = opts.max_depth
         )
         .entered();
-        let roots = symbol::resolve_all_source(&self.source, query)?;
+        let source = self.bounded();
+        let roots = symbol::resolve_all_source(&source, query)?;
         blast_radius::build_source(
-            &self.source,
+            &source,
             &roots,
+            opts,
+            self.config.max_impact_depth,
+            self.config.max_impact_nodes,
+        )
+    }
+
+    pub(crate) fn impact_roots(
+        &self,
+        roots: &[SymbolUri],
+        opts: BlastRadiusOptions,
+    ) -> Result<BlastRadiusReport, QueryError> {
+        blast_radius::build_source(
+            &self.bounded(),
+            roots,
             opts,
             self.config.max_impact_depth,
             self.config.max_impact_nodes,
@@ -440,6 +486,14 @@ impl<'g> QueryEngine<'g> {
         let _span =
             tracing::debug_span!("query.overview", max_modules = opts.max_modules).entered();
         let repo_name = self.repo_name().unwrap_or_else(|| "unknown".to_string());
+        if self.request.is_some() {
+            return overview::build_source(
+                &self.bounded(),
+                repo_name,
+                opts,
+                self.config.max_overview_modules,
+            );
+        }
         overview::build_source(
             &self.source,
             repo_name,
@@ -462,10 +516,11 @@ impl<'g> QueryEngine<'g> {
             max_depth = opts.max_depth
         )
         .entered();
-        let from_uri = symbol::resolve_one_source(&self.source, from)?;
-        let to_uri = symbol::resolve_one_source(&self.source, to)?;
+        let source = self.bounded();
+        let from_uri = symbol::resolve_one_source(&source, from)?;
+        let to_uri = symbol::resolve_one_source(&source, to)?;
         callchain::build_source(
-            &self.source,
+            &source,
             &from_uri,
             &to_uri,
             opts,

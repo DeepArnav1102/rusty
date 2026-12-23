@@ -37,11 +37,14 @@ use std::path::{Path, PathBuf};
 
 /// Options for the isolated `rusty graph bench` harness.
 ///
-/// The harness always builds its own temporary fixture and never mutates the
-/// repository it is invoked from.
+/// The harness either builds its own temporary synthetic fixture or, when
+/// [`BenchOptions::repo`] is set, indexes that repository into an isolated
+/// temporary store. It never mutates the repository it is invoked from.
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
     pub json: bool,
+    /// When set, benchmark this repository read-only instead of a synthetic fixture.
+    pub repo: Option<PathBuf>,
     pub iterations: usize,
     pub files: usize,
     pub functions: usize,
@@ -68,6 +71,7 @@ impl Default for BenchOptions {
     fn default() -> Self {
         Self {
             json: false,
+            repo: None,
             iterations: 5,
             files: 1000,
             functions: 3,

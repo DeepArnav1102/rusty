@@ -184,8 +184,13 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
             affected_files.insert(parsed.file_path);
         }
     }
+    let mut incoming: BTreeMap<&str, Vec<SymbolUri>> = BTreeMap::new();
     for node in batch.nodes.values() {
         affected_files.insert(node.file_path().to_string());
+        incoming
+            .entry(node.file_path())
+            .or_default()
+            .push(node.uri().clone());
     }
 
     {
@@ -323,13 +328,9 @@ pub(crate) fn apply(db: &Database, batch: &WriteBatch) -> Result<WriteReport, St
             };
 
             nodes.retain(|uri| !removed_uris.contains(uri));
-            nodes.extend(
-                batch
-                    .nodes
-                    .values()
-                    .filter(|node| node.file_path() == file_path)
-                    .map(|node| node.uri().clone()),
-            );
+            if let Some(added) = incoming.remove(file_path.as_str()) {
+                nodes.extend(added);
+            }
 
             if nodes.is_empty() {
                 file_table.remove(file_path.as_str())?;
