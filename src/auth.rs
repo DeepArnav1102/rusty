@@ -62,15 +62,62 @@ impl Credentials {
         Ok(url)
     }
 
+    pub fn connect(self) -> Result<RemoteClient> {
+        let http = client(&authenticated_url(&self.server)?, 60)?;
+        Ok(RemoteClient {
+            credentials: self,
+            http,
+            unsupported: Default::default(),
+        })
+    }
+}
+
+/// One authenticated connection pool and capability cache per sync operation.
+pub struct RemoteClient {
+    credentials: Credentials,
+    http: Client,
+    unsupported: std::cell::RefCell<std::collections::HashSet<&'static str>>,
+}
+
+impl RemoteClient {
     pub fn request(&self, method: Method, raw: &str, timeout_secs: u64) -> Result<RequestBuilder> {
-        let url = self.destination(raw)?;
-        let mut token = reqwest::header::HeaderValue::from_str(&self.token)?;
+        let creds = &self.credentials;
+        let url = creds.destination(raw)?;
+        let mut token = reqwest::header::HeaderValue::from_str(&creds.token)?;
         token.set_sensitive(true);
-        Ok(client(&url, timeout_secs)?
+        Ok(self
+            .http
             .request(method, url)
-            .bearer_auth(&self.token)
-            .header("X-Rusty-Email", &self.email)
+            .timeout(std::time::Duration::from_secs(timeout_secs))
+            .bearer_auth(&creds.token)
+            .header("X-Rusty-Email", &creds.email)
             .header("X-Rusty-Token", token))
+    }
+
+    pub fn batch(
+        &self,
+        origin: &str,
+        endpoint: &'static str,
+        body: &impl Serialize,
+    ) -> Result<Option<reqwest::blocking::Response>> {
+        if self.unsupported.borrow().contains(endpoint) {
+            return Ok(None);
+        }
+        let url = format!("{}/objects/{endpoint}", origin.trim_end_matches('/'));
+        let timeout = if endpoint == "batch-check" { 30 } else { 60 };
+        let response = self
+            .request(Method::POST, &url, timeout)?
+            .json(body)
+            .send()
+            .with_context(|| format!("Could not reach remote {endpoint}"))?;
+        match response.status().as_u16() {
+            404 | 405 | 501 => {
+                self.unsupported.borrow_mut().insert(endpoint);
+                Ok(None)
+            }
+            200..=299 => Ok(Some(response)),
+            status => anyhow::bail!("Remote {endpoint} failed ({status})"),
+        }
     }
 }
 
@@ -273,6 +320,7 @@ mod tests {
             server: "https://EXAMPLE.org:443/login".into(),
             username: None,
         };
+        let creds = creds.connect().unwrap();
         let request = creds
             .request(Method::GET, "https://example.org/repos/a", 30)
             .unwrap()

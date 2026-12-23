@@ -68,7 +68,7 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "c")]
         cached: bool,
 
-        /// Only show changes for these paths (repeatable)
+        /// Limit to repo-relative files, directories, or globs (* within a directory, ** across directories)
         #[arg(last = true)]
         pathspec: Vec<String>,
 
@@ -90,8 +90,8 @@ pub enum Commands {
         #[arg(short = 'M', long, visible_alias = "M")]
         find_renames: bool,
 
-        /// Similarity threshold for rename detection (0-100)
-        #[arg(short, long, visible_alias = "r", default_value = "50")]
+        /// Similarity threshold for rename detection (0 = exact matches only)
+        #[arg(short, long, visible_alias = "r", default_value = "50", value_parser = clap::value_parser!(u8).range(0..=100))]
         rename_similarity: u8,
 
         /// Produce a minimal diff (slower)
@@ -421,11 +421,15 @@ pub enum GraphCommands {
         format: GraphMcpFormat,
     },
     /// Measure hook, query, export, rebuild, index, encoding, and parse-cache
-    /// performance on an isolated synthetic fixture
+    /// performance on an isolated synthetic fixture, or query latency and token
+    /// usage across an existing repository with `--repo`
     Bench {
         /// Emit machine-readable JSON
         #[arg(short, long, visible_alias = "j")]
         json: bool,
+        /// Benchmark this existing repository read-only instead of the synthetic fixture
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
         /// Measured samples per operation (default: 5)
         #[arg(long, default_value_t = 5)]
         iterations: usize,

@@ -273,12 +273,7 @@ fn collect_file_commit_changes(
             commit_hash: hash,
             author: meta.author.unwrap_or_else(|| "unknown".to_string()),
             date: format_owner_date(repo_path, &owner),
-            message: commit
-                .message
-                .lines()
-                .next()
-                .unwrap_or("")
-                .to_string(),
+            message: commit.message.lines().next().unwrap_or("").to_string(),
             added,
             deleted,
             diff_lines,
@@ -409,7 +404,11 @@ pub fn compute_blame(
         (disk_text, owners, head_mapping)
     } else {
         let blob_hash = head_tree_files.get(rel_path).ok_or_else(|| {
-            anyhow::anyhow!("Path '{}' does not exist at revision '{}'", rel_path, options.rev)
+            anyhow::anyhow!(
+                "Path '{}' does not exist at revision '{}'",
+                rel_path,
+                options.rev
+            )
         })?;
         let lines = load_blob_lines(repo_path, rel_path, blob_hash, &mut blob_cache)?;
         let mapping: Vec<Option<usize>> = (0..lines.len()).map(Some).collect();
@@ -428,7 +427,9 @@ pub fn compute_blame(
     // (for example when --working-tree already attributed uncommitted lines).
     for item in &mut initial_mapping {
         if let Some(target_idx) = *item
-            && (target_idx < range_start - 1 || target_idx >= range_end || initial_owners[target_idx].is_some())
+            && (target_idx < range_start - 1
+                || target_idx >= range_end
+                || initial_owners[target_idx].is_some())
         {
             *item = None;
         }
@@ -460,9 +461,7 @@ pub fn compute_blame(
 
         let date = format_owner_date(repo_path, &owner);
         let short_commit = owner.commit_hash[..8.min(owner.commit_hash.len())].to_string();
-        let author = owner
-            .author
-            .unwrap_or_else(|| "unknown".to_string());
+        let author = owner.author.unwrap_or_else(|| "unknown".to_string());
 
         out.push(BlameLine {
             line_number: idx + 1,
@@ -571,8 +570,7 @@ fn attribute_lines(
             }
 
             let cur_lines = load_blob_lines(repo_path, rel_path, &cur_blob_hash, blob_cache)?;
-            let parent_lines =
-                load_blob_lines(repo_path, rel_path, &parent_blob_hash, blob_cache)?;
+            let parent_lines = load_blob_lines(repo_path, rel_path, &parent_blob_hash, blob_cache)?;
             let matches = align_lines(&parent_lines, &cur_lines);
 
             let mut parent_mapping = vec![None; parent_lines.len()];
@@ -869,9 +867,12 @@ fn parse_line_range(spec: Option<&str>, total_lines: usize) -> Result<(usize, us
         bail!("Cannot select line range '{}': file is empty", raw);
     }
 
-    let (start_str, end_str) = raw
-        .split_once(',')
-        .with_context(|| format!("Invalid line range '{}': expected <start>,<end> or <start>,+<count>", raw))?;
+    let (start_str, end_str) = raw.split_once(',').with_context(|| {
+        format!(
+            "Invalid line range '{}': expected <start>,<end> or <start>,+<count>",
+            raw
+        )
+    })?;
 
     let start: usize = start_str
         .trim()
@@ -1210,7 +1211,8 @@ mod tests {
             Some(1_700_000_000),
         );
 
-        let lines = compute_blame(&repo_path, &root, "src/app.rs", &default_opts("src/app.rs")).unwrap();
+        let lines =
+            compute_blame(&repo_path, &root, "src/app.rs", &default_opts("src/app.rs")).unwrap();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].commit, c1);
         assert_eq!(lines[0].author, "alice");
@@ -1284,7 +1286,8 @@ mod tests {
             Some(1_700_000_200),
         );
 
-        let lines = compute_blame(&repo_path, &root, "note.txt", &default_opts("note.txt")).unwrap();
+        let lines =
+            compute_blame(&repo_path, &root, "note.txt", &default_opts("note.txt")).unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].commit, c3);
         assert_eq!(lines[0].author, "carol");

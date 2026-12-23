@@ -174,12 +174,11 @@ pub fn discover_source_files_with_options(
         if registry.adapter_for_path(&relative).is_none() {
             continue;
         }
-        if !files.contains(&relative) {
-            files.push(relative);
-        }
+        files.push(relative);
     }
 
     files.sort();
+    files.dedup();
     Ok(files)
 }
 

@@ -1,10 +1,8 @@
 //! Embedded, read-only MCP server over newline-delimited JSON-RPC 2.0 on stdio.
 //!
-//! `kg mcp` adapts the Phase 6 [`crate::query::QueryEngine`] into six
-//! task-shaped tools. It never opens a network listener, never reads source
-//! files, and never holds the store open between calls: each `tools/call` stats
-//! `graph.redb`, reuses a cached [`crate::graph::MemoryGraph`] when the file is
-//! unchanged, and otherwise opens it read-only for the duration of the call.
+//! `kg mcp` adapts [`crate::query::QueryEngine`] into seven read-only tools.
+//! A bounded reader handles cancellation while a single worker serves
+//! requests in order, opening the store only for the duration of each call.
 //!
 //! ```no_run
 //! # use std::path::PathBuf;
@@ -100,7 +98,7 @@ pub fn run_stdio_with_freshness(
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     server
-        .run(stdin.lock(), stdout.lock())
+        .run(stdin.lock(), stdout)
         .map_err(|error| McpError::Fatal(format!("stdio failure: {error}")))
 }
 

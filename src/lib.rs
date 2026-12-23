@@ -361,6 +361,7 @@ pub fn run() -> Result<()> {
             // outside a Rusty repository (including its hidden worker mode).
             if let cli::GraphCommands::Bench {
                 json,
+                repo,
                 iterations,
                 files,
                 functions,
@@ -381,6 +382,7 @@ pub fn run() -> Result<()> {
             {
                 codegraph::run_bench(codegraph::BenchOptions {
                     json,
+                    repo,
                     iterations,
                     files,
                     functions,
