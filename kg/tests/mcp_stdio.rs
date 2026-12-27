@@ -123,6 +123,53 @@ fn modern_client_completes_discover_list_and_call() {
 }
 
 #[test]
+fn modern_named_callers_respect_budget_and_invalidate_on_freshness_change() {
+    let repo = fixture_repo();
+    let mut source = String::from("fn load() {}\n");
+    for n in 0..80 {
+        source.push_str(&format!("fn caller_number_{n}() {{ load(); }}\n"));
+    }
+    std::fs::write(repo.path().join("src/lib.rs"), source).unwrap();
+    index(repo.path());
+
+    let call = |state: Option<&str>, budget: usize| {
+        let mut args = serde_json::json!({
+            "view": "named", "symbol": "load", "token_budget": budget
+        });
+        if let Some(state) = state {
+            args["if_state"] = state.into();
+        }
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "_meta": modern_meta()["_meta"], "name": "kg_find_callers", "arguments": args
+            }
+        });
+        let (status, lines, stderr) = run_mcp(repo.path(), &[request.to_string()]);
+        assert!(status.success(), "{stderr}");
+        assert_eq!(lines.len(), 1);
+        let response: Value = serde_json::from_str(&lines[0]).unwrap();
+        let result = &response["result"];
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(result["isError"], false, "{response}");
+        assert!(result.get("structuredContent").is_none());
+        assert_eq!(result["content"].as_array().unwrap().len(), 1);
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+
+    let short = call(None, 256);
+    assert!(short.len() <= 1024 && short.ends_with("[truncated: byte limit]\n"));
+    let state = short.split_whitespace().nth(1).unwrap();
+    assert_eq!(call(Some(state), 256), "unchanged");
+    let full = call(Some(state), 4096);
+    assert_eq!(full.matches("caller_number_").count(), 80);
+    assert!(full.contains("stale=false"));
+    std::fs::write(repo.path().join(".kg/STALE"), "").unwrap();
+    let stale = call(Some(state), 256);
+    assert!(stale.contains("stale=true") && !stale.contains(state));
+}
+
+#[test]
 fn legacy_client_completes_initialize_and_tools_list() {
     let repo = fixture_repo();
     index(repo.path());

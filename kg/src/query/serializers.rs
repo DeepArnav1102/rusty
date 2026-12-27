@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
+mod named;
+
 use super::{
     BlastRadiusReport, CallchainReport, ExportReport, OverviewReport, SubgraphEdge, SubgraphResult,
     SymbolRef,
@@ -14,6 +16,96 @@ use super::{
 
 /// Version of the JSON envelope written by [`OutputFormat::Json`].
 pub const JSON_SCHEMA_VERSION: u32 = 1;
+
+fn require_brief_format(format: OutputFormat) -> Result<(), super::QueryError> {
+    if matches!(
+        format,
+        OutputFormat::Compact | OutputFormat::LlmCompact | OutputFormat::Json
+    ) {
+        return Ok(());
+    }
+    Err(super::QueryError::InvalidOption {
+        field: "format".into(),
+        reason: "expected compact, llm or json for this view".into(),
+    })
+}
+
+impl SymbolRef {
+    /// One definition, without a surrounding neighborhood or duplicate roots.
+    pub fn render_lookup(
+        &self,
+        format: OutputFormat,
+        field: Option<&str>,
+    ) -> Result<String, super::QueryError> {
+        require_brief_format(format)?;
+        if let Some(field) = field {
+            let value = match field {
+                "uri" => self.uri.clone(),
+                "doc" => self.docstring.clone().unwrap_or_default(),
+                "span" => format!("{}:{}-{}", self.file_path, self.start_line, self.end_line),
+                _ => {
+                    return Err(super::QueryError::InvalidOption {
+                        field: "field".into(),
+                        reason: "expected uri, doc or span".into(),
+                    });
+                }
+            };
+            if format == OutputFormat::Json {
+                return Ok(json_envelope(
+                    "symbol",
+                    serde_json::json!({(field): value}),
+                    false,
+                ));
+            }
+            return Ok(format!("{}\n", escape_text(&value)));
+        }
+        if format == OutputFormat::Json {
+            return Ok(json_envelope("symbol", self, false));
+        }
+        let signature = self
+            .signature
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.qualified_name);
+        Ok(format!(
+            "{}:{}:{}\n",
+            escape_text(&self.file_path),
+            self.start_line,
+            escape_text(signature)
+        ))
+    }
+}
+
+impl crate::engine::InventoryReport {
+    /// Print counts once, then one line per entrypoint in stable path order.
+    pub fn render(&self, format: OutputFormat) -> Result<String, super::QueryError> {
+        require_brief_format(format)?;
+        if format == OutputFormat::Json {
+            return Ok(json_envelope("inventory", self, false));
+        }
+        let mut counts: Vec<_> = self.languages.iter().collect();
+        counts.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), *name));
+        let mut output = counts
+            .into_iter()
+            .map(|(name, n)| format!("{name}:{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        output.push('\n');
+        for entry in &self.entrypoints {
+            let _ = writeln!(
+                output,
+                "{}:{} {}",
+                escape_text(&entry.file_path),
+                entry.start_line,
+                escape_text(&entry.name)
+            );
+        }
+        if let Some(next) = self.next_offset {
+            let _ = writeln!(output, "[more entries: --offset {next}]");
+        }
+        Ok(output)
+    }
+}
 
 /// Supported query output formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -308,6 +400,15 @@ fn cap_impact(report: &BlastRadiusReport, max_nodes: usize) -> BlastRadiusReport
     let remaining = max_nodes.saturating_sub(direct);
     capped.direct_callers.truncate(direct);
     capped.transitive_dependents.truncate(remaining);
+    let shown: HashSet<_> = capped
+        .direct_callers
+        .iter()
+        .chain(&capped.transitive_dependents)
+        .map(|s| s.uri.as_str())
+        .collect();
+    capped
+        .attribution
+        .retain(|uri, _| shown.contains(uri.as_str()));
     capped.truncated = true;
     capped
 }
@@ -351,14 +452,40 @@ fn render_neighborhood(
 }
 
 fn render_impact(report: &BlastRadiusReport, format: OutputFormat, opts: &RenderOptions) -> String {
-    match format {
+    let mut text = match format {
         OutputFormat::Compact => compact_impact(report),
         OutputFormat::LlmCompact => llm_impact(report),
         OutputFormat::Mermaid => mermaid_impact(report),
         OutputFormat::Dot => dot_impact(report),
         OutputFormat::Markdown => markdown_impact(report, opts),
         OutputFormat::Json => unreachable!("JSON is handled before this point"),
+    };
+    if report.roots.len() > 1
+        && matches!(
+            format,
+            OutputFormat::Compact | OutputFormat::LlmCompact | OutputFormat::Markdown
+        )
+    {
+        let escape = if format == OutputFormat::Markdown {
+            escape_markdown
+        } else {
+            escape_text
+        };
+        for (index, root) in report.roots.iter().enumerate() {
+            let _ = writeln!(text, "ROOT {index}: {}", escape(&root.uri));
+        }
+        if !report.attribution.is_empty() {
+            text.push_str("ATTRIBUTION (root:hops):\n");
+            for (uri, origins) in &report.attribution {
+                let _ = write!(text, "  {}", escape(uri));
+                for (index, depth) in origins {
+                    let _ = write!(text, " {index}:{depth}");
+                }
+                text.push('\n');
+            }
+        }
     }
+    text
 }
 
 fn render_overview(report: &OverviewReport, format: OutputFormat, _opts: &RenderOptions) -> String {
@@ -1087,6 +1214,19 @@ fn mermaid_impact(report: &BlastRadiusReport) -> String {
     out.push_str("  classDef root fill:#ffe8a3,stroke:#8a6d00;\n");
     out.push_str("  classDef direct fill:#ffd0d0,stroke:#8a0000;\n");
     out.push_str("  classDef transitive fill:#e8f0ff,stroke:#003f8a;\n");
+    for (uri, origins) in &report.attribution {
+        for (&index, depth) in origins {
+            let _ = writeln!(
+                out,
+                "  n{} -. {depth} hops .-> n{}",
+                ids[uri.as_str()],
+                ids[report.roots[index].uri.as_str()]
+            );
+        }
+    }
+    if report.truncated {
+        out.push_str("  %% truncated\n");
+    }
     out
 }
 
@@ -1209,6 +1349,19 @@ fn dot_impact(report: &BlastRadiusReport) -> String {
             dot_escape(&symbol.uri),
             dot_label(symbol)
         );
+    }
+    for (uri, origins) in &report.attribution {
+        for (&index, depth) in origins {
+            let _ = writeln!(
+                out,
+                "  \"{}\" -> \"{}\" [style=dashed,label=\"{depth} hops\"];",
+                dot_escape(uri),
+                dot_escape(&report.roots[index].uri)
+            );
+        }
+    }
+    if report.truncated {
+        out.push_str("  // truncated\n");
     }
     out.push_str("}\n");
     out

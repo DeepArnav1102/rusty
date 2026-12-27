@@ -8,7 +8,7 @@ use super::tree_sitter_adapter::{
     LanguageSyntax, TreeSitterAdapter, collapse_whitespace, node_text,
 };
 
-const EXTENSIONS: &[&str] = &["rs"];
+pub(super) const EXTENSIONS: &[&str] = &["rs"];
 
 /// Rust ingestion backend.
 pub struct RustAdapter {
@@ -54,6 +54,39 @@ struct RustSyntax;
 impl LanguageSyntax for RustSyntax {
     fn language_name(&self) -> &'static str {
         "rust"
+    }
+
+    fn is_test_callable(&self, node: Node<'_>, source: &str) -> bool {
+        // Rust outer attributes are siblings of the item. Only cross comments
+        // and other attributes; an attribute on a preceding item is unrelated.
+        let mut ancestor = Some(node);
+        while let Some(item) = ancestor {
+            ancestor = item.parent();
+            if !matches!(
+                item.kind(),
+                "function_item" | "mod_item" | "impl_item" | "trait_item"
+            ) {
+                continue;
+            }
+            let mut previous = item.prev_named_sibling();
+            while let Some(attr) = previous {
+                previous = attr.prev_named_sibling();
+                match attr.kind() {
+                    "line_comment" | "block_comment" => continue,
+                    "attribute_item" if !attr.has_error() => {
+                        let text = node_text(attr, source).unwrap_or_default();
+                        let compact: String = text.split_whitespace().collect();
+                        if compact == "#[cfg(test)]"
+                            || (item.kind() == "function_item" && compact == "#[test]")
+                        {
+                            return true;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+        false
     }
 
     fn visibility(&self, kind: NodeKind, _name: &str, node: Node<'_>, source: &str) -> Visibility {
