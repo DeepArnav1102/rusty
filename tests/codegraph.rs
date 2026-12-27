@@ -899,6 +899,169 @@ mod graph_tests {
     }
 
     #[test]
+    fn graph_query_caller_locations_and_snapshot_expansion() {
+        let repo = init_repo();
+        let repo = repo.path();
+        write_file(
+            repo,
+            "lib.rs",
+            "fn save() {}\n#[test] fn verify() { save(); }\n",
+        );
+        assert_rusty_ok(repo, &["graph", "index"], "index");
+        let callers = |extra: &[&str]| {
+            run_rusty_output(
+                repo,
+                &[&["graph", "query", "callers", "save"][..], extra].concat(),
+            )
+        };
+        let out = callers(&["--tests", "locations"]);
+        assert!(out.status.success(), "{out:?}");
+        let short = String::from_utf8(out.stdout).unwrap();
+        let token = short
+            .strip_prefix("tests (locations only) --snapshot ")
+            .unwrap()
+            .strip_suffix("\nlib.rs:2\n")
+            .unwrap();
+        let args = ["--snapshot", token, "--expand", "lib.rs:2"];
+        let detail = callers(&args);
+        assert!(detail.status.success(), "{detail:?}");
+        assert_eq!(detail.stdout, b"lib.rs:2 verify\n");
+        assert!(!callers(&["--expand", "lib.rs:2"]).status.success());
+        assert!(!callers(&["--snapshot", token]).status.success());
+        write_file(
+            repo,
+            "lib.rs",
+            "fn save() {}\n#[test] fn changed() { save(); }\n",
+        );
+        assert_rusty_ok(repo, &["graph", "index"], "reindex");
+        let stale = callers(&args);
+        assert!(!stale.status.success() && stale.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&stale.stderr).contains("stale"));
+    }
+
+    #[test]
+    fn graph_query_named_relationships() {
+        let repo = init_repo();
+        let repo = repo.path();
+        write_file(
+            repo,
+            "src/lib.rs",
+            "fn a() {}\nfn b() {}\nfn shared() { a(); b(); }\nfn entry() { shared(); }\n",
+        );
+        assert_rusty_ok(repo, &["graph", "index"], "index");
+        let query = |args: &[&str]| {
+            let out = run_rusty_output(repo, &[&["graph", "query"][..], args].concat());
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(query(&["callers", "a"]), "src/lib.rs:3 shared\n");
+        assert_eq!(
+            query(&[
+                "neighborhood",
+                "entry",
+                "--depth",
+                "1",
+                "--direction",
+                "callees",
+                "--edges",
+                "calls",
+                "--view",
+                "named"
+            ]),
+            "src/lib.rs: entry:4 -> shared:3\n"
+        );
+        assert_eq!(
+            query(&[
+                "callchain",
+                "--from",
+                "entry",
+                "--to",
+                "a",
+                "--view",
+                "named"
+            ]),
+            "src/lib.rs: entry:4 -> shared:3 -> a:1\n"
+        );
+        let union = query(&["impact", "a", "b", "--view", "named", "--risk"]);
+        assert!(union.starts_with(
+            "src/lib.rs\ndirect:3 shared\nindirect:4 entry\nrisk: low (1 direct callers"
+        ));
+        let json = query(&["impact", "a", "b", "a", "--format", "json"]);
+        let report = &serde_json::from_str::<serde_json::Value>(&json).unwrap()["report"];
+        assert_eq!(report["roots"].as_array().unwrap().len(), 2);
+        let shared = report["direct_callers"][0]["uri"].as_str().unwrap();
+        assert_eq!(
+            report["attribution"][shared],
+            serde_json::json!({"0":1, "1":1})
+        );
+        for bad in ["--all", "--pick"] {
+            let mut args = vec!["graph", "query", "impact", "a", "b", bad];
+            if bad == "--pick" {
+                args.push(shared);
+            }
+            assert_rusty_err_output(&run_rusty_output(repo, &args), "ambiguous root selection");
+        }
+    }
+
+    #[test]
+    fn graph_query_focused_views_and_symbol_selection() {
+        let repo = init_repo();
+        let repo = repo.path();
+        write_file(
+            repo,
+            "Cargo.toml",
+            "[package]\nname = 'my-cli'\nversion = '0.1.0'",
+        );
+        write_file(
+            repo,
+            "src/main.rs",
+            "fn main() { my_cli::launch(1); }\nfn helper() {}",
+        );
+        write_file(
+            repo,
+            "src/lib.rs",
+            "/// Launch the CLI.\npub fn launch(\n    x: i32,\n) {}\nfn run_status() {}\nstruct App;\nimpl App { fn run_status(&self) {} }",
+        );
+        assert_rusty_ok(repo, &["graph", "index"], "index");
+        let query = |args: &[&str]| {
+            let out = run_rusty_output(repo, &[&["graph", "query"][..], args].concat());
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(
+            query(&["overview", "--view", "inventory"]),
+            "rust:2\nsrc/lib.rs:2 launch\nsrc/main.rs:1 main\n"
+        );
+        assert_eq!(
+            query(&["symbol", "launch"]),
+            "src/lib.rs:2:pub fn launch( x: i32, )\n"
+        );
+        assert_eq!(
+            query(&["symbol", "launch", "--field", "span"]),
+            "src/lib.rs:2-4\n"
+        );
+        assert!(query(&["symbol", "launch", "--field", "doc"]).contains("Launch the CLI."));
+        let missing = run_rusty_output(repo, &["graph", "query", "symbol", "missing_symbol"]);
+        assert_rusty_err_output(&missing, "missing symbol");
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("no symbol matched"));
+        let ambiguous = run_rusty_output(repo, &["graph", "query", "symbol", "run_status"]);
+        assert_rusty_err_output(&ambiguous, "ambiguous symbol");
+        let candidates = String::from_utf8_lossy(&ambiguous.stderr);
+        assert!(candidates.contains("matches 2 symbols"));
+        let uri = query(&["symbol", "App::run_status", "--field", "uri"]);
+        let uri = uri.trim();
+        assert!(candidates.contains(uri));
+        assert_eq!(
+            query(&["symbol", "run_status", "--pick", uri]),
+            "src/lib.rs:7:fn run_status(&self)\n"
+        );
+        let json = query(&["symbol", uri, "--format", "json"]);
+        let report = &serde_json::from_str::<serde_json::Value>(&json).unwrap()["report"];
+        assert_eq!(report["uri"], uri);
+        assert_eq!(report["qualified_name"], "App::run_status");
+    }
+
+    #[test]
     fn graph_query_unknown_symbol_fails() {
         let repo = super::init_repo();
         write_file(repo.path(), "src/lib.rs", "pub fn save() {}\n");

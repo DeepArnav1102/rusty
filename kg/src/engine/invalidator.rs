@@ -143,9 +143,40 @@ pub(super) fn facts_key(path: &str) -> String {
 
 type Facts = (Vec<PendingCallSite>, Vec<ImportRecord>);
 
-pub(super) fn encode_facts(file: &RawExtractedFile) -> Result<String, EngineError> {
-    serde_json::to_string(&(&file.pending_calls, &file.imports))
-        .map_err(|e| crate::StorageError::Integrity(e.to_string()).into())
+pub(super) fn tests_key(path: &str) -> String {
+    format!("test_callers_v1:{path}")
+}
+
+/// Keep the replay tuple compatible with older readers. Test evidence is
+/// optional, keyed separately and tied to the indexed bytes even if an older
+/// writer subsequently updates a file without knowing about this metadata.
+pub(super) struct FileFacts {
+    resolution: String,
+    tests: Option<String>,
+}
+
+impl FileFacts {
+    pub(super) fn encode(file: &RawExtractedFile, hash: &str) -> Result<Self, EngineError> {
+        let invalid = |e: serde_json::Error| crate::StorageError::Integrity(e.to_string());
+        Ok(Self {
+            resolution: serde_json::to_string(&(&file.pending_calls, &file.imports))
+                .map_err(invalid)?,
+            tests: (!file.test_uris.is_empty())
+                .then(|| serde_json::to_string(&(hash, &file.test_uris)))
+                .transpose()
+                .map_err(invalid)?,
+        })
+    }
+
+    pub(super) fn stage(&self, batch: &mut WriteBatch, path: &str, hash: &str) {
+        batch.set_meta(file_hash_key(path), hash);
+        batch.set_meta(facts_key(path), &self.resolution);
+        if let Some(tests) = &self.tests {
+            batch.set_meta(tests_key(path), tests);
+        } else {
+            batch.remove_meta(tests_key(path));
+        }
+    }
 }
 
 fn visit_resolved(
@@ -198,10 +229,9 @@ fn replace(
     })?;
     let existed = modules.contains_file(path);
     if let Some((hash, file)) = &replacement {
-        let encoded = encode_facts(file)?;
-        facts.insert(path.into(), encoded.clone());
-        batch.set_meta(facts_key(path), encoded);
-        batch.set_meta(file_hash_key(path), hash);
+        let encoded = FileFacts::encode(file, hash)?;
+        encoded.stage(&mut batch, path, hash);
+        facts.insert(path.into(), encoded.resolution);
         report.status = FileStatus::Updated;
         let new: BTreeSet<&SymbolUri> = file.nodes.iter().map(|node| node.uri()).collect();
         report.nodes_reused = undo
@@ -213,6 +243,7 @@ fn replace(
     } else {
         facts.remove(path);
         batch.remove_meta(facts_key(path));
+        batch.remove_meta(tests_key(path));
         batch.remove_meta(file_hash_key(path));
         report.status = FileStatus::Removed;
     }

@@ -505,8 +505,25 @@ pub enum GraphDirection {
 /// Read-only query subcommands exposed by `rusty graph query`.
 #[derive(Subcommand, Debug)]
 pub enum GraphQueryCommands {
+    /// Show one definition's location and signature
+    Symbol {
+        /// Symbol URI, qualified name, or unique name
+        symbol: String,
+        /// Select an exact URI from an ambiguous lookup
+        #[arg(short, long, visible_alias = "p")]
+        pick: Option<String>,
+        /// Return just one metadata field instead of the signature
+        #[arg(long, value_parser = ["uri", "doc", "span"])]
+        field: Option<String>,
+        /// Compact or llm for one line; json for the complete symbol
+        #[arg(short, long, visible_alias = "f", value_enum)]
+        format: Option<GraphFormat>,
+    },
     /// Show everything within k hops of a symbol
     Neighborhood {
+        /// Show named paths or directed edges with declaration locations
+        #[arg(long, value_parser = ["named"], conflicts_with = "format")]
+        view: Option<String>,
         /// Symbol URI, qualified name, or unique name
         symbol: String,
         /// Maximum number of hops (hard cap 5)
@@ -531,10 +548,39 @@ pub enum GraphQueryCommands {
         #[arg(short, long, visible_alias = "a")]
         all: bool,
     },
-    /// Reverse dependency report with an explainable risk level
+    /// List direct callers grouped by file (CALLS edges only)
+    Callers {
+        /// Symbol URI, qualified name, or unique name
+        symbol: String,
+        /// Show test names (default) or only their declaration locations
+        #[arg(long, value_parser = ["named", "locations"], conflicts_with = "expand")]
+        tests: Option<String>,
+        /// Snapshot printed by --tests locations
+        #[arg(long, requires = "expand")]
+        snapshot: Option<String>,
+        /// Expand a test declaration from that snapshot (repeatable)
+        #[arg(long, value_name = "FILE:LINE", requires = "snapshot")]
+        expand: Vec<String>,
+        /// Select an exact URI from an ambiguous lookup
+        #[arg(short, long, visible_alias = "p")]
+        pick: Option<String>,
+        /// Node limit including the root
+        #[arg(short = 'n', long, visible_alias = "n")]
+        max_nodes: Option<usize>,
+    },
+    /// Reverse dependency report for one or more symbols
     Impact {
         /// Symbol URI, qualified name, or unique name
         symbol: String,
+        /// Additional explicit roots for a merged impact report
+        #[arg(conflicts_with_all = ["pick", "all"])]
+        additional: Vec<String>,
+        /// Group direct and indirect dependents by file
+        #[arg(long, value_parser = ["named"], conflicts_with = "format")]
+        view: Option<String>,
+        /// Include risk and reasons in the named view
+        #[arg(long, requires = "view")]
+        risk: bool,
         /// Maximum reverse hops (defaults to `kg.max_impact_depth`)
         #[arg(short, long, visible_alias = "d")]
         depth: Option<usize>,
@@ -556,15 +602,27 @@ pub enum GraphQueryCommands {
     },
     /// Summarize languages, modules, core types, and entrypoints
     Overview {
+        /// Inventory lists only language counts and executable entrypoints
+        #[arg(long, default_value = "full", value_parser = ["full", "inventory"])]
+        view: String,
+        /// Inventory entrypoints per page (1-200)
+        #[arg(long, default_value_t = 50)]
+        max_entries: usize,
+        /// Skip this many inventory entrypoints
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
         /// Maximum modules to list (hard cap 200)
         #[arg(short, long, visible_alias = "m", default_value_t = 20)]
         max_modules: usize,
-        /// Output format (default: markdown)
+        /// Output format (default: markdown for full, compact for inventory)
         #[arg(short, long, visible_alias = "f", value_enum)]
         format: Option<GraphFormat>,
     },
     /// Find the shortest call path between two symbols
     Callchain {
+        /// Show ordered names and declaration lines
+        #[arg(long, value_parser = ["named"], conflicts_with = "format")]
+        view: Option<String>,
         /// Starting symbol
         #[arg(short = 'F', long, visible_alias = "F")]
         from: String,

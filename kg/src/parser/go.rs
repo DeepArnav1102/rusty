@@ -8,7 +8,7 @@ use super::tree_sitter_adapter::{
     LanguageSyntax, TreeSitterAdapter, collapse_whitespace, node_text,
 };
 
-const EXTENSIONS: &[&str] = &["go"];
+pub(super) const EXTENSIONS: &[&str] = &["go"];
 
 /// Go ingestion backend.
 ///

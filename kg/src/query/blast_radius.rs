@@ -4,7 +4,7 @@
 //! type users. Structural containment is opt-in because "the file contains the
 //! symbol" is not a refactoring dependency.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 #[cfg(test)]
 use petgraph::stable_graph::NodeIndex;
@@ -84,6 +84,10 @@ pub struct BlastRadiusReport {
     /// First root, kept for the common single-symbol case.
     pub root: SymbolRef,
     pub roots: Vec<SymbolRef>,
+    /// Dependent URI -> zero-based root index -> shortest reverse distance.
+    /// Only populated for explicit multi-symbol queries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attribution: BTreeMap<String, BTreeMap<usize, usize>>,
     pub direct_callers: Vec<SymbolRef>,
     pub transitive_dependents: Vec<SymbolRef>,
     pub impacted_files: Vec<String>,
@@ -91,6 +95,13 @@ pub struct BlastRadiusReport {
     pub risk_reasons: Vec<String>,
     pub truncated: bool,
     pub max_depth: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ImpactMode {
+    Dependencies,
+    Calls,
+    Attributed,
 }
 
 #[cfg(test)]
@@ -105,8 +116,15 @@ pub(crate) fn build(
         .iter()
         .filter_map(|index| graph.get_node(*index).map(|node| node.uri().clone()))
         .collect();
-    build_source(graph, &root_uris, opts, depth_cap, node_cap)
-        .expect("in-memory graph queries cannot fail")
+    build_source(
+        graph,
+        &root_uris,
+        opts,
+        depth_cap,
+        node_cap,
+        ImpactMode::Dependencies,
+    )
+    .expect("in-memory graph queries cannot fail")
 }
 
 pub(crate) fn build_source<S: QuerySource>(
@@ -115,6 +133,7 @@ pub(crate) fn build_source<S: QuerySource>(
     opts: BlastRadiusOptions,
     depth_cap: usize,
     node_cap: usize,
+    mode: ImpactMode,
 ) -> Result<BlastRadiusReport, QueryError> {
     let max_depth = opts
         .max_depth
@@ -124,56 +143,78 @@ pub(crate) fn build_source<S: QuerySource>(
         return Err(QueryError::BudgetExceeded("impact roots"));
     }
 
-    let allowed = allowed_edges(opts.include_structural);
+    let allowed = if mode == ImpactMode::Calls {
+        HashSet::from([EdgeKind::Calls])
+    } else {
+        allowed_edges(opts.include_structural)
+    };
     let root_set: HashSet<SymbolUri> = roots.iter().cloned().collect();
     let mut visited: HashMap<SymbolUri, usize> = HashMap::new();
-    let mut queue: VecDeque<(SymbolUri, usize)> = VecDeque::new();
-    let mut truncated = false;
+    let mut queue = VecDeque::new();
+    let mut truncated = opts.max_depth > max_depth;
+    let attributed = mode == ImpactMode::Attributed && roots.len() > 1;
+    let mut attribution = BTreeMap::<String, BTreeMap<usize, usize>>::new();
+    let mut adjacency = HashMap::new();
+    // A dense graph can have many more (edge, origin) pairs than stored
+    // edges. Bound propagation too, including work on cached adjacency.
+    let mut remaining = 100_000usize;
 
-    for root in roots {
+    for (index, root) in roots.iter().enumerate() {
         if visited.insert(root.clone(), 0).is_none() {
-            queue.push_back((root.clone(), 0));
+            queue.push_back((root.clone(), 0, index));
+            if attributed {
+                attribution
+                    .entry(root.to_string())
+                    .or_default()
+                    .insert(index, 0);
+            }
         }
     }
 
-    while let Some((current, depth)) = queue.pop_front() {
+    while let Some((current, depth, origin)) = queue.pop_front() {
         if depth >= max_depth {
             continue;
         }
-        let mut candidates: Vec<(SymbolUri, crate::model::CodeEntityNode, EdgeKind)> = Vec::new();
-        for edge in source.incoming_edges(&current)? {
-            if !allowed.contains(&edge.kind()) {
+        // One multi-source BFS. The first visit gives union depth; a later
+        // origin must still propagate, including through another root.
+        let fresh;
+        let neighbors = if attributed {
+            let cached = match adjacency.entry(current.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(incoming(source, &current, &allowed)?)
+                }
+            };
+            remaining = remaining
+                .checked_sub(cached.len())
+                .ok_or(QueryError::BudgetExceeded("impact attribution"))?;
+            &*cached
+        } else {
+            fresh = incoming(source, &current, &allowed)?;
+            &fresh
+        };
+        for neighbor in neighbors.iter() {
+            if !visited.contains_key(neighbor) {
+                if visited.len() >= max_nodes {
+                    truncated = true;
+                    continue;
+                }
+                visited.insert(neighbor.clone(), depth + 1);
+            } else if !attributed {
                 continue;
             }
-            let neighbor = edge.source_uri().clone();
-            if let Some(node) = source.get_node(&neighbor)? {
-                candidates.push((neighbor, node, edge.kind()));
+            if attributed {
+                let origins = attribution.entry(neighbor.to_string()).or_default();
+                if origins.contains_key(&origin) {
+                    continue;
+                }
+                origins.insert(origin, depth + 1);
             }
+            queue.push_back((neighbor.clone(), depth + 1, origin));
         }
-        candidates.sort_by(|a, b| {
-            let a_entry = is_entrypoint(&a.1);
-            let b_entry = is_entrypoint(&b.1);
-            let a_test = is_test_path(a.1.file_path());
-            let b_test = is_test_path(b.1.file_path());
-            b_entry
-                .cmp(&a_entry)
-                .then_with(|| a_test.cmp(&b_test))
-                .then_with(|| {
-                    super::neighborhood::rank_edge(b.2).cmp(&super::neighborhood::rank_edge(a.2))
-                })
-                .then_with(|| a.1.uri().cmp(b.1.uri()))
-        });
-        for (neighbor, _, _) in candidates {
-            if visited.contains_key(&neighbor) {
-                continue;
-            }
-            if visited.len() >= max_nodes {
-                truncated = true;
-                continue;
-            }
-            visited.insert(neighbor.clone(), depth + 1);
-            queue.push_back((neighbor, depth + 1));
-        }
+    }
+    for root in roots {
+        attribution.remove(root.as_str());
     }
 
     let mut direct: Vec<SymbolRef> = Vec::new();
@@ -182,9 +223,9 @@ pub(crate) fn build_source<S: QuerySource>(
     let mut entrypoint_hits: Vec<SymbolRef> = Vec::new();
 
     for (uri, &depth) in &visited {
-        let Some(node) = source.get_node(uri)? else {
-            continue;
-        };
+        let node = source
+            .get_node(uri)?
+            .ok_or_else(|| QueryError::Storage(format!("missing impact node '{uri}'")))?;
         impacted_files.insert(node.file_path().to_string());
         if root_set.contains(uri) {
             continue;
@@ -209,9 +250,7 @@ pub(crate) fn build_source<S: QuerySource>(
     let (risk, risk_reasons) = score_risk(direct.len(), impacted_files.len(), &entrypoint_hits);
     let mut root_refs = Vec::with_capacity(roots.len());
     for uri in roots {
-        if let Some(node) = source.get_node(uri)? {
-            root_refs.push(SymbolRef::from_node(&node));
-        }
+        root_refs.push(super::QueryEngine::symbol_ref_for_uri(source, uri)?);
     }
 
     Ok(BlastRadiusReport {
@@ -220,6 +259,7 @@ pub(crate) fn build_source<S: QuerySource>(
             .cloned()
             .ok_or_else(|| QueryError::Storage("missing impact root".into()))?,
         roots: root_refs,
+        attribution,
         direct_callers: direct,
         transitive_dependents: transitive,
         impacted_files,
@@ -228,6 +268,37 @@ pub(crate) fn build_source<S: QuerySource>(
         truncated,
         max_depth,
     })
+}
+
+fn incoming<S: QuerySource>(
+    source: &S,
+    current: &SymbolUri,
+    allowed: &HashSet<EdgeKind>,
+) -> Result<Vec<SymbolUri>, QueryError> {
+    let mut candidates: Vec<(SymbolUri, crate::model::CodeEntityNode, EdgeKind)> = Vec::new();
+    for edge in source.incoming_edges(current)? {
+        if !allowed.contains(&edge.kind()) {
+            continue;
+        }
+        let neighbor = edge.source_uri().clone();
+        if let Some(node) = source.get_node(&neighbor)? {
+            candidates.push((neighbor, node, edge.kind()));
+        }
+    }
+    candidates.sort_by(|a, b| {
+        let a_entry = is_entrypoint(&a.1);
+        let b_entry = is_entrypoint(&b.1);
+        let a_test = is_test_path(a.1.file_path());
+        let b_test = is_test_path(b.1.file_path());
+        b_entry
+            .cmp(&a_entry)
+            .then_with(|| a_test.cmp(&b_test))
+            .then_with(|| {
+                super::neighborhood::rank_edge(b.2).cmp(&super::neighborhood::rank_edge(a.2))
+            })
+            .then_with(|| a.1.uri().cmp(b.1.uri()))
+    });
+    Ok(candidates.into_iter().map(|(uri, _, _)| uri).collect())
 }
 
 fn is_test_path(path: &str) -> bool {
