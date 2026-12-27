@@ -23,6 +23,8 @@ target/
 /md/*
 !/md/audit.md
 !/md/PHASE_*_DECISIONS.md
+!/md/SLIDE_DIRECT_COMPARISON.md
+!/md/ALL_TOOLS_BENCHMARK.md
 !/md/RUSTY_DIFF_MANUAL_TESTING.md
 
 # Generated Python files

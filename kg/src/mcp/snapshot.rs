@@ -3,7 +3,8 @@
 //! The MCP server never holds `graph.redb` open between calls. Tool calls use
 //! [`Snapshot::with_query`], which stats the file, opens the store read-only
 //! under the shared lock, and runs store-backed queries without materializing
-//! the full graph. The snapshot state token reflects `(mtime, len)`. [`Snapshot::snapshot`] remains available for
+//! the full graph. The snapshot state includes mtime, length, the indexed
+//! revision when available and freshness. [`Snapshot::snapshot`] remains available for
 //! callers that explicitly want a cached full in-memory graph.
 
 use std::fs;
@@ -204,7 +205,8 @@ impl Snapshot {
                 repo_name: Some(repo_name.clone()),
                 ..QueryConfig::default()
             };
-            let query = QueryEngine::from_store(store, repo_name.clone(), config);
+            let mut query = QueryEngine::from_store(store, repo_name.clone(), config);
+            query.repository = Some((&self.repo_root, store));
             Ok(run(&query, &repo_name, &state, stale))
         })
     }
@@ -295,8 +297,12 @@ impl Snapshot {
                 .modified()
                 .map_err(|e| SnapshotError::Load(e.to_string()))?;
             let len = metadata.len();
+            let revision = store
+                .get_meta("graph_revision")
+                .map_err(|e| SnapshotError::Load(e.to_string()))?
+                .unwrap_or_default();
             let state = format!(
-                "{:x}-{len}",
+                "{:x}-{len}-{revision}",
                 modified
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default()

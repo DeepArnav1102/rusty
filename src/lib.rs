@@ -40,6 +40,7 @@ fn find_repo_path() -> Result<PathBuf> {
 
 /// Run the shared CLI for both `rusty` and `rty`.
 pub fn run() -> Result<()> {
+    let started = std::time::Instant::now();
     let cli = Cli::parse();
 
     let semantic_check = match &cli.command {
@@ -404,6 +405,7 @@ pub fn run() -> Result<()> {
                 return Ok(());
             }
 
+            let discovery = std::time::Instant::now();
             let repo_path = find_repo_path()?;
 
             let _guard = match &command {
@@ -441,7 +443,9 @@ pub fn run() -> Result<()> {
                     files,
                     stdin,
                 } => codegraph::run_hook(&repo_path, commit.as_deref(), &files, stdin)?,
-                cli::GraphCommands::Query { command } => codegraph::run_query(&repo_path, command)?,
+                cli::GraphCommands::Query { command } => {
+                    codegraph::run_query(&repo_path, command, started, discovery)?
+                }
                 cli::GraphCommands::Export {
                     format,
                     edges,
