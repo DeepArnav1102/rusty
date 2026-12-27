@@ -1,0 +1,360 @@
+{
+  "version": "all-tools-v1",
+  "description": "All read-only Rusty graph query tools/commands, measured on the current working tree. Three arms: without KG (full relevant source files), KG compact, and KG LLM.",
+  "tasks": [
+    {
+      "id": "overview_full",
+      "title": "Repository overview (full, capped)",
+      "tool": "kg_get_overview",
+      "cli_args": [
+        "graph",
+        "query",
+        "overview",
+        "--max-modules",
+        "20"
+      ],
+      "cli_format": true,
+      "mcp_args": {
+        "max_modules": 20
+      },
+      "mcp_format": true,
+      "baseline": "all_sources",
+      "baseline_files": [
+        "src/lib.rs",
+        "src/main.rs",
+        "src/cli.rs",
+        "kg/src/lib.rs",
+        "kg/src/main.rs"
+      ],
+      "baseline_terms": [
+        "fn main",
+        "fn run"
+      ],
+      "require": [
+        "rust",
+        "python",
+        "src/cli.rs",
+        "ENTRY"
+      ],
+      "allow_truncated": true,
+      "explicit_cap": "max_modules=20; core types/entrypoints capped"
+    },
+    {
+      "id": "overview_inventory",
+      "title": "Repository overview (inventory)",
+      "tool": "kg_get_overview",
+      "cli_args": [
+        "graph",
+        "query",
+        "overview",
+        "--view",
+        "inventory"
+      ],
+      "cli_format": true,
+      "mcp_args": {
+        "view": "inventory"
+      },
+      "mcp_format": false,
+      "baseline": "all_sources",
+      "baseline_files": [
+        "src/lib.rs",
+        "src/main.rs",
+        "src/cli.rs",
+        "kg/src/lib.rs",
+        "kg/src/main.rs"
+      ],
+      "baseline_terms": [
+        "fn main",
+        "fn run"
+      ],
+      "require": [
+        "rust",
+        "python",
+        "src/lib.rs:42 run",
+        "src/main.rs:1 main"
+      ],
+      "allow_truncated": false
+    },
+    {
+      "id": "symbol",
+      "title": "Symbol lookup",
+      "tool": "kg_get_symbol",
+      "cli_args": [
+        "graph",
+        "query",
+        "symbol",
+        "create_commit"
+      ],
+      "cli_format": true,
+      "mcp_args": {
+        "symbol": "create_commit"
+      },
+      "mcp_format": false,
+      "baseline": "files",
+      "baseline_files": [
+        "src/commit.rs"
+      ],
+      "baseline_terms": [
+        "pub fn create_commit"
+      ],
+      "require": [
+        "src/commit.rs:191",
+        "pub fn create_commit"
+      ],
+      "allow_truncated": false
+    },
+    {
+      "id": "neighborhood",
+      "title": "Neighborhood (2-hop callees)",
+      "tool": "kg_query_neighborhood",
+      "cli_args": [
+        "graph",
+        "query",
+        "neighborhood",
+        "validate_worktree_path",
+        "--depth",
+        "2",
+        "--direction",
+        "callees",
+        "--max-nodes",
+        "200"
+      ],
+      "cli_format": true,
+      "mcp_args": {
+        "symbol": "validate_worktree_path",
+        "depth": 2,
+        "direction": "callees",
+        "max_nodes": 200
+      },
+      "mcp_format": true,
+      "baseline": "files",
+      "baseline_files": [
+        "src/path_check.rs"
+      ],
+      "baseline_terms": [
+        "pub fn validate_worktree_path",
+        "fn validate_rel_path",
+        "fn validate_ref_path"
+      ],
+      "require": [
+        "validate_worktree_path",
+        "validate_rel_path",
+        "validate_ref_path",
+        "src/path_check.rs:85",
+        "src/path_check.rs:105",
+        "src/path_check.rs:109",
+        "CALLS"
+      ],
+      "allow_truncated": false
+    },
+    {
+      "id": "callers",
+      "title": "Direct callers",
+      "tool": "kg_find_callers",
+      "cli_args": [
+        "graph",
+        "query",
+        "callers",
+        "create_commit",
+        "--max-nodes",
+        "500"
+      ],
+      "cli_format": false,
+      "mcp_args": {
+        "symbol": "create_commit",
+        "max_results": 100
+      },
+      "mcp_format": false,
+      "baseline": "files",
+      "baseline_files": [
+        "src/commit.rs",
+        "src/codegraph/bench.rs",
+        "src/codegraph/changes.rs",
+        "src/codegraph/hooks.rs",
+        "src/codegraph/merge.rs",
+        "src/codegraph/mod.rs",
+        "src/lib.rs",
+        "src/merge.rs",
+        "src/tui/app.rs"
+      ],
+      "baseline_terms": [
+        "pub fn create_commit",
+        "create_commit("
+      ],
+      "require": [],
+      "allow_truncated": false,
+      "callers_expected": [
+        "src/codegraph/bench.rs:3174",
+        "src/codegraph/bench.rs:3257",
+        "src/codegraph/changes.rs:242",
+        "src/codegraph/hooks.rs:497",
+        "src/codegraph/hooks.rs:514",
+        "src/codegraph/hooks.rs:557",
+        "src/codegraph/hooks.rs:603",
+        "src/codegraph/hooks.rs:641",
+        "src/codegraph/hooks.rs:738",
+        "src/codegraph/hooks.rs:859",
+        "src/codegraph/hooks.rs:918",
+        "src/codegraph/merge.rs:1129",
+        "src/codegraph/merge.rs:1190",
+        "src/codegraph/merge.rs:1224",
+        "src/codegraph/merge.rs:1246",
+        "src/codegraph/merge.rs:1291",
+        "src/codegraph/merge.rs:1328",
+        "src/codegraph/mod.rs:1189",
+        "src/lib.rs:42",
+        "src/merge.rs:771",
+        "src/tui/app.rs:632"
+      ]
+    },
+    {
+      "id": "impact",
+      "title": "Impact / blast radius",
+      "tool": "kg_blast_radius",
+      "cli_args": [
+        "graph",
+        "query",
+        "impact",
+        "diff_trees",
+        "--depth",
+        "2",
+        "--max-nodes",
+        "200"
+      ],
+      "cli_format": true,
+      "mcp_args": {
+        "symbol": "diff_trees",
+        "depth": 2,
+        "max_nodes": 200
+      },
+      "mcp_format": true,
+      "baseline": "files",
+      "baseline_files": [
+        "src/codegraph/changes.rs"
+      ],
+      "baseline_terms": [
+        "pub fn diff_trees",
+        "fn empty_to_tree_adds_everything"
+      ],
+      "require": [
+        "diff_trees",
+        "src/codegraph/changes.rs:173",
+        "src/codegraph/changes.rs:185",
+        "src/codegraph/changes.rs:198",
+        "src/codegraph/changes.rs:229"
+      ],
+      "allow_truncated": false
+    },
+    {
+      "id": "callchain",
+      "title": "Callchain",
+      "tool": "kg_callchain",
+      "cli_args": [
+        "graph",
+        "query",
+        "callchain",
+        "--from",
+        "run_diff",
+        "--to",
+        "similarity_ratio",
+        "--max-depth",
+        "8",
+        "--max-paths",
+        "1"
+      ],
+      "cli_format": true,
+      "mcp_args": {
+        "from": "run_diff",
+        "to": "similarity_ratio",
+        "max_depth": 8,
+        "max_paths": 1
+      },
+      "mcp_format": true,
+      "baseline": "files",
+      "baseline_files": [
+        "src/diff/mod.rs"
+      ],
+      "baseline_terms": [
+        "pub fn run_diff",
+        "fn build_diff",
+        "fn apply_renames",
+        "fn similarity_ratio"
+      ],
+      "require": [
+        "run_diff",
+        "build_diff",
+        "apply_renames",
+        "similarity_ratio",
+        "src/diff/mod.rs:50",
+        "src/diff/mod.rs:58",
+        "src/diff/mod.rs:291",
+        "src/diff/mod.rs:412"
+      ],
+      "allow_truncated": false
+    },
+    {
+      "id": "diff_impact",
+      "title": "Diff impact (MCP tool only)",
+      "tool": "kg_diff_impact",
+      "cli_args": null,
+      "cli_format": false,
+      "mcp_args": {
+        "paths": [
+          "src/codegraph/changes.rs"
+        ],
+        "depth": 1,
+        "max_nodes": 200
+      },
+      "mcp_format": true,
+      "baseline": "files",
+      "baseline_files": [
+        "src/codegraph/changes.rs",
+        "src/codegraph/hooks.rs",
+        "src/codegraph/merge.rs"
+      ],
+      "baseline_terms": [
+        "pub fn diff_trees",
+        "fn fresh",
+        "fn sync_snapshot",
+        "fn run_precheck"
+      ],
+      "require": [
+        "diff targets analyzed: 16",
+        "src/codegraph/hooks.rs:49",
+        "src/codegraph/hooks.rs:219",
+        "src/codegraph/merge.rs:283",
+        "src/codegraph/changes.rs"
+      ],
+      "allow_truncated": false
+    },
+    {
+      "id": "export",
+      "title": "Whole-graph export (CLI only)",
+      "tool": "rusty graph export",
+      "cli_args": [
+        "graph",
+        "export"
+      ],
+      "cli_format": true,
+      "mcp_args": null,
+      "mcp_format": false,
+      "baseline": "all_sources",
+      "baseline_files": [
+        "src/lib.rs",
+        "src/main.rs",
+        "src/cli.rs",
+        "kg/src/lib.rs",
+        "kg/src/main.rs"
+      ],
+      "baseline_terms": [
+        "fn main",
+        "fn run"
+      ],
+      "require": [
+        "create_commit",
+        "validate_worktree_path"
+      ],
+      "allow_truncated": false
+    }
+  ]
+}

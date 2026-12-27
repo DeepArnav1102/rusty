@@ -18,14 +18,18 @@
 //! snapshots. The default layout is `.kg/graph.redb`; [`EngineConfig`] moves it
 //! without changing call sites.
 
+mod callers;
 mod config;
 mod enrich;
 mod error;
 mod generation;
 mod indexer;
 mod invalidator;
+mod inventory;
 pub(crate) mod lock;
 mod vcs_hook;
+
+pub use callers::CallerView;
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -50,6 +54,7 @@ pub use indexer::{
     discover_source_files_with_options,
 };
 pub use invalidator::{FileStatus, FileUpdateReport, META_FILE_HASH_PREFIX, file_hash_key};
+pub use inventory::{InventoryEntry, InventoryReport};
 pub use vcs_hook::{
     ChangeStatus, FileChange, HookEvent, HookFailure, HookReport, HookRequest, VcsKind,
     discover_changed_files, discover_changes, parse_changed_paths, parse_git_status, run_hook,
@@ -68,7 +73,8 @@ pub struct Engine {
     /// Loaded eagerly for writers; lazily initialized on demand for read-only
     /// opens so query-only processes never load the full graph.
     graph: OnceLock<MemoryGraph>,
-    registry: LanguageRegistry,
+    // Only writers parse files. Read-only commands should not compile grammars.
+    registry: Option<LanguageRegistry>,
     linker: Linker,
     /// Built on first incremental use so query-only opens stay cheap.
     scope_index: Option<ScopeIndex>,
@@ -198,7 +204,7 @@ impl Engine {
         } else {
             OnceLock::from(store.load_graph()?)
         };
-        let registry = LanguageRegistry::new()?;
+        let registry = (!readonly).then(LanguageRegistry::new).transpose()?;
 
         Ok(Self {
             repo_root,
@@ -284,11 +290,13 @@ impl Engine {
             repo_name: Some(self.repo_name.clone()),
             ..QueryConfig::default()
         };
-        if let Some(graph) = self.graph.get() {
+        let mut query = if let Some(graph) = self.graph.get() {
             QueryEngine::new(graph, config)
         } else {
             QueryEngine::from_store(&self.store, self.repo_name.clone(), config)
-        }
+        };
+        query.repository = Some((&self.repo_root, &self.store));
+        query
     }
 
     /// Stream an export directly from the persistent store.
@@ -347,7 +355,7 @@ impl Engine {
         let mut report = indexer::rebuild(
             &mut graph,
             &store,
-            &self.registry,
+            self.registry.as_ref().expect("writer has parsers"),
             &self.linker,
             &self.repo_root,
             &self.repo_name,
@@ -426,7 +434,7 @@ impl Engine {
         invalidator::update_file(
             self.graph.get_mut().expect("graph was loaded above"),
             &self.store,
-            &self.registry,
+            self.registry.as_ref().expect("writer has parsers"),
             &self.linker,
             scope_index,
             module_index,
@@ -479,7 +487,7 @@ impl Engine {
         invalidator::update_file(
             self.graph.get_mut().expect("graph was loaded above"),
             &self.store,
-            &self.registry,
+            self.registry.as_ref().expect("writer has parsers"),
             &self.linker,
             scope_index,
             module_index,
@@ -521,7 +529,8 @@ impl Engine {
 
     /// Whether a language adapter can index this path.
     pub fn supports_path(&self, file_path: &str) -> bool {
-        !self.is_metadata_path(file_path) && self.registry.adapter_for_path(file_path).is_some()
+        !self.is_metadata_path(file_path)
+            && LanguageRegistry::language_for_path(file_path).is_some()
     }
 
     /// Whether ignore rules or skipped-directory rules exclude this path.
@@ -879,7 +888,13 @@ pub(crate) fn edges_touching_file(
 }
 
 pub(crate) fn set_repo_meta(batch: &mut crate::storage::WriteBatch, repo_name: &str) {
+    use std::hash::{BuildHasher, RandomState};
+
     batch.set_meta(META_REPO_NAME, repo_name);
+    // Rotate in the same transaction as an incremental change or the final
+    // rebuild batch, even for unrelated changes and same-size rewrites.
+    let revision = RandomState::new().hash_one(std::time::SystemTime::now());
+    batch.set_meta(callers::REVISION, revision.to_string());
 }
 
 #[cfg(test)]

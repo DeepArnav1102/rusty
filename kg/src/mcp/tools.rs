@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
+mod focused;
+
 use crate::mcp::protocol::{DEFAULT_TOOL_BUDGET_BYTES, HARD_MAX_NODES, TOOL_TEXT_BYTES};
 use crate::query::{
     BlastRadiusOptions, CallchainOptions, NeighborhoodOptions, OutputFormat, OverviewOptions,
@@ -78,6 +80,9 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "view": {"type":"string","enum":["inventory"],"description":"Language counts and executable roots. Omit format and max_modules."},
+                    "offset": {"type":"integer","minimum":0},
+                    "max_entries": {"type":"integer","minimum":1,"maximum":200},
                     "max_modules": {
                         "type": "integer",
                         "minimum": 1,
@@ -108,11 +113,13 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kg_query_neighborhood",
-            "description": "Show the callers, callees, and related symbols within k hops of one symbol. Use this before reading files to understand local structure.",
+            "description": "Show callers, callees and related symbols. Use view=named instead of format/cursor for short paths.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "view": {"type":"string","enum":["named"]},
+                    "edges": {"type":"string","enum":["calls"],"description":"With named view, follow CALLS only."},
                     "symbol": {
                         "type": "string",
                         "description": "Symbol URI, qualified name (Linker::link), or unique name (link)."
@@ -164,11 +171,14 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kg_blast_radius",
-            "description": "Report direct and transitive dependents of a symbol, the files affected, and an explainable risk level. Use before changing a widely used function or type.",
+            "description": "Direct and transitive dependents. Use view=named instead of format/cursor for a concise merged impact.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "view": {"type":"string","enum":["named"]},
+                    "additional":{"type":"array","items":{"type":"string"},"description":"Additional named-view roots."},
+                    "risk":{"type":"boolean","description":"Include risk in named view."},
                     "symbol": {
                         "type": "string",
                         "description": "Symbol URI, qualified name, or unique name."
@@ -219,11 +229,15 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kg_find_callers",
-            "description": "List the direct callers of one symbol with file and line locations. Use for a quick 'who calls this?' check.",
+            "description": "Direct callers. view=named groups by file. tests=locations abbreviates proven tests; expand with snapshot and file:line entries.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "view":{"type":"string","enum":["named"]},
+                    "tests":{"type":"string","enum":["named","locations"]},
+                    "snapshot":{"type":"string","description":"From tests=locations, required with expand."},
+                    "expand":{"type":"array","items":{"type":"string"},"minItems":1},
                     "symbol": {
                         "type": "string",
                         "description": "Symbol URI, qualified name, or unique name."
@@ -257,6 +271,7 @@ pub fn tool_definitions() -> Value {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "view":{"type":"string","enum":["named"],"description":"Concise paths instead of format."},
                     "from": {
                         "type": "string",
                         "description": "Starting symbol URI, qualified name, or unique name."
@@ -302,11 +317,14 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "kg_get_symbol",
-            "description": "Look up a symbol's URI, kind, file, span and bounded source-derived signature and docstring.",
+            "description": "Symbol details from untrusted source. Use view=brief for file:line:signature or field for one value.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                    "view":{"type":"string","enum":["brief"]},
+                    "field":{"type":"string","enum":["uri","span","doc"]},
+                    "token_budget":{"type":"integer","minimum":256,"maximum":196608},
                     "symbol": {
                         "type": "string",
                         "description": "Symbol URI, qualified name, or unique name."
@@ -435,6 +453,15 @@ pub fn call_with_state(
             snapshot.stale,
         )
     });
+    let engine = &engine.for_request(Default::default());
+    if let Some(args) = arguments
+        && focused::requested(name, args)
+    {
+        return match focused::call(engine, name, args, config, state, if_state, limit) {
+            Ok(outcome) => outcome,
+            Err(message) => truncate_outcome_with_budget(ToolOutcome::error(message), limit),
+        };
+    }
     let unchanged = state.as_ref().and_then(|(token, _)| {
         (if_state.as_ref() == Some(token)).then(|| {
             let mut hit = ToolOutcome::text("unchanged".into());
@@ -447,7 +474,6 @@ pub fn call_with_state(
         budget_bytes: if state.is_some() { limit - 96 } else { limit },
         unchanged,
     };
-    let engine = &engine.for_request(Default::default());
     let mut outcome = match name {
         "kg_get_overview" => get_overview(engine, arguments, config, options),
         "kg_query_neighborhood" => query_neighborhood(engine, arguments, config, options),
@@ -935,7 +961,7 @@ fn get_symbol(
     args: Option<&Map<String, Value>>,
     options: RequestOptions,
 ) -> ToolOutcome {
-    if let Err(message) = ensure_allowed(args, &["symbol", "if_state"]) {
+    if let Err(message) = ensure_allowed(args, &["symbol", "if_state", "token_budget"]) {
         return ToolOutcome::error(message);
     }
     let symbol = match string_arg(args, "symbol", true) {
@@ -1063,6 +1089,7 @@ fn diff_impact(
             max_nodes: effective,
             include_structural: false,
         },
+        false,
     ) {
         Ok(report) => report,
         Err(error) => return ToolOutcome::error(describe_error(error)),
@@ -1696,6 +1723,115 @@ mod tests {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
+    }
+
+    #[test]
+    fn focused_views_share_indexed_evidence_and_reject_bad_arguments() {
+        let (_directory, mut engine) = engine_fixture();
+        engine.update_file_content("src/lib.rs",
+            "fn load() {}\nfn save() {}\n#[test] fn check() { load(); save(); }\nfn main() { load(); }").unwrap();
+        let query = engine.query();
+        let request = |tool: &str, args| call(&query, tool, Some(&args), &config());
+        let callers = request(
+            "kg_find_callers",
+            json!({"symbol":"load","tests":"locations"}),
+        );
+        assert!(
+            callers
+                .text
+                .starts_with("src/lib.rs:4 main\ntests (locations only) "),
+            "{}",
+            callers.text
+        );
+        let snapshot = callers
+            .text
+            .split("--snapshot ")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        let detail = request(
+            "kg_find_callers",
+            json!({"symbol":"load","snapshot":snapshot,"expand":["src/lib.rs:3"]}),
+        );
+        assert_eq!(detail.text, "src/lib.rs:3 check\n");
+        assert!(detail.structured.is_none());
+        let impact = request(
+            "kg_blast_radius",
+            json!({"symbol":"load","additional":["save"],"view":"named","risk":true}),
+        );
+        assert_eq!(impact.text.matches("check").count(), 1);
+        assert!(impact.text.contains("risk:"));
+        assert_eq!(
+            request("kg_get_symbol", json!({"symbol":"load","field":"span"})).text,
+            "src/lib.rs:1-1\n"
+        );
+        for (name, args) in [
+            (
+                "kg_get_overview",
+                json!({"view":"inventory","max_entries":0}),
+            ),
+            (
+                "kg_find_callers",
+                json!({"symbol":"load","expand":["src/lib.rs:3"]}),
+            ),
+            ("kg_find_callers", json!({"symbol":"load","tests":"skip"})),
+            (
+                "kg_blast_radius",
+                json!({"view":"named","symbol":"load","additional":[""]}),
+            ),
+            ("kg_get_symbol", json!({"symbol":"load","field":"body"})),
+            (
+                "kg_callchain",
+                json!({"view":"named","format":"json","from":"main","to":"load"}),
+            ),
+            (
+                "kg_query_neighborhood",
+                json!({"view":"named","symbol":"load","cursor":"offset:1"}),
+            ),
+        ] {
+            assert!(request(name, args).is_error, "{name}");
+        }
+    }
+
+    #[test]
+    fn inventory_validator_includes_live_targets_and_page() {
+        let (dir, mut engine) = engine_fixture();
+        engine
+            .update_file_content("src/main.rs", "fn main() {}")
+            .unwrap();
+        let query = engine.query();
+        let request = |args| {
+            call_with_state(
+                &query,
+                "kg_get_overview",
+                Some(&args),
+                &config(),
+                Some(SnapshotState {
+                    state: "one",
+                    stale: false,
+                }),
+            )
+        };
+        let first = request(json!({"view":"inventory"}));
+        assert!(first.text.contains("src/main.rs:1 main"));
+        let state = first.text.split_whitespace().nth(1).unwrap();
+        let args = json!({"view":"inventory","if_state":state});
+        let hit = request(args.clone());
+        assert_eq!(hit.text, "unchanged");
+        assert!(hit.structured.is_none());
+        assert_ne!(
+            request(json!({"view":"inventory","offset":1,"if_state":state})).text,
+            "unchanged"
+        );
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname='lib'\nautobins=false\n",
+        )
+        .unwrap();
+        let next = request(args);
+        assert!(!next.is_error && next.text.contains("rust:2") && !next.text.contains("main"));
     }
 
     #[test]

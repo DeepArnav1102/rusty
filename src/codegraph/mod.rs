@@ -607,18 +607,49 @@ pub fn run_hook(
 
 /// Run one read-only query (`kg query` equivalent).
 #[cfg(feature = "knowledge-graph")]
-pub fn run_query(repo_path: &Path, command: crate::cli::GraphQueryCommands) -> Result<()> {
+pub fn run_query(
+    repo_path: &Path,
+    command: crate::cli::GraphQueryCommands,
+    started: std::time::Instant,
+    discovery: std::time::Instant,
+) -> Result<()> {
     use crate::cli::GraphQueryCommands;
+    use std::time::Instant;
 
+    let configuring = Instant::now();
     let config = requested_config(repo_path);
     if !config.enabled {
         anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
     }
+    let opening = Instant::now();
     let engine = open_existing_readonly_engine(repo_path, &config)?;
+    let traversal = Instant::now();
     let query = engine.query();
+    let rendering;
 
     match command {
+        GraphQueryCommands::Symbol {
+            symbol,
+            pick,
+            field,
+            format,
+        } => {
+            let result = query
+                .resolve_symbol(pick.as_deref().unwrap_or(&symbol))
+                .map_err(query_error)?;
+            rendering = Instant::now();
+            print!(
+                "{}",
+                result
+                    .render_lookup(
+                        output_format(format, kg::OutputFormat::Compact),
+                        field.as_deref()
+                    )
+                    .map_err(query_error)?
+            );
+        }
         GraphQueryCommands::Neighborhood {
+            view,
             symbol,
             depth,
             direction,
@@ -644,17 +675,45 @@ pub fn run_query(repo_path: &Path, command: crate::cli::GraphQueryCommands) -> R
                 query.neighborhood(target, opts)
             }
             .map_err(query_error)?;
-            print_query_output(
-                kg::QueryOutput::Neighborhood(&report),
-                output_format(format, kg::OutputFormat::Compact),
-                kg::RenderOptions {
-                    max_nodes,
-                    ..Default::default()
-                },
-            );
+            rendering = Instant::now();
+            if view.is_some() {
+                print!("{}", report.render_named());
+            } else {
+                print_query_output(
+                    kg::QueryOutput::Neighborhood(&report),
+                    output_format(format, kg::OutputFormat::Compact),
+                    kg::RenderOptions {
+                        max_nodes,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        GraphQueryCommands::Callers {
+            symbol,
+            tests,
+            snapshot,
+            expand,
+            pick,
+            max_nodes,
+        } => {
+            let report = query
+                .caller_view(
+                    pick.as_deref().unwrap_or(&symbol),
+                    max_nodes.unwrap_or(config.max_impact_nodes),
+                    tests.as_deref() == Some("locations"),
+                    snapshot.as_deref(),
+                    &expand,
+                )
+                .map_err(query_error)?;
+            rendering = Instant::now();
+            print!("{}", report.render());
         }
         GraphQueryCommands::Impact {
             symbol,
+            additional,
+            view,
+            risk,
             depth,
             max_nodes,
             include_structural,
@@ -675,35 +734,59 @@ pub fn run_query(repo_path: &Path, command: crate::cli::GraphQueryCommands) -> R
             let report = if all {
                 query.blast_radius_all(target, opts)
             } else {
-                query.blast_radius(target, opts)
+                let targets = std::iter::once(target)
+                    .chain(additional.iter().map(String::as_str))
+                    .collect::<Vec<_>>();
+                query.blast_radius_many(&targets, opts)
             }
             .map_err(query_error)?;
-            print_query_output(
-                kg::QueryOutput::Impact(&report),
-                output_format(format, kg::OutputFormat::Compact),
-                kg::RenderOptions {
-                    max_nodes: render_max_nodes,
-                    ..Default::default()
-                },
-            );
+            rendering = Instant::now();
+            if view.is_some() {
+                print!("{}", report.render_named(risk));
+            } else {
+                print_query_output(
+                    kg::QueryOutput::Impact(&report),
+                    output_format(format, kg::OutputFormat::Compact),
+                    kg::RenderOptions {
+                        max_nodes: render_max_nodes,
+                        ..Default::default()
+                    },
+                );
+            }
         }
         GraphQueryCommands::Overview {
+            view,
+            max_entries,
+            offset,
             max_modules,
             format,
         } => {
-            let report = query
-                .overview(kg::OverviewOptions { max_modules })
-                .map_err(query_error)?;
-            print_query_output(
-                kg::QueryOutput::Overview(&report),
-                output_format(format, kg::OutputFormat::Markdown),
-                kg::RenderOptions {
-                    max_nodes: max_modules,
-                    ..Default::default()
-                },
-            );
+            if view == "inventory" {
+                let report = engine.inventory(offset, max_entries)?;
+                rendering = Instant::now();
+                print!(
+                    "{}",
+                    report
+                        .render(output_format(format, kg::OutputFormat::Compact))
+                        .map_err(query_error)?
+                );
+            } else {
+                let report = query
+                    .overview(kg::OverviewOptions { max_modules })
+                    .map_err(query_error)?;
+                rendering = Instant::now();
+                print_query_output(
+                    kg::QueryOutput::Overview(&report),
+                    output_format(format, kg::OutputFormat::Markdown),
+                    kg::RenderOptions {
+                        max_nodes: max_modules,
+                        ..Default::default()
+                    },
+                );
+            }
         }
         GraphQueryCommands::Callchain {
+            view,
             from,
             to,
             max_depth,
@@ -720,14 +803,33 @@ pub fn run_query(repo_path: &Path, command: crate::cli::GraphQueryCommands) -> R
                     },
                 )
                 .map_err(query_error)?;
-            print_query_output(
-                kg::QueryOutput::Callchain(&report),
-                output_format(format, kg::OutputFormat::Compact),
-                kg::RenderOptions::default(),
-            );
+            rendering = Instant::now();
+            if view.is_some() {
+                print!("{}", report.render_named());
+            } else {
+                print_query_output(
+                    kg::QueryOutput::Callchain(&report),
+                    output_format(format, kg::OutputFormat::Compact),
+                    kg::RenderOptions::default(),
+                );
+            }
         }
     }
 
+    let rendered = Instant::now();
+    if std::env::var_os("RUSTY_GRAPH_TIMINGS").is_some() {
+        eprintln!(
+            "graph_timings_us {}",
+            serde_json::json!({
+                "startup": (discovery - started).as_micros(),
+                "repository": (configuring - discovery).as_micros(),
+                "configuration": (opening - configuring).as_micros(),
+                "open_existing_readonly_engine": (traversal - opening).as_micros(),
+                "traversal": (rendering - traversal).as_micros(),
+                "rendering": (rendered - rendering).as_micros(),
+            })
+        );
+    }
     Ok(())
 }
 
@@ -974,7 +1076,12 @@ pub fn run_hook(
 }
 
 #[cfg(not(feature = "knowledge-graph"))]
-pub fn run_query(_repo_path: &Path, _command: crate::cli::GraphQueryCommands) -> Result<()> {
+pub fn run_query(
+    _repo_path: &Path,
+    _command: crate::cli::GraphQueryCommands,
+    _started: std::time::Instant,
+    _discovery: std::time::Instant,
+) -> Result<()> {
     Err(unavailable())
 }
 
