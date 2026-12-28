@@ -127,7 +127,13 @@ impl Server {
             return None;
         }
 
-        let modern_meta = protocol::modern_meta(request.params.as_ref());
+        // An initialized legacy client may send progress/session metadata on
+        // individual calls. Only protocol negotiation keys switch dialects.
+        let modern_meta = protocol::modern_meta(request.params.as_ref()).filter(|meta| {
+            self.era != Era::Legacy
+                || meta.contains_key(protocol::META_PROTOCOL_VERSION)
+                || meta.contains_key(protocol::META_CLIENT_CAPABILITIES)
+        });
         let era = self.era;
         let result = match (era, modern_meta) {
             (Era::Legacy, Some(_)) => Err(RpcError::new(
@@ -467,6 +473,22 @@ mod tests {
         );
         assert_eq!(responses[0]["error"]["code"], protocol::METHOD_NOT_FOUND);
         assert_eq!(responses[1]["error"]["code"], protocol::INVALID_PARAMS);
+    }
+
+    #[test]
+    fn initialized_client_may_attach_non_protocol_metadata() {
+        let (_dir, mut server) = fixture();
+        let responses = run(
+            &mut server,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":{"progressToken":12,"sessionID":"s"},"name":"kg_get_symbol","arguments":{"symbol":"load","view":"brief"}}}"#,
+            ],
+        );
+        assert!(responses[1]["result"]["tools"].is_array());
+        assert_eq!(responses[2]["result"]["isError"], false, "{responses:?}");
+        assert!(responses[2]["result"].get("structuredContent").is_none());
     }
 
     #[test]

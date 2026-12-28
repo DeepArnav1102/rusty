@@ -227,6 +227,8 @@ impl Default for QueryConfig {
 /// materializes records touched by a query; it never loads the full graph.
 pub struct QueryEngine<'g> {
     source: QuerySourceRef<'g>,
+    /// Optional repository context for inventory and indexed test evidence.
+    pub(crate) repository: Option<(&'g std::path::Path, &'g GraphStore)>,
     request: Option<Arc<source::Budget>>,
     config: QueryConfig,
     lazy_graph: std::sync::Arc<OnceLock<MemoryGraph>>,
@@ -236,6 +238,7 @@ impl Clone for QueryEngine<'_> {
     fn clone(&self) -> Self {
         Self {
             source: self.source,
+            repository: self.repository,
             request: self.request.clone(),
             config: self.config.clone(),
             lazy_graph: std::sync::Arc::new(OnceLock::new()),
@@ -248,6 +251,7 @@ impl<'g> QueryEngine<'g> {
     pub fn new(graph: &'g MemoryGraph, config: QueryConfig) -> Self {
         Self {
             source: QuerySourceRef::Memory(graph),
+            repository: None,
             request: None,
             config,
             lazy_graph: std::sync::Arc::new(OnceLock::new()),
@@ -265,6 +269,7 @@ impl<'g> QueryEngine<'g> {
         }
         Self {
             source: QuerySourceRef::Store(store),
+            repository: None,
             request: None,
             config,
             lazy_graph: std::sync::Arc::new(OnceLock::new()),
@@ -424,7 +429,57 @@ impl<'g> QueryEngine<'g> {
             opts,
             self.config.max_impact_depth,
             self.config.max_impact_nodes,
+            blast_radius::ImpactMode::Dependencies,
         )
+    }
+
+    /// One hop of incoming CALLS only. Type users and structural edges are
+    /// dependencies, not callers.
+    pub fn direct_callers(
+        &self,
+        query: &str,
+        max_nodes: usize,
+    ) -> Result<BlastRadiusReport, QueryError> {
+        let source = self.bounded();
+        let root = symbol::resolve_one_source(&source, query)?;
+        blast_radius::build_source(
+            &source,
+            &[root],
+            BlastRadiusOptions {
+                max_depth: 1,
+                max_nodes,
+                include_structural: false,
+            },
+            self.config.max_impact_depth,
+            self.config.max_impact_nodes,
+            blast_radius::ImpactMode::Calls,
+        )
+    }
+
+    /// Resolve explicit roots under one shared request budget. A missing or
+    /// ambiguous name fails the whole request; aliases keep the first position.
+    pub fn blast_radius_many(
+        &self,
+        queries: &[&str],
+        opts: BlastRadiusOptions,
+    ) -> Result<BlastRadiusReport, QueryError> {
+        if queries.is_empty() {
+            return Err(QueryError::InvalidOption {
+                field: "symbols".into(),
+                reason: "expected at least one symbol".into(),
+            });
+        }
+        let request = self.for_request(Default::default());
+        let source = request.bounded();
+        let mut seen = std::collections::HashSet::new();
+        let mut roots = Vec::new();
+        for query in queries {
+            let uri = symbol::resolve_one_source(&source, query)?;
+            if seen.insert(uri.clone()) {
+                roots.push(uri);
+            }
+        }
+        request.impact_roots(&roots, opts, true)
     }
 
     /// Blast radius for every symbol matched by the query (`--all`).
@@ -447,6 +502,7 @@ impl<'g> QueryEngine<'g> {
             opts,
             self.config.max_impact_depth,
             self.config.max_impact_nodes,
+            blast_radius::ImpactMode::Dependencies,
         )
     }
 
@@ -454,6 +510,7 @@ impl<'g> QueryEngine<'g> {
         &self,
         roots: &[SymbolUri],
         opts: BlastRadiusOptions,
+        attribute: bool,
     ) -> Result<BlastRadiusReport, QueryError> {
         blast_radius::build_source(
             &self.bounded(),
@@ -461,6 +518,11 @@ impl<'g> QueryEngine<'g> {
             opts,
             self.config.max_impact_depth,
             self.config.max_impact_nodes,
+            if attribute {
+                blast_radius::ImpactMode::Attributed
+            } else {
+                blast_radius::ImpactMode::Dependencies
+            },
         )
     }
 

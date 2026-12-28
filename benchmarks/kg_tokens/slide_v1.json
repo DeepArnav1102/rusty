@@ -1,0 +1,379 @@
+{
+  "version": "slide-reconstruction-v1",
+  "revision": "70caadaf642ea77738d54d700e380db92dfffa95",
+  "columns": [
+    "no_kg",
+    "compact",
+    "llm"
+  ],
+  "rows": [
+    {
+      "id": "overview_repo",
+      "slide": [
+        19097,
+        1168,
+        624
+      ],
+      "from_tasks_json": true,
+      "tool": "kg_get_overview",
+      "arguments": {
+        "max_modules": 20
+      },
+      "graph_checks": [
+        "src/main.rs:52",
+        "src/merge.rs",
+        "src/cli.rs"
+      ],
+      "graph_followups": [
+        [
+          "src/main.rs",
+          1,
+          32
+        ],
+        [
+          "src/cli.rs",
+          7,
+          20
+        ],
+        [
+          "src/commit.rs",
+          8,
+          23
+        ],
+        [
+          "src/merge.rs",
+          39,
+          51
+        ]
+      ],
+      "facts": [
+        "mod checkout;",
+        "mod merge;",
+        "mod commit;",
+        "enum Commands",
+        "struct Commit",
+        "struct MergeState"
+      ],
+      "provenance": "tasks.json at 70caada",
+      "explicit_cap": "max_modules=20"
+    },
+    {
+      "id": "neighborhood_reconcile",
+      "slide": [
+        17244,
+        2933,
+        2057
+      ],
+      "from_tasks_json": true,
+      "tool": "kg_query_neighborhood",
+      "arguments": {
+        "symbol": "reconcile_to_commit",
+        "depth": 2
+      },
+      "graph_checks": [
+        "src/codegraph/hooks.rs:91",
+        "src/codegraph/hooks.rs:168",
+        "src/codegraph/hooks.rs:180",
+        "src/codegraph/hooks.rs:197",
+        "src/codegraph/hooks.rs:328",
+        "src/codegraph/merge.rs:197",
+        "src/codegraph/merge.rs:263",
+        "src/codegraph/changes.rs:43",
+        "src/codegraph/changes.rs:70"
+      ],
+      "facts": [
+        "reconcile_to_commit",
+        "on_checkout",
+        "on_commit",
+        "on_reset",
+        "on_merge_applied",
+        "on_merge_abort",
+        "diff_tree_maps",
+        "diff_trees"
+      ],
+      "provenance": "tasks.json at 70caada"
+    },
+    {
+      "id": "impact_diff_trees",
+      "slide": [
+        17244,
+        173,
+        160
+      ],
+      "from_tasks_json": true,
+      "tool": "kg_blast_radius",
+      "arguments": {
+        "symbol": "diff_trees"
+      },
+      "source_followups": [
+        [
+          "src/codegraph/mod.rs",
+          358,
+          414
+        ]
+      ],
+      "graph_checks": [
+        "src/codegraph/changes.rs:236",
+        "src/codegraph/changes.rs:248",
+        "src/codegraph/changes.rs:261",
+        "src/codegraph/changes.rs:292",
+        "src/codegraph/changes.rs:329",
+        "src/codegraph/mod.rs:358"
+      ],
+      "facts": [
+        "diff_trees",
+        "empty_to_tree_adds_everything",
+        "tree_to_empty_deletes_everything",
+        "add_modify_delete_and_identical",
+        "diff_is_sorted_and_deduplicated",
+        "build_hook_changes_records_non_utf8_without_dropping_silently",
+        "run_hook"
+      ],
+      "provenance": "tasks.json at 70caada"
+    },
+    {
+      "id": "feature_commit_dry_run",
+      "slide": [
+        10203,
+        972,
+        984
+      ],
+      "from_tasks_json": true,
+      "tool": "kg_blast_radius",
+      "arguments": {
+        "symbol": "create_commit"
+      },
+      "graph_checks": [
+        "create_commit",
+        "src/main.rs:52"
+      ],
+      "graph_followups": [
+        [
+          "src/main.rs",
+          114,
+          120
+        ],
+        [
+          "src/commit.rs",
+          67,
+          119
+        ]
+      ],
+      "facts": [
+        "message: String",
+        "Commands::Commit",
+        "commit::create_commit(",
+        "fn create_commit(",
+        "write_tree(repo_path)",
+        "codegraph::on_commit("
+      ],
+      "provenance": "tasks.json at 70caada"
+    },
+    {
+      "id": "feature_status_json",
+      "slide": [
+        13071,
+        466,
+        446
+      ],
+      "from_tasks_json": true,
+      "tool": "kg_blast_radius",
+      "arguments": {
+        "symbol": "sym://rusty/src/codegraph/mod.rs#run_status:fn"
+      },
+      "graph_checks": [
+        "run_status"
+      ],
+      "graph_followups": [
+        [
+          "src/cli.rs",
+          192,
+          199
+        ],
+        [
+          "src/main.rs",
+          316,
+          318
+        ],
+        [
+          "src/codegraph/mod.rs",
+          186,
+          214
+        ]
+      ],
+      "facts": [
+        "json: bool",
+        "GraphCommands::Status",
+        "codegraph::run_status(",
+        "struct GraphStatusReport",
+        "serde_json::to_string(&report)"
+      ],
+      "provenance": "tasks.json at 70caada"
+    },
+    {
+      "id": "bugfix_validation",
+      "slide": [
+        4694,
+        1504,
+        1151
+      ],
+      "prompt": "Trace tree loading during checkout and locate entry-name validation and the regression tests for rejected names.",
+      "baseline_files": [
+        "src/checkout.rs",
+        "src/commit.rs",
+        "src/index.rs",
+        "src/tree.rs"
+      ],
+      "tool": "kg_query_neighborhood",
+      "arguments": {
+        "symbol": "collect_tree_files",
+        "depth": 1
+      },
+      "ranges": [
+        [
+          "src/checkout.rs",
+          69,
+          84
+        ],
+        [
+          "src/tree.rs",
+          133,
+          181
+        ],
+        [
+          "src/tree.rs",
+          221,
+          260
+        ]
+      ],
+      "graph_checks": [
+        "src/tree.rs:139",
+        "src/tree.rs:133",
+        "validate_component"
+      ],
+      "facts": [
+        "load_tree_files(repo_path, &commit.tree)",
+        "validate_component(&entry.name)",
+        "load_tree_files_rejects_parent_traversal_entry_name",
+        "load_tree_files_rejects_separator_entry_name"
+      ],
+      "provenance": "explicit reconstruction; original manifest unavailable"
+    },
+    {
+      "id": "mcp_tool_extension",
+      "slide": [
+        25290,
+        4881,
+        4202
+      ],
+      "prompt": "Plan a snapshot-aware MCP tool extension using the existing diff-impact schema, dispatch, allowlist and registry tests as a template.",
+      "baseline_files": [
+        "kg/src/mcp/tools.rs",
+        "kg/src/mcp/server.rs",
+        "kg/src/mcp/snapshot.rs"
+      ],
+      "tool": "kg_query_neighborhood",
+      "arguments": {
+        "symbol": "call_with_state",
+        "depth": 2
+      },
+      "ranges": [
+        [
+          "kg/src/mcp/tools.rs",
+          322,
+          375
+        ],
+        [
+          "kg/src/mcp/tools.rs",
+          388,
+          435
+        ],
+        [
+          "kg/src/mcp/server.rs",
+          228,
+          272
+        ],
+        [
+          "kg/src/mcp/snapshot.rs",
+          176,
+          199
+        ],
+        [
+          "kg/src/mcp/tools.rs",
+          1637,
+          1659
+        ]
+      ],
+      "graph_checks": [
+        "call_with_state",
+        "kg/src/mcp/server.rs:210",
+        "kg/src/mcp/tools.rs:901"
+      ],
+      "facts": [
+        "fn is_known_tool",
+        "tools::call_with_state",
+        "self.snapshot.snapshot()",
+        "fn snapshot(",
+        "\"kg_diff_impact\" => diff_impact",
+        "registry_lists_six_tools_in_order"
+      ],
+      "provenance": "explicit reconstruction; original manifest unavailable"
+    },
+    {
+      "id": "multi_file_diff_impact",
+      "slide": [
+        27608,
+        4049,
+        4274
+      ],
+      "prompt": "For changes to codegraph hooks and merge integration, check direct impact on the merge and abort workflows and locate the affected CLI entry points.",
+      "baseline_files": [
+        "src/cli.rs",
+        "src/codegraph/hooks.rs",
+        "src/codegraph/merge.rs",
+        "src/merge.rs"
+      ],
+      "tool": "kg_diff_impact",
+      "arguments": {
+        "paths": [
+          "src/codegraph/hooks.rs",
+          "src/codegraph/merge.rs"
+        ],
+        "depth": 1,
+        "max_nodes": 1000,
+        "token_budget": 196608
+      },
+      "graph_checks": [
+        "src/codegraph/hooks.rs",
+        "src/codegraph/merge.rs",
+        "src/merge.rs:130",
+        "src/merge.rs:499"
+      ],
+      "graph_followups": [
+        [
+          "src/cli.rs",
+          81,
+          94
+        ],
+        [
+          "src/merge.rs",
+          230,
+          238
+        ],
+        [
+          "src/merge.rs",
+          499,
+          536
+        ]
+      ],
+      "facts": [
+        "Merge {",
+        "abort: bool",
+        "on_merge_applied(",
+        "on_merge_abort(",
+        "fn merge_abort("
+      ],
+      "provenance": "explicit reconstruction; original manifest unavailable"
+    }
+  ]
+}
