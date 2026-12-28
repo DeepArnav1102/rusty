@@ -22,7 +22,7 @@ CLI output only.
   defaults. Text is sent once. The named relationship views reject `format`
   and `cursor` rather than silently dropping details from a paged request.
   Use the detailed reports for large result sets, URIs and per-root evidence.
-  [Arguments and examples](../README.md#concise-mcp-views).
+  [Arguments and examples](../kg/src/mcp/README.md#concise-mcp-views).
 
 ## 1. CLI: same answers, less time
 
