@@ -1,22 +1,22 @@
 # kg — code knowledge graph engine
 
-`kg` is an embedded, zero-daemon code intelligence engine. It parses Rust,
-Python, TypeScript, and Go repositories into a deterministic knowledge graph and
-answers structural questions without a language server, database daemon, or
-network listener.
+`kg` is an embedded, zero-daemon code intelligence engine. It parses **Rust**,
+**Python**, **TypeScript/TSX**, and **Go** repositories with Tree-sitter into a
+deterministic knowledge graph stored in `redb`, answering structural questions
+without a language server, database daemon, or network listener.
 
-- **One binary.** Index, update, query, export, and serve MCP from `kg`.
-- **Incremental.** A content-hash gate makes unchanged files a no-op.
-- **Atomic.** Every file update is one `redb` transaction.
+- **One binary or embedded library.** Index, update, query, export, and serve MCP from `kg` or via `rusty graph`.
+- **Incremental.** Content-hash gating makes unchanged files a no-op.
+- **Atomic.** Every file update is a single `redb` transaction.
 - **Read-only queries.** Query and MCP paths never mutate the graph.
-- **Bounded.** Every traversal has depth, node, and output caps.
+- **Bounded.** Every traversal enforces depth, node, read-budget, and output caps.
 
 ## Install
 
 ### From source
 
-Rust 1.88 or newer, Cargo and a C compiler are required. From the Rusty
-repository root (the directory containing `kg/`):
+Rust 1.88 or newer, Cargo, and a C compiler are required (for Tree-sitter grammars).
+From the Rusty repository root (the directory containing `kg/`):
 
 ```bash
 cargo install --path kg --locked
@@ -62,48 +62,37 @@ Use `kg mcp` to serve newline-delimited JSON-RPC on stdio.
 The default store is `.kg/` inside the repository. Use `--store-dir` to place it
 elsewhere (for example `.rusty/kg`).
 
-MCP supports the same opt-in navigation views: `view: "inventory"` for
-overview, `view: "brief"` or `field` for symbols, and `view: "named"` for
-callers, neighborhoods, call chains and impact. `tests: "locations"` enables
-snapshot-bound caller expansion, and `additional` supplies extra impact roots.
-Use `if_state` only with a retained response. See the
-[argument examples](../README.md#concise-mcp-views) and
-[measured tradeoffs](../md/PHASE_GRAPH_5_DECISIONS.md).
+## Graph Schema
 
-`query overview --view inventory` reports indexed files per language and likely
-executable entrypoints. It reads live Cargo manifests and indexed call records
-to distinguish Rust binaries and their library dispatchers from helpers.
-Use `--max-entries 1..200` (default 50) and follow `--offset` or JSON `next_offset`
-for further pages. The full overview remains the default.
+Source code is modeled as typed nodes and directed edges addressed by deterministic `sym://` URIs:
 
-`query symbol NAME` prints one `file:line:signature` record. Choose `--field uri`,
-`--field span` or `--field doc` for a single detail. On ambiguity, use a qualified
-name or retry with `--pick '<URI>'` from the error. Both focused queries support
-`--format compact` (default), `llm` and `json`. JSON without a field includes the
-complete symbol. These commands also work under `rusty graph query`.
+- **Node kinds (`model/node.rs`):**
+  - *Structural:* `Repository`, `Directory`, `File`, `Module`
+  - *Types:* `Class`, `Struct`, `Enum`, `EnumVariant`, `Interface`, `Trait`, `TypeAlias`
+  - *Executable:* `Function`, `Method`, `Constructor`, `Closure`, `Macro`
+  - *Variables & attributes:* `Field`, `Property`, `GlobalVariable`, `Constant`
+- **Edge kinds (`model/edge.rs`):**
+  - *Structural:* `CONTAINS`, `MEMBER_OF`
+  - *Invocation:* `CALLS`, `INSTANTIATES`
+  - *Data access:* `READS`, `WRITES`
+  - *Type relations:* `IMPLEMENTS`, `EXTENDS`, `RETURNS_TYPE`, `ACCEPTS_TYPE`, `TYPED_AS`
+  - *Dependencies & history:* `IMPORTS`, `RE_EXPORTS`, `DEPENDS_ON`, `CO_CHANGED_WITH`
 
-`query callers NAME` lists one-hop `CALLS` sources, grouped by file with
-declaration lines and qualified names. For `neighborhood`, `callchain` and
-`impact`, use `--view named` instead of `--format` for concise text. Branches
-and cycles retain individual directed edges. Multiple shortest paths are
-numbered. `[truncated]` indicates a partial result.
+Queries accept a full `sym://` URI, a qualified name (`Linker::link`), or a unique short name (`link`). Ambiguities fail explicitly with candidates so callers can disambiguate with `--pick '<URI>'` or `--all`.
 
-For test navigation, use `kg query callers NAME --tests locations`. Rust
-`#[test]` functions and helpers in `#[cfg(test)]` scopes can be shown as
-`file:line,line,…`. Other callers retain their names. Copy the snapshot from
-the heading into `kg query callers NAME --snapshot "$SNAPSHOT" --expand FILE:LINE`.
-Repeat `--expand` for more than one declaration. Refresh the list after an
-index update. Run `kg index` once on older stores to collect this evidence.
-Use the default `--tests named` when every name matters. See the
-[Phase 4 decision record](../md/PHASE_GRAPH_4_DECISIONS.md).
+## Querying & Exporting
 
-`query impact NAME [NAME ...]` accepts unique names, qualified names or URIs.
-It merges dependents across roots, preferring direct membership. All roots
-share `--max-nodes`; `--pick` and `--all` apply only to a single input. Add
-`--risk` to the named view for risk and reasons. The full multi-root JSON
-`report.attribution` maps dependent URIs to zero-based root indices and
-shortest hop counts. Library equivalents are `QueryEngine::direct_callers`
-and `QueryEngine::blast_radius_many`.
+All query commands are read-only. Most support `--format compact|llm|json|mermaid|dot|markdown` (and `neighborhood`, `impact`, and `callchain` also offer `--view named` for concise path/location output; `[truncated]` denotes a capped result).
+
+- **`query overview`**: Summarizes languages, modules, core types, and entrypoints (default Markdown; module cap 20, hard cap 200). `--view inventory` returns indexed file counts and Cargo/executable entrypoints with `--max-entries` (1–200) and `--offset` pagination.
+- **`query symbol NAME`**: Prints `file:line:signature`. Choose `--field uri|span|doc` for a single field or `--format json` for the full record.
+- **`query callers NAME`**: Lists one-hop `CALLS` definitions grouped by file. Use `--tests locations` to collapse Rust `#[test]` / `#[cfg(test)]` callers into `file:line,...` with a `--snapshot` token for selective `--expand FILE:LINE` follow-ups.
+- **`query neighborhood NAME`**: Explores `--depth` (default `2`, max `5`), `--direction both|callers|callees`, `--edges <kinds>`, `--max-nodes` (default `200`).
+- **`query impact NAME [NAME ...]`**: Reverse blast-radius traversal reporting direct/transitive dependents, affected files, and explainable risk (`--risk`, `--include-structural`). Multiple positional symbols run one merged traversal.
+- **`query callchain --from A --to B`**: Finds shortest call paths (`--max-depth` default `8`, max `32`; `--max-paths` default `1`, max `5`).
+- **`export`**: Exports the graph as `json` (default), `dot`, `mermaid`, `markdown`, or `compact`, optionally filtered by `--edges`, `--max-nodes`, and `--max-edges`.
+
+For MCP tool schemas, protocol eras, client configs, and concise view arguments, see [the MCP server guide](src/mcp/README.md). See also the [Phase 4](../md/PHASE_GRAPH_4_DECISIONS.md) and [Phase 5](../md/PHASE_GRAPH_5_DECISIONS.md) decision records.
 
 ## Embedding
 
@@ -167,11 +156,27 @@ is idempotent and rejects symlinked store directories.
 | `kg remove <file>...` | Remove a file's subgraph |
 | `kg status --stats` | Show store status and counts |
 | `kg hook` | Apply VCS changes from a git/rusty hook |
-| `kg query …` | Neighborhood, impact, overview, callchain |
+| `kg query …` | Symbol, callers, neighborhood, impact, overview, callchain |
 | `kg export` | JSON, DOT, Mermaid, Markdown, or compact |
-| `kg mcp` | Read-only MCP server on stdio |
+| `kg mcp` | Read-only MCP server on stdio — see [`src/mcp/README.md`](src/mcp/README.md) |
 
 Add `--verbose` (or `RUST_LOG=debug`) for tracing on stderr.
+
+## Crate Architecture
+
+| Path | Responsibility |
+|---|---|
+| `src/model/` | Nodes, edges, spans, and deterministic `SymbolUri` parsing/generation |
+| `src/parser/` + `queries/` | Tree-sitter adapters and `.scm` queries for Rust, Python, TypeScript/TSX, and Go |
+| `src/resolver/` | Cross-file symbol linking, scope chains, and call-site heuristics |
+| `src/graph/` | Bounded in-memory `petgraph` representation (`MemoryGraph`) |
+| `src/persistence/` | Versioned `bincode`/`KGZ1` record codecs and size bounds |
+| `src/storage/` | `redb` store, file/edge indices, schema v3 migrations, transactions |
+| `src/engine/` | Incremental indexer, invalidator, VCS hook runner, advisory locking, inventory |
+| `src/query/` | Read-only traversals, streaming export, `compact`/`llm`/`json`/`mermaid`/`dot`/`markdown` serializers |
+| [`src/mcp/`](src/mcp/README.md) | Dual-era JSON-RPC 2.0 stdio MCP server and tool handlers |
+| [`fuzz/`](fuzz/README.md) | Optional nightly `cargo-fuzz` targets (`codec`, `uri`, `mcp_framing`) |
+| `benches/`, `examples/`, `tests/` | Criterion benchmarks, phase examples, crash/property/regression tests |
 
 ## Development
 
@@ -188,8 +193,8 @@ cargo run --locked --release --example phase8_memory
 ```
 
 Property tests run with the normal test suite. Optional nightly fuzz targets
-live in `fuzz/`; see `fuzz/README.md`.
+live in `fuzz/`; see [`fuzz/README.md`](fuzz/README.md).
 
 ## License
 
-MIT OR Apache-2.0.
+MIT OR Apache-2.0. See [`LICENSE-MIT`](LICENSE-MIT) and [`LICENSE-APACHE`](LICENSE-APACHE).
