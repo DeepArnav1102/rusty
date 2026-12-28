@@ -43,4 +43,4 @@ This module implements `rusty diff`: revision and tree resolution, ignore-aware 
 
 Definition changes are parsed directly from the compared file bytes. Caller impact is attached when a fresh committed graph matches the old tree hash, and `@@` hunk headers include the owning definition name. In `--json` output, semantic annotations appear under `files[].semantic`.
 
-See [the diff manual testing guide](../../md/RUSTY_DIFF_MANUAL_TESTING.md) and [Phase 3 decisions](../../md/PHASE_3_DECISIONS.md) for contract checks and edge-case tests.
+See [the diff manual testing guide](DIFF_MANUAL_TESTING.md) for contract checks and edge-case tests.
