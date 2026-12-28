@@ -473,6 +473,8 @@ Each shortcut below works with **one or two dashes**: `-f`, `--f`, and `--force`
 | `graph query neighborhood` | `D` → `--direction`, `e` → `--edges` |
 | `graph query impact` | `s` → `--include-structural` |
 | `graph query overview` | `m` → `--max-modules`, `f` → `--format` |
+| `graph query symbol` | `p` → `--pick`, `f` → `--format` |
+| `graph query callers` | `p` → `--pick`, `n` → `--max-nodes` |
 | `graph query callchain` | `F` → `--from`, `t` → `--to`, `d` → `--max-depth`, `p` → `--max-paths`, `f` → `--format` |
 
 ### Repository setup and inspection
@@ -860,7 +862,48 @@ Each finding carries a risk level. `warn` prints the report and proceeds; `stric
 
 ### Querying
 
-All query subcommands are read-only and accept `--format compact|json|mermaid|dot|markdown` where meaningful.
+All query subcommands are read-only and accept `--format compact|llm|json|mermaid|dot|markdown` where meaningful.
+
+#### `symbol`
+
+```bash
+rusty graph query symbol create_commit
+rusty graph query symbol create_commit --field doc
+rusty graph query symbol create_commit --format json
+rusty graph query symbol run_status
+```
+
+The default prints `file:line:signature` once, falling back to the qualified name
+if no signature was indexed. Use `--field uri`, `--field span` or `--field doc`
+for one detail. JSON returns the complete symbol unless a field is selected.
+Ambiguous lookups fail and list candidates. Pass a quoted `sym://…` URI as the
+argument or retry with `--pick '<URI>'`. Use `neighborhood` for relationships.
+
+#### `callers`
+
+```bash
+rusty graph query callers create_commit
+rusty graph query callers create_commit --max-nodes 100
+rusty graph query callers create_commit --tests locations
+# Copy the snapshot and a test declaration from that response:
+rusty graph query callers create_commit --snapshot "$SNAPSHOT" --expand src/codegraph/hooks.rs:738
+```
+
+Lists direct calling definitions as `file:line qualified_name,…`. Repeated
+calls from the same definition count once. Only incoming `CALLS` edges qualify;
+use `impact` for broader dependencies. The node budget includes the root.
+Use a qualified name, exact URI or `--pick` for ambiguous targets.
+For calls inside Rust macros such as `assert_eq!`, check source too: the
+index can miss calls inside macro token trees.
+
+Use `--tests locations` when you need to navigate to tests without reading
+every test name. The `tests (locations only)` section includes a snapshot
+and groups declaration lines by file. Repeat `--expand FILE:LINE` to request
+several names at once. Use the same target and snapshot; after an index change,
+request a fresh list. The default (`--tests named`) is cheaper if you need
+all names. Uncertain or same-line callers stay named. Rebuild older indexes
+with `rusty graph index` to populate test evidence. See the
+[Phase 4 results and tradeoffs](md/PHASE_GRAPH_4_DECISIONS.md).
 
 #### `neighborhood`
 
@@ -871,6 +914,7 @@ rusty graph query neighborhood hello --edges calls,imports --max-nodes 100
 rusty graph query neighborhood hello --format json
 rusty graph query neighborhood hello --pick 'file:///repo/src/lib.rs#hello'
 rusty graph query neighborhood hello --all
+rusty graph query neighborhood validate_worktree_path --depth 2 --direction callees --edges calls --view named
 ```
 
 | Flag | Default | Meaning |
@@ -882,6 +926,7 @@ rusty graph query neighborhood hello --all
 | `--format` | `compact` | Output format. |
 | `--pick <uri>` | — | Use an exact URI. |
 | `--all` | false | Union every match. |
+| `--view named` | off | Inline a linear outgoing call path; otherwise show roots and directed edges. |
 
 #### `impact`
 
@@ -890,27 +935,53 @@ rusty graph query impact hello
 rusty graph query impact hello --depth 4 --max-nodes 300
 rusty graph query impact hello --include-structural
 rusty graph query impact hello --format markdown
+rusty graph query impact load_text_lines --depth 2 --view named --risk
+rusty graph query impact load_text_lines normalize_ws --depth 2 --view named
+rusty graph query impact load_text_lines normalize_ws --depth 2 --format json
 ```
 
 Impact reports direct and transitive dependents, affected files, and an explainable risk level. Defaults come from `kg.max_impact_depth` and `kg.max_impact_nodes`. `--include-structural` adds containment edges to the reverse traversal.
+
+Pass multiple positional symbols for a single merged traversal. Every name
+must resolve uniquely; `--pick` and `--all` are single-target options. The
+merged view lists a dependent once, preferring direct membership. Use
+`--view named` for file groups and `--risk` to add the reasons. Multi-root JSON
+includes `report.attribution` keyed by dependent URI, mapping zero-based
+`report.roots` indices to hop counts when dependents are present.
 
 #### `overview`
 
 ```bash
 rusty graph query overview
 rusty graph query overview --max-modules 50 --format json
+rusty graph query overview --view inventory
+rusty graph query overview --view inventory --max-entries 10 --offset 10 --format json
 ```
 
 Summarizes languages, modules, core types, and entrypoints. The default format is Markdown; the module cap defaults to 20 and is hard-capped at 200.
+
+`--view inventory` returns indexed file counts by language and likely executable
+entrypoints, including direct calls from Rust binaries into their package library.
+It reads the current Cargo manifests alongside indexed symbols and calls. Pages
+default to 50 entries (1–200); follow the printed `--offset` or JSON `next_offset`.
+Both inventory and `symbol` accept `compact` (default), `llm` and `json`.
+See the [controlled CLI comparison](benchmarks/kg_tokens/README.md#controlled-cli-comparison)
+for the measurements and limitations.
 
 #### `callchain`
 
 ```bash
 rusty graph query callchain --from load --to save
 rusty graph query callchain --from load --to save --max-depth 12 --max-paths 3
+rusty graph query callchain --from run_diff --to similarity_ratio --view named
 ```
 
 Finds shortest call paths. Defaults: depth 8 (hard cap 32), one path (hard cap 5).
+
+For neighborhood, impact and callchain, choose `--view named` **instead of**
+`--format` for concise text with qualified names and definition lines. A
+`[truncated]` marker means the answer is partial. See the
+[Phase 2–3 measurements and examples](md/PHASE_GRAPH_2_3_DECISIONS.md).
 
 ### Exporting
 
@@ -954,6 +1025,7 @@ Era selection is per process:
 - A request carrying modern `params._meta` (`io.modelcontextprotocol/protocolVersion`) is served in modern mode.
 - A request without modern `_meta` is served in legacy mode; `initialize` starts the legacy handshake.
 - Once `initialize` succeeds, the process stays legacy-only; mixing modern metadata afterward is rejected.
+- Ordinary session and progress metadata on an initialized legacy call are accepted. They do not renegotiate the protocol.
 - `ping` is always allowed.
 
 Protocol errors use standard JSON-RPC codes plus `-32022 UnsupportedProtocolVersionError` with `data.supported`.
@@ -979,11 +1051,55 @@ Protocol errors use standard JSON-RPC codes plus `-32022 UnsupportedProtocolVers
 - `token_budget`: approximate payload budget at four bytes per token; default 4,096 tokens. Smaller pages are tried before returning a byte-limit notice.
 - `if_state`: replay the `state` from a previous result with the **same tool and arguments**, including cursor and format. Changing arguments, graph identity or freshness prevents an `unchanged` response.
 
-For `kg_query_neighborhood` and `kg_blast_radius`, pass `next_cursor` back as `cursor` until it is absent. The server reruns a deterministic bounded query on each call. Restart pagination if the graph changes. `graph_truncated: true` in JSON means the traversal hit its cap; a final page can be truncated without a continuation. Neighborhood edges can reference nodes from earlier pages. Impact files are page-local; risk covers the traversal.
+For detailed `kg_query_neighborhood` and `kg_blast_radius` reports, pass `next_cursor` back as `cursor` until it is absent. The server reruns a deterministic bounded query on each call. Restart pagination if the graph changes. `graph_truncated: true` in JSON means the traversal hit its cap; a final page can be truncated without a continuation. Neighborhood edges can reference nodes from earlier pages. Impact files are page-local; risk covers the traversal.
 
 Tool schemas reject unknown properties. `kg_diff_impact.paths` accepts repository-relative paths for lookup in the graph's file index.
 
+### Concise MCP views
+
+Choose one of these argument objects for navigation. These opt-in calls
+return text once. Omit `format` and `cursor`; use the detailed reports
+above for structured output or pagination through a large graph.
+
+| Tool | Example arguments |
+|---|---|
+| `kg_get_overview` | `{"view":"inventory","max_entries":50,"offset":0}` |
+| `kg_get_symbol` | `{"symbol":"create_commit","view":"brief"}` or `{"symbol":"create_commit","field":"span"}` |
+| `kg_find_callers` | `{"symbol":"create_commit","view":"named","tests":"locations"}` |
+| `kg_find_callers` | `{"symbol":"create_commit","snapshot":"<copied digits>","expand":["src/codegraph/hooks.rs:738"]}` |
+| `kg_query_neighborhood` | `{"symbol":"validate_worktree_path","view":"named","edges":"calls","direction":"callees","depth":2}` |
+| `kg_callchain` | `{"from":"run_diff","to":"similarity_ratio","view":"named"}` |
+| `kg_blast_radius` | `{"symbol":"load_text_lines","additional":["normalize_ws"],"depth":2,"view":"named","risk":true}` |
+
+`field` also accepts `uri` and `doc`. Omit `tests` in the named caller view
+for every name. Copy the caller `snapshot` exactly, including any leading zeroes.
+It selects missing names; it is distinct from the `state` on the first line.
+Send `if_state` **only when you still have the exact prior answer**.
+`unchanged` means reuse it, not that the worktree is fresh. Honor `stale=true`
+and `[truncated]`. For inventory, follow the printed `offset` for more entries.
+For a known symbol, start with `view: "brief"` rather than requesting a
+repository overview first. In the [Phase 5 measurements](md/PHASE_GRAPH_5_DECISIONS.md),
+cold MCP replies fell from 2,785 to 901 tokens (67.6% fewer). In a separate
+OpenCode trial, the 15 equally successful pairs used 43.2% more uncached
+input with graph tools enabled. Profile the Rusty CLI with
+`RUSTY_GRAPH_TIMINGS=1 rusty graph query symbol create_commit` (JSON on stderr).
+
 ### Client configuration
+
+OpenCode V2 example (`opencode.jsonc`, with the newly built `rusty` on `PATH`):
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "rusty": {"type":"local","command":["rusty","graph","mcp"],"protocol":"legacy","codemode":false}
+    }
+  }
+}
+```
+
+To verify a connection, invoke `rusty_kg_get_symbol` with a known indexed
+symbol and `view: "brief"`. A connected status alone does not exercise the call.
 
 For an MCP client that launches stdio servers, use the Rusty entry point for a Rusty-managed repository:
 

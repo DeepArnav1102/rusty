@@ -15,6 +15,8 @@ use super::typescript::TypeScriptAdapter;
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawExtractedFile {
     pub nodes: Vec<CodeEntityNode>,
+    /// Callable URIs with positive syntactic evidence of test-only scope.
+    pub test_uris: Vec<String>,
     pub local_edges: Vec<CodeEdge>,
     pub pending_calls: Vec<PendingCallSite>,
     pub imports: Vec<ImportRecord>,
@@ -25,6 +27,7 @@ impl RawExtractedFile {
     pub fn new() -> Self {
         Self {
             nodes: Vec::new(),
+            test_uris: Vec::new(),
             local_edges: Vec::new(),
             pending_calls: Vec::new(),
             imports: Vec::new(),
@@ -100,6 +103,22 @@ pub struct LanguageRegistry {
 }
 
 impl LanguageRegistry {
+    /// Read-only queries need the extension map, not compiled Tree-sitter queries.
+    pub(crate) fn language_for_path(path: &str) -> Option<&'static str> {
+        let ext = std::path::Path::new(path)
+            .extension()?
+            .to_str()?
+            .to_ascii_lowercase();
+        [
+            ("rust", super::rust::EXTENSIONS),
+            ("python", super::python::EXTENSIONS),
+            ("typescript", super::typescript::EXTENSIONS),
+            ("go", super::go::EXTENSIONS),
+        ]
+        .into_iter()
+        .find_map(|(name, extensions)| extensions.contains(&ext.as_str()).then_some(name))
+    }
+
     /// Build the default registry (Rust, Python, TypeScript/TSX, Go).
     pub fn new() -> Result<Self, ParserError> {
         Ok(Self {

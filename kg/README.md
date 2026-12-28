@@ -42,9 +42,18 @@ kg index
 kg status --stats
 
 kg query overview
+kg query overview --view inventory
+kg query symbol save
+kg query symbol save --field uri
+kg query symbol save --format json
+kg query callers save
 kg query neighborhood save --depth 2
+kg query neighborhood main --direction callees --edges calls --view named
 kg query impact save --depth 8
+kg query impact save load --view named --risk
+kg query impact save load --format json
 kg query callchain --from main --to save
+kg query callchain --from main --to save --view named
 
 kg export --format json > graph.json
 ```
@@ -52,6 +61,49 @@ kg export --format json > graph.json
 Use `kg mcp` to serve newline-delimited JSON-RPC on stdio.
 The default store is `.kg/` inside the repository. Use `--store-dir` to place it
 elsewhere (for example `.rusty/kg`).
+
+MCP supports the same opt-in navigation views: `view: "inventory"` for
+overview, `view: "brief"` or `field` for symbols, and `view: "named"` for
+callers, neighborhoods, call chains and impact. `tests: "locations"` enables
+snapshot-bound caller expansion, and `additional` supplies extra impact roots.
+Use `if_state` only with a retained response. See the
+[argument examples](../README.md#concise-mcp-views) and
+[measured tradeoffs](../md/PHASE_GRAPH_5_DECISIONS.md).
+
+`query overview --view inventory` reports indexed files per language and likely
+executable entrypoints. It reads live Cargo manifests and indexed call records
+to distinguish Rust binaries and their library dispatchers from helpers.
+Use `--max-entries 1..200` (default 50) and follow `--offset` or JSON `next_offset`
+for further pages. The full overview remains the default.
+
+`query symbol NAME` prints one `file:line:signature` record. Choose `--field uri`,
+`--field span` or `--field doc` for a single detail. On ambiguity, use a qualified
+name or retry with `--pick '<URI>'` from the error. Both focused queries support
+`--format compact` (default), `llm` and `json`. JSON without a field includes the
+complete symbol. These commands also work under `rusty graph query`.
+
+`query callers NAME` lists one-hop `CALLS` sources, grouped by file with
+declaration lines and qualified names. For `neighborhood`, `callchain` and
+`impact`, use `--view named` instead of `--format` for concise text. Branches
+and cycles retain individual directed edges. Multiple shortest paths are
+numbered. `[truncated]` indicates a partial result.
+
+For test navigation, use `kg query callers NAME --tests locations`. Rust
+`#[test]` functions and helpers in `#[cfg(test)]` scopes can be shown as
+`file:line,line,…`. Other callers retain their names. Copy the snapshot from
+the heading into `kg query callers NAME --snapshot "$SNAPSHOT" --expand FILE:LINE`.
+Repeat `--expand` for more than one declaration. Refresh the list after an
+index update. Run `kg index` once on older stores to collect this evidence.
+Use the default `--tests named` when every name matters. See the
+[Phase 4 decision record](../md/PHASE_GRAPH_4_DECISIONS.md).
+
+`query impact NAME [NAME ...]` accepts unique names, qualified names or URIs.
+It merges dependents across roots, preferring direct membership. All roots
+share `--max-nodes`; `--pick` and `--all` apply only to a single input. Add
+`--risk` to the named view for risk and reasons. The full multi-root JSON
+`report.attribution` maps dependent URIs to zero-based root indices and
+shortest hop counts. Library equivalents are `QueryEngine::direct_callers`
+and `QueryEngine::blast_radius_many`.
 
 ## Embedding
 

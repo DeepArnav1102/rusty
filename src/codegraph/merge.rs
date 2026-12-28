@@ -878,6 +878,7 @@ mod tests {
         BlastRadiusReport {
             root: symbol_ref(root, file),
             roots: vec![symbol_ref(root, file)],
+            attribution: Default::default(),
             direct_callers: callers,
             transitive_dependents: Vec::new(),
             impacted_files: vec![file.to_string()],
