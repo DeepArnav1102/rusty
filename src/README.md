@@ -202,4 +202,4 @@ Credentials are stored at `~/.rusty/credentials.json` (`0600` on Unix) and sent 
 1. Add a variant to `Commands` in `src/cli.rs`.
 2. Implement the module and handler in `src/`.
 3. Dispatch it in `src/lib.rs` so both `rusty` and `rty` support it.
-4. Add unit/integration tests and update the relevant folder `README.md` (and `md/` guides if behavior or schemas change).
+4. Add unit/integration tests and update the relevant folder `README.md` if behavior or schemas change.

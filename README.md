@@ -212,7 +212,6 @@ Technical specifications, internal architectures, protocol contracts, and benchm
 | [`tests/`](tests/README.md) | Unit, integration, upgrade, and example-verification test guides |
 | [`benchmarks/`](benchmarks/README.md) | `rusty diff` vs. `git diff` and `kg` token/latency benchmark suites (see also [`BENCHMARK.md`](BENCHMARK.md)) |
 | [`scripts/`](scripts/README.md) | CI documentation checks (`check_examples.py`) and upgrade checks (`check_upgrade.py`) |
-| [`md/`](md/README.md) | Architecture Decision Records (ADRs), codebase audit, and manual testing guides |
 | [`SECURITY_PATCHES.md`](SECURITY_PATCHES.md) | Security patch ledger, logging rules, and verified patch history |
 | [`FEATURE_LOG.md`](FEATURE_LOG.md) | Feature changelog ledger, logging rules, and implemented enhancements |
 | [`RELEASE.md`](RELEASE.md) | Compatibility contracts, release gates, and distribution policy |

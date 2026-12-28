@@ -15,7 +15,7 @@ target/
 *.swp
 
 # Publish the readmes, release policy, audit and implementation records.
-# Local working notes and generated reports stay private to each checkout.
+# Local working notes, private reports, and /md/ stay local to each checkout.
 *.md
 !README.md
 !/BENCHMARK.md
@@ -23,14 +23,8 @@ target/
 !/SECURITY_PATCHES.md
 !/FEATURE_LOG.md
 !/kg/CHANGELOG.md
-/md/*
-!/md/README.md
-!/md/audit.md
-!/md/COMMANDS_AUDIT_AND_ROADMAP.md
-!/md/PHASE_*_DECISIONS.md
-!/md/SLIDE_DIRECT_COMPARISON.md
-!/md/ALL_TOOLS_BENCHMARK.md
-!/md/RUSTY_DIFF_MANUAL_TESTING.md
+!/src/diff/DIFF_MANUAL_TESTING.md
+/md/
 
 # Generated Python files
 __pycache__/

@@ -92,7 +92,7 @@ All query commands are read-only. Most support `--format compact|llm|json|mermai
 - **`query callchain --from A --to B`**: Finds shortest call paths (`--max-depth` default `8`, max `32`; `--max-paths` default `1`, max `5`).
 - **`export`**: Exports the graph as `json` (default), `dot`, `mermaid`, `markdown`, or `compact`, optionally filtered by `--edges`, `--max-nodes`, and `--max-edges`.
 
-For MCP tool schemas, protocol eras, client configs, and concise view arguments, see [the MCP server guide](src/mcp/README.md). See also the [Phase 4](../md/PHASE_GRAPH_4_DECISIONS.md) and [Phase 5](../md/PHASE_GRAPH_5_DECISIONS.md) decision records.
+For MCP tool schemas, protocol eras, client configs, and concise view arguments, see [the MCP server guide](src/mcp/README.md).
 
 ## Embedding
 

@@ -63,7 +63,7 @@ def main():
         names = {node["name"] for node in export["report"]["nodes"]}
         if export["schema_version"] != 1 or not {"save", "load", "main"} <= names:
             raise ValueError("KG quick start did not export the documented call chain")
-        guide = "md/RUSTY_DIFF_MANUAL_TESTING.md"
+        guide = "src/diff/DIFF_MANUAL_TESTING.md"
         run(guide, "### 1.3 Create the fixture repository")
         run(guide, "## 11. JSON contract checks", root / "diff-lab")
 

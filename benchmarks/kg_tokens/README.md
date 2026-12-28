@@ -14,15 +14,14 @@ All seven answers matched.
 
 [Phase 2–3 named run](results/cli_phase_2_3.json): **1,278 → 859 → 575 graph
 tokens**, versus 4,518 raw and 575 filtered. This stricter run checks qualified
-names and every path location. See [why the baselines differ](../../md/PHASE_GRAPH_2_3_DECISIONS.md).
+names and every path location.
 
 [Phase 4 navigation run](results/cli_phase_4.json): **575 → 373 + 36 = 409**
 tokens with a two-name follow-up. That saves 28.9% versus Phase 3 and 90.8%
 versus 4,434 raw tokens. The matched filtered control used 395. Full named
-answers still cost 575. See [the decision record](../../md/PHASE_GRAPH_4_DECISIONS.md)
-for the latency cost and when to choose each view.
+answers still cost 575.
 
-[Phase 5](../../md/PHASE_GRAPH_5_DECISIONS.md) measures the
+Phase 5 measures the
 [profiled CLI](results/cli_phase_5.json), [MCP and held-out cases](results/mcp_phase_5.json)
 and [live OpenCode trials](results/agents_phase_5.json) independently. It uses
 a new, pinned [eight-task manifest](navigation_v1.json), separate from the slide.
@@ -144,9 +143,7 @@ Every command in an answer is charged, including continuation pages. A failed
 command, unstable response, incomplete answer or baseline drift aborts scoring;
 inspect the partial JSON before rerunning. The old overview's truncation is
 acceptable only because all required entries are visible. No manual repair or
-unrecorded follow-up is part of a passing run. See the
-[Phase 0 and 1 decision record](../../md/PHASE_GRAPH_0_1_DECISIONS.md)
-for the measured comparison and interpretation.
+unrecorded follow-up is part of a passing run.
 
 ## Reproduce Phase 5
 
@@ -232,7 +229,7 @@ scoring and leaves prior completed pairs for diagnosis.
 
 ## Direct slide comparison
 
-The [direct comparison report](../../md/SLIDE_DIRECT_COMPARISON.md) replays the
+The direct comparison benchmark replays the
 screenshot's eight rows against the historical standalone `kg` server at
 `70caadaf642ea77738d54d700e380db92dfffa95` and the Phase 5 `rusty graph mcp`
 server. It uses the five recoverable rows from `tasks.json` plus three
@@ -266,8 +263,7 @@ see the report for the charge breakdown and limitations.
 
 ## All-tools LLM / Compact / no-KG benchmark
 
-The current-tree all-tools run in
-[`md/ALL_TOOLS_BENCHMARK.md`](../../md/ALL_TOOLS_BENCHMARK.md) covers every
+The current-tree all-tools run covers every
 MCP tool and `rusty graph query` command (plus CLI-only export) in three
 arms: full answer-bearing source files, KG Compact, and KG LLM. It records
 real CLI stdout and MCP stdio responses with `tiktoken==0.14.0` `o200k_base`

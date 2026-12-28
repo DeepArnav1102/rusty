@@ -29,4 +29,4 @@ rusty graph bench --files 1000 --functions 3 --iterations 5 --warmup 2
 rusty graph bench --repo . --iterations 20 --warmup 5 --json > repo-bench.json
 ```
 
-See also the root [`../BENCHMARK.md`](../BENCHMARK.md) summary and [`../PERFORMANCE_NEXT_STEPS.md`](../PERFORMANCE_NEXT_STEPS.md).
+See also the root [`../BENCHMARK.md`](../BENCHMARK.md) summary.
