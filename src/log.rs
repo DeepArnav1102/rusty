@@ -1,5 +1,6 @@
 use anyhow::Result;
 use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
@@ -34,7 +35,24 @@ pub struct FileChange {
     pub new_hash: Option<String>,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct LogOptions {
+    pub max_count: Option<usize>,
+    pub oneline: bool,
+    pub all: bool,
+    pub rev: Option<String>,
+}
+
+#[allow(dead_code)]
 pub fn show_log(repo_path: &Path) -> Result<()> {
+    show_log_with_options(repo_path, LogOptions::default())
+}
+
+pub fn show_log_with_options(repo_path: &Path, options: LogOptions) -> Result<()> {
+    if options.all || options.oneline || options.max_count.is_some() || options.rev.is_some() {
+        return show_non_interactive_log(repo_path, options);
+    }
+
     let start_hash = match get_head_commit(repo_path)? {
         Some(hash) => hash,
         None => {
@@ -119,6 +137,151 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn show_non_interactive_log(repo_path: &Path, options: LogOptions) -> Result<()> {
+    let mut seeds = Vec::new();
+    if options.all {
+        for prefix in ["refs/heads", "refs/tags", "refs/remotes"] {
+            let dir = crate::path_check::safe_join(repo_path, prefix)?;
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut names = Vec::new();
+            crate::branch::collect_branch_files(&dir, &dir, &mut names)?;
+            names.sort();
+            for name in names {
+                let p = crate::path_check::safe_join(&dir, &name)?;
+                if let Ok(raw) = fs::read_to_string(p) {
+                    let h = raw.trim().to_string();
+                    if crate::path_check::validate_object_hash(&h).is_ok() {
+                        seeds.push(h);
+                    }
+                }
+            }
+        }
+        if let Some(head) = get_head_commit(repo_path)? {
+            seeds.push(head);
+        }
+    } else if let Some(ref rev) = options.rev {
+        seeds.push(crate::state::revision::resolve_revision(repo_path, rev)?.commit_id);
+    } else if let Some(head) = get_head_commit(repo_path)? {
+        seeds.push(head);
+    }
+
+    if seeds.is_empty() {
+        println!("No commits yet");
+        return Ok(());
+    }
+
+    let entries = collect_commits_from_seeds(repo_path, &seeds, options.max_count)?;
+    if entries.is_empty() {
+        println!("No commits yet");
+        return Ok(());
+    }
+
+    if options.oneline {
+        for entry in &entries {
+            let subject = entry.commit.message.lines().next().unwrap_or("").trim();
+            println!("{} {}", &entry.hash[..8.min(entry.hash.len())], subject);
+        }
+    } else {
+        print_entries(repo_path, &entries);
+    }
+
+    Ok(())
+}
+
+fn collect_commits_from_seeds(
+    repo_path: &Path,
+    seeds: &[String],
+    limit: Option<usize>,
+) -> Result<Vec<LogEntry>> {
+    let mut queue = VecDeque::new();
+    let mut visited = HashSet::new();
+    let mut results = Vec::new();
+
+    for seed in seeds {
+        queue.push_back(seed.clone());
+    }
+
+    while let Some(current_hash) = queue.pop_front() {
+        if let Some(max) = limit
+            && results.len() >= max
+        {
+            break;
+        }
+        if !visited.insert(current_hash.clone()) {
+            continue;
+        }
+        let commit = get_commit(repo_path, &current_hash)?;
+        for parent in &commit.parents {
+            if !visited.contains(parent) {
+                queue.push_back(parent.clone());
+            }
+        }
+        results.push(LogEntry {
+            hash: current_hash,
+            commit,
+        });
+    }
+
+    Ok(results)
+}
+
+pub fn show_commit(repo_path: &Path, rev_opt: Option<&str>) -> Result<()> {
+    let target_hash = match rev_opt {
+        Some(rev) => crate::state::revision::resolve_revision(repo_path, rev)?.commit_id,
+        None => get_head_commit(repo_path)?.ok_or_else(|| anyhow::anyhow!("No commits yet"))?,
+    };
+    let (commit, meta) = crate::commit::get_commit_details(repo_path, &target_hash)?;
+    println!("commit {}", target_hash);
+    if let Some(author) = meta.author {
+        println!("Author: {}", author);
+    }
+    if let Some(ts) = meta.timestamp {
+        println!("Date:   {} (unix)", ts);
+    }
+    if commit.parents.len() > 1 {
+        println!("Merge:  {}", commit.parents.join(" "));
+    }
+    println!();
+    for line in commit.message.lines() {
+        println!("    {}", line);
+    }
+    println!();
+
+    let empty_tree = if commit.parents.is_empty() {
+        let data = serde_json::to_vec(&crate::tree::Tree {
+            entries: Vec::new(),
+        })?;
+        Some(crate::objects::publish(repo_path, "trees", &data)?)
+    } else {
+        None
+    };
+
+    let from_spec = match commit.parents.first() {
+        Some(parent) => parent.clone(),
+        None => format!("tree:{}", empty_tree.unwrap()),
+    };
+
+    let args = crate::diff::DiffArgs {
+        from: Some(from_spec),
+        to: Some(target_hash),
+        cached: false,
+        pathspec: Vec::new(),
+        algorithm: crate::diff::differ::DiffAlgorithm::Myers,
+        context: 3,
+        find_renames: false,
+        rename_similarity: 50,
+        minimal: false,
+        ignore_whitespace: false,
+        semantic: false,
+        format: crate::diff::renderer::DiffFormat::Unified,
+        color: crate::diff::renderer::ColorChoice::Auto,
+    };
+    crate::diff::run_diff(repo_path, &args, &mut io::stdout())?;
     Ok(())
 }
 

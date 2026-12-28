@@ -1,12 +1,12 @@
 //! In-process knowledge-graph integration.
 //!
 //! The graph is derived state stored under `.rusty/kg`. It is maintained by the
-//! VCS lifecycle hooks and queried from the TUI, never by spawning the `kg`
+//! VCS lifecycle hooks and queried via CLI/MCP commands, never by spawning the `kg`
 //! binary. With `--no-default-features` the `knowledge-graph` feature is off and
 //! every entry point degrades to a clear "unavailable" message.
 //!
 //! This module starts with configuration and the explicit `rusty graph`
-//! diagnostics; the commit/checkout/merge hooks and TUI views build on it.
+//! diagnostics; the commit/checkout/merge hooks build on it.
 
 pub mod config;
 

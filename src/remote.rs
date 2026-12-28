@@ -15,33 +15,298 @@ const WIRE_ENCODING: &str = "base64";
 // ADD REMOTE
 // ============================================================
 
-pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
-    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+fn validate_remote_name(name: &str) -> Result<()> {
+    if name.trim() != name || name.is_empty() {
+        anyhow::bail!("Invalid remote name '{}'", name);
+    }
+    crate::path_check::validate_component(name)
+}
+
+fn load_config_json(repo_path: &Path) -> Result<(std::path::PathBuf, serde_json::Value)> {
     let config_path = crate::path_check::safe_join(repo_path, "config")?;
-
-    let mut config = if config_path.exists() {
+    let config = if config_path.exists() {
         let data = fs::read_to_string(&config_path)?;
-
         if data.trim().is_empty() {
-            json!({
-                "remotes": {}
-            })
+            json!({ "remotes": {} })
         } else {
             serde_json::from_str(&data)?
         }
     } else {
-        json!({
-            "remotes": {}
-        })
+        json!({ "remotes": {} })
     };
+    if !config.is_object() {
+        anyhow::bail!("Invalid .rusty/config: expected JSON object");
+    }
+    Ok((config_path, config))
+}
 
-    config["remotes"][name] = json!(url.trim_end_matches('/'));
+pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
+    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    validate_remote_name(name)?;
+    let clean_url = url.trim().trim_end_matches('/');
+    crate::auth::authenticated_url(clean_url)?;
+
+    let (config_path, mut config) = load_config_json(repo_path)?;
+
+    let root = config
+        .as_object_mut()
+        .context("Invalid .rusty/config: expected JSON object")?;
+    let remotes_entry = root.entry("remotes").or_insert_with(|| json!({}));
+    let remotes = remotes_entry
+        .as_object_mut()
+        .context("Invalid .rusty/config: 'remotes' must be a JSON object")?;
+
+    let previous = remotes
+        .get(name)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    remotes.insert(name.to_string(), json!(clean_url));
 
     let data = serde_json::to_string_pretty(&config)?;
     crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
 
-    println!("Added remote '{}' -> {}", name, url);
+    match previous {
+        Some(old) if old != clean_url => {
+            println!("Updated remote '{}' -> {} (was {})", name, clean_url, old);
+        }
+        Some(_) => {
+            println!("Remote '{}' already points to {}", name, clean_url);
+        }
+        None => {
+            println!("Added remote '{}' -> {}", name, clean_url);
+        }
+    }
 
+    Ok(())
+}
+
+pub fn set_remote_url(repo_path: &Path, name: &str, url: &str) -> Result<()> {
+    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    validate_remote_name(name)?;
+    let clean_url = url.trim().trim_end_matches('/');
+    crate::auth::authenticated_url(clean_url)?;
+
+    let (config_path, mut config) = load_config_json(repo_path)?;
+    let remotes = config
+        .as_object_mut()
+        .and_then(|r| r.get_mut("remotes"))
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| anyhow::anyhow!("Remote '{}' not found", name))?;
+
+    if !remotes.contains_key(name) {
+        anyhow::bail!("Remote '{}' not found", name);
+    }
+
+    remotes.insert(name.to_string(), json!(clean_url));
+    let data = serde_json::to_string_pretty(&config)?;
+    crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
+    println!("Updated remote '{}' -> {}", name, clean_url);
+    Ok(())
+}
+
+pub fn list_remotes(repo_path: &Path, verbose: bool) -> Result<()> {
+    let remotes = get_all_remotes(repo_path)?;
+    for (name, url) in remotes {
+        if verbose {
+            println!("{name}\t{url}");
+        } else {
+            println!("{name}");
+        }
+    }
+    Ok(())
+}
+
+pub fn get_all_remotes(repo_path: &Path) -> Result<BTreeMap<String, String>> {
+    let (_, config) = load_config_json(repo_path)?;
+    let mut out = BTreeMap::new();
+    if let Some(remotes) = config.get("remotes").and_then(|v| v.as_object()) {
+        for (name, url) in remotes {
+            if let Some(u) = url.as_str() {
+                out.insert(name.clone(), u.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn remove_remote(repo_path: &Path, name: &str) -> Result<()> {
+    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    validate_remote_name(name)?;
+    let (config_path, mut config) = load_config_json(repo_path)?;
+
+    let root = config
+        .as_object_mut()
+        .context("Invalid .rusty/config: expected JSON object")?;
+    let remotes = root
+        .get_mut("remotes")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| anyhow::anyhow!("Remote '{}' not found", name))?;
+
+    if remotes.remove(name).is_none() {
+        anyhow::bail!("Remote '{}' not found", name);
+    }
+
+    if let Some(upstreams) = root.get_mut("upstreams").and_then(|v| v.as_object_mut()) {
+        upstreams.retain(|_, v| v.as_str() != Some(name));
+    }
+
+    let data = serde_json::to_string_pretty(&config)?;
+    crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
+
+    let remote_refs_dir = crate::path_check::safe_join(repo_path, &format!("refs/remotes/{name}"))?;
+    if matches!(fs::symlink_metadata(&remote_refs_dir), Ok(m) if m.is_dir()) {
+        remove_regular_ref_tree(&remote_refs_dir)?;
+    }
+
+    println!("Removed remote '{}'", name);
+    Ok(())
+}
+
+pub fn rename_remote(repo_path: &Path, old_name: &str, new_name: &str) -> Result<()> {
+    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    validate_remote_name(old_name)?;
+    validate_remote_name(new_name)?;
+    if old_name == new_name {
+        return Ok(());
+    }
+
+    let (config_path, mut config) = load_config_json(repo_path)?;
+    let root = config
+        .as_object_mut()
+        .context("Invalid .rusty/config: expected JSON object")?;
+    let remotes = root
+        .get_mut("remotes")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| anyhow::anyhow!("Remote '{}' not found", old_name))?;
+
+    if remotes.contains_key(new_name) {
+        anyhow::bail!("Remote '{}' already exists", new_name);
+    }
+    let Some(url) = remotes.remove(old_name) else {
+        anyhow::bail!("Remote '{}' not found", old_name);
+    };
+    remotes.insert(new_name.to_string(), url);
+
+    if let Some(upstreams) = root.get_mut("upstreams").and_then(|v| v.as_object_mut()) {
+        for value in upstreams.values_mut() {
+            if value.as_str() == Some(old_name) {
+                *value = json!(new_name);
+            }
+        }
+    }
+
+    let old_refs = crate::path_check::safe_join(repo_path, &format!("refs/remotes/{old_name}"))?;
+    let new_refs = crate::path_check::safe_join(repo_path, &format!("refs/remotes/{new_name}"))?;
+    if old_refs.exists() {
+        if new_refs.exists() {
+            anyhow::bail!("Tracking ref directory for '{}' already exists", new_name);
+        }
+        fs::rename(&old_refs, &new_refs)?;
+    }
+
+    let data = serde_json::to_string_pretty(&config)?;
+    crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
+    println!("Renamed remote '{}' -> '{}'", old_name, new_name);
+    Ok(())
+}
+
+pub fn show_remote(repo_path: &Path, name_opt: Option<&str>) -> Result<()> {
+    let remotes = get_all_remotes(repo_path)?;
+    if remotes.is_empty() {
+        println!("No remotes configured.");
+        return Ok(());
+    }
+
+    let targets: Vec<(String, String)> = match name_opt {
+        Some(name) => {
+            validate_remote_name(name)?;
+            let url = remotes
+                .get(name)
+                .ok_or_else(|| anyhow::anyhow!("Remote '{}' not found", name))?;
+            vec![(name.to_string(), url.clone())]
+        }
+        None => remotes.into_iter().collect(),
+    };
+
+    for (name, url) in targets {
+        println!("* remote {}", name);
+        println!("  URL: {}", url);
+        let refs_dir = crate::path_check::safe_join(repo_path, &format!("refs/remotes/{name}"))?;
+        let mut tracked = Vec::new();
+        if refs_dir.is_dir() {
+            crate::branch::collect_branch_files(&refs_dir, &refs_dir, &mut tracked)?;
+            tracked.sort();
+        }
+        if tracked.is_empty() {
+            println!("  Tracked branches: (none)");
+        } else {
+            println!("  Tracked branches:");
+            for branch in tracked {
+                println!("    {}", branch);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn get_branch_upstream(repo_path: &Path, branch: &str) -> Result<Option<String>> {
+    let (_, config) = load_config_json(repo_path)?;
+    Ok(config
+        .get("upstreams")
+        .and_then(|v| v.as_object())
+        .and_then(|m| m.get(branch))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string()))
+}
+
+pub fn set_branch_upstream(repo_path: &Path, branch: &str, remote_name: &str) -> Result<()> {
+    validate_remote_name(remote_name)?;
+    crate::state::refs::validate_branch_ref(&format!("refs/heads/{branch}"))?;
+    let (config_path, mut config) = load_config_json(repo_path)?;
+    let root = config
+        .as_object_mut()
+        .context("Invalid .rusty/config: expected JSON object")?;
+    let upstreams = root
+        .entry("upstreams")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("Invalid .rusty/config: 'upstreams' must be a JSON object")?;
+    upstreams.insert(branch.to_string(), json!(remote_name));
+    let data = serde_json::to_string_pretty(&config)?;
+    crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
+    Ok(())
+}
+
+pub fn resolve_remote_for_branch(
+    repo_path: &Path,
+    explicit_remote: Option<&str>,
+    branch: Option<&str>,
+) -> Result<String> {
+    if let Some(name) = explicit_remote {
+        validate_remote_name(name)?;
+        return Ok(name.to_string());
+    }
+    if let Some(b) = branch
+        && let Some(upstream) = get_branch_upstream(repo_path, b)?
+    {
+        return Ok(upstream);
+    }
+    Ok("origin".to_string())
+}
+
+fn remove_regular_ref_tree(dir: &Path) -> Result<()> {
+    for entry in walkdir::WalkDir::new(dir).contents_first(true) {
+        let entry = entry?;
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            anyhow::bail!("Unsafe symlink in remote refs: {}", entry.path().display());
+        }
+        if ft.is_dir() {
+            fs::remove_dir(entry.path())?;
+        } else if ft.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
     Ok(())
 }
 
@@ -194,6 +459,7 @@ pub fn update_ref(
 
 #[allow(dead_code)]
 pub fn get_ref(origin: &str, branch: &str, creds: &RemoteClient) -> Result<String> {
+    crate::state::refs::validate_branch_ref(&format!("refs/heads/{branch}"))?;
     let url = format!("{}/refs/{}", origin.trim_end_matches('/'), branch);
 
     let response = creds
@@ -212,7 +478,9 @@ pub fn get_ref(origin: &str, branch: &str, creds: &RemoteClient) -> Result<Strin
 
     let hash = data["commitHash"]
         .as_str()
-        .ok_or_else(|| anyhow::anyhow!("Remote response does not contain commitHash"))?;
+        .ok_or_else(|| anyhow::anyhow!("Remote response does not contain commitHash"))?
+        .trim();
+    crate::path_check::validate_object_hash(hash)?;
 
     Ok(hash.to_string())
 }
@@ -300,6 +568,8 @@ fn get_object(origin: &str, hash: &str, creds: &RemoteClient) -> Result<FetchedO
 pub struct BatchCheckResult {
     pub existing: Vec<String>,
     pub missing: Vec<String>,
+    #[serde(default)]
+    pub existing_typed: Option<BTreeMap<String, Vec<String>>>,
 }
 
 pub fn check_objects_batch(
@@ -311,6 +581,7 @@ pub fn check_objects_batch(
         return Ok(BatchCheckResult {
             existing: Vec::new(),
             missing: Vec::new(),
+            existing_typed: None,
         });
     }
 
@@ -324,10 +595,15 @@ pub fn check_objects_batch(
                 missing.push(h.clone());
             }
         }
-        return Ok(BatchCheckResult { existing, missing });
+        return Ok(BatchCheckResult {
+            existing,
+            missing,
+            existing_typed: None,
+        });
     };
     let result: BatchCheckResult = response.json().context("Malformed object check")?;
-    let mut pending: HashSet<_> = hashes.iter().collect();
+    let requested: HashSet<_> = hashes.iter().collect();
+    let mut pending = requested.clone();
     for hash in result.existing.iter().chain(&result.missing) {
         anyhow::ensure!(
             pending.remove(hash),
@@ -335,6 +611,20 @@ pub fn check_objects_batch(
         );
     }
     anyhow::ensure!(pending.is_empty(), "Incomplete object check response");
+    if let Some(ref typed) = result.existing_typed {
+        for (hash, kinds) in typed {
+            anyhow::ensure!(
+                requested.contains(hash),
+                "Unexpected typed object check result: {hash}"
+            );
+            for kind in kinds {
+                anyhow::ensure!(
+                    matches!(kind.as_str(), "blob" | "tree" | "commit"),
+                    "Invalid object type in check result: {kind}"
+                );
+            }
+        }
+    }
     Ok(result)
 }
 

@@ -37,3 +37,25 @@ fn short_and_full_commands_share_repository_and_options() {
     assert_eq!(diff["files"][0]["path"], "build.log");
     assert_eq!(diff["files"][0]["status"], "Modified");
 }
+
+#[test]
+fn no_subcommand_shows_help_and_tui_subcommand_is_removed() {
+    for bin in [RUSTY, RTY] {
+        let no_args = Command::new(bin).output().unwrap();
+        assert!(!no_args.status.success());
+        let stderr = String::from_utf8_lossy(&no_args.stderr);
+        assert!(stderr.contains("Usage:"), "{bin} no-args stderr: {stderr}");
+        assert!(
+            !stderr.contains("Launch interactive Terminal UI"),
+            "{stderr}"
+        );
+
+        let tui_cmd = Command::new(bin).arg("tui").output().unwrap();
+        assert!(!tui_cmd.status.success());
+        let tui_err = String::from_utf8_lossy(&tui_cmd.stderr);
+        assert!(
+            tui_err.contains("unrecognized subcommand"),
+            "{bin} tui stderr: {tui_err}"
+        );
+    }
+}

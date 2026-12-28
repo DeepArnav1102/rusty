@@ -3,6 +3,7 @@ mod auth;
 mod blame;
 mod branch;
 mod checkout;
+mod cherry_pick;
 mod cli;
 mod clone;
 mod codegraph;
@@ -26,8 +27,8 @@ mod rm;
 mod stash;
 mod state;
 mod status;
+mod tag;
 mod tree;
-mod tui;
 
 use anyhow::Result;
 use clap::Parser;
@@ -44,7 +45,9 @@ pub fn run() -> Result<()> {
     let cli = Cli::parse();
 
     let semantic_check = match &cli.command {
-        Some(Commands::Merge { semantic_check, .. }) => *semantic_check,
+        Commands::Merge { semantic_check, .. } | Commands::Pull { semantic_check, .. } => {
+            *semantic_check
+        }
         _ => None,
     };
     codegraph::set_cli_overrides(codegraph::CliOverrides {
@@ -52,16 +55,7 @@ pub fn run() -> Result<()> {
         semantic_check,
     });
 
-    let cmd = match cli.command {
-        Some(cmd) => cmd,
-        None => Commands::Tui,
-    };
-
-    match cmd {
-        Commands::Tui => {
-            tui::run_tui()?;
-        }
-
+    match cli.command {
         Commands::Init => {
             repository::init()?;
         }
@@ -104,30 +98,75 @@ pub fn run() -> Result<()> {
             println!("Root tree: {}", hash);
         }
 
-        Commands::Commit { message } => {
+        Commands::Commit {
+            message,
+            all,
+            amend,
+            allow_empty,
+        } => {
             let repo_path = find_repo_path()?;
 
-            let hash = commit::create_commit(&repo_path, message)?;
+            let hash = commit::create_commit_with_options(
+                &repo_path,
+                message,
+                commit::CommitOptions {
+                    all,
+                    amend,
+                    allow_empty,
+                },
+            )?;
 
             println!("Created commit: {}", hash);
         }
 
-        Commands::Log => {
+        Commands::Log {
+            rev,
+            max_count,
+            oneline,
+            all,
+        } => {
             let repo_path = find_repo_path()?;
 
-            log::show_log(&repo_path)?;
+            log::show_log_with_options(
+                &repo_path,
+                log::LogOptions {
+                    max_count,
+                    oneline,
+                    all,
+                    rev,
+                },
+            )?;
         }
 
-        Commands::Push => {
+        Commands::Push {
+            remote,
+            branch,
+            all,
+            set_upstream,
+            dry_run,
+        } => {
             let repo_path = find_repo_path()?;
 
-            push::push(&repo_path)?;
+            push::push_with_options(
+                &repo_path,
+                push::PushOptions {
+                    remote,
+                    branch,
+                    all,
+                    set_upstream,
+                    dry_run,
+                },
+            )?;
         }
 
-        Commands::Fetch => {
+        Commands::Fetch {
+            remote,
+            branch,
+            dry_run,
+        } => {
             let repo_path = find_repo_path()?;
 
-            fetch::fetch(&repo_path)?;
+            fetch::fetch_with_options(&repo_path, remote.as_deref(), branch.as_deref(), dry_run)?;
         }
 
         Commands::Diff {
@@ -179,51 +218,134 @@ pub fn run() -> Result<()> {
             diff::run_diff(&repo_path, &args, &mut std::io::stdout())?;
         }
 
-        Commands::Clone { url, directory } => {
-            clone::clone(&url, directory)?;
+        Commands::Clone {
+            url,
+            directory,
+            branch,
+            no_checkout,
+        } => {
+            clone::clone_with_options(&url, directory, branch, no_checkout)?;
         }
 
-        Commands::Login { server } => {
-            auth::login(server.as_deref())?;
+        Commands::Login {
+            server,
+            email,
+            token_stdin,
+        } => {
+            auth::login_with_options(server.as_deref(), email.as_deref(), token_stdin)?;
         }
 
-        Commands::Logout => {
-            auth::logout()?;
+        Commands::Logout { server, all } => {
+            auth::logout_with_options(server.as_deref(), all)?;
         }
 
-        Commands::Whoami => match auth::load_credentials()? {
-            Some(creds) => {
-                println!("Logged in as: {}", creds.email);
+        Commands::Whoami { json } => match auth::load_all_credentials()? {
+            list if !list.is_empty() => {
+                if json {
+                    let format_entry = |c: &auth::Credentials| {
+                        serde_json::json!({
+                            "email": c.email,
+                            "username": c.username,
+                            "server": c.server,
+                        })
+                    };
+                    let payload = serde_json::json!({
+                        "authenticated": true,
+                        "active": format_entry(&list[0]),
+                        "servers": list.iter().map(format_entry).collect::<Vec<_>>(),
+                    });
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
+                } else {
+                    let primary = &list[0];
+                    println!("Logged in as: {}", primary.email);
 
-                if let Some(username) = creds.username {
-                    println!("Username:     {}", username);
+                    if let Some(ref username) = primary.username {
+                        println!("Username:     {}", username);
+                    }
+
+                    println!("Server:       {}", primary.server);
+
+                    if list.len() > 1 {
+                        println!("Additional authenticated servers:");
+                        for extra in &list[1..] {
+                            println!("  - {} ({})", extra.server, extra.email);
+                        }
+                    }
                 }
-
-                println!("Server:       {}", creds.server);
             }
 
-            None => {
-                println!("Not logged in. Run `rusty login` to authenticate.");
+            _ => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "authenticated": false,
+                            "active": serde_json::Value::Null,
+                            "servers": [],
+                        }))?
+                    );
+                } else {
+                    println!("Not logged in. Run `rusty login` to authenticate.");
+                }
             }
         },
 
         Commands::Remote { command } => {
             let repo_path = find_repo_path()?;
 
-            match command {
+            match command.unwrap_or(cli::RemoteCommands::List { verbose: false }) {
+                cli::RemoteCommands::List { verbose } => {
+                    remote::list_remotes(&repo_path, verbose)?;
+                }
                 cli::RemoteCommands::Add { name, url } => {
                     remote::add_remote(&repo_path, &name, &url)?;
                 }
+                cli::RemoteCommands::SetUrl { name, url } => {
+                    remote::set_remote_url(&repo_path, &name, &url)?;
+                }
+                cli::RemoteCommands::Remove { name } => {
+                    remote::remove_remote(&repo_path, &name)?;
+                }
+                cli::RemoteCommands::Rename { old, new } => {
+                    remote::rename_remote(&repo_path, &old, &new)?;
+                }
+                cli::RemoteCommands::Show { name } => {
+                    remote::show_remote(&repo_path, name.as_deref())?;
+                }
             }
         }
-        Commands::Checkout { branch } => {
+        Commands::Checkout {
+            target,
+            create,
+            detach,
+            paths,
+        } => {
             let repo_path = find_repo_path()?;
 
-            checkout::checkout(&repo_path, &branch)?;
+            if !paths.is_empty() {
+                if create.is_some() || detach || target.is_some() {
+                    anyhow::bail!(
+                        "Cannot combine `checkout -- <paths...>` with branch or revision flags"
+                    );
+                }
+                checkout::checkout_paths(&repo_path, &paths)?;
+            } else if let Some(new_branch) = create {
+                if detach {
+                    anyhow::bail!("Cannot combine -b with --detach");
+                }
+                checkout::checkout_create(&repo_path, &new_branch, target.as_deref())?;
+            } else if let Some(target_ref) = target {
+                checkout::checkout_target(&repo_path, &target_ref, detach)?;
+            } else {
+                anyhow::bail!(
+                    "Usage: rusty checkout <branch|rev> | -b <new-branch> [<start>] | -- <paths...>"
+                );
+            }
         }
         Commands::Rm {
             cached,
             recursive,
+            force,
             path,
         } => {
             let repo_path = find_repo_path()?;
@@ -235,7 +357,7 @@ pub fn run() -> Result<()> {
                     rm::rm_cached(&path, &repo_path)?;
                 }
             } else {
-                anyhow::bail!("only 'rm --cached' is currently supported");
+                rm::rm_worktree(&path, &repo_path, recursive, force)?;
             }
         }
         Commands::Merge {
@@ -253,31 +375,137 @@ pub fn run() -> Result<()> {
                 anyhow::bail!("Usage: rusty merge <branch> | rusty merge --abort");
             }
         }
-        Commands::Branch { name, remote, all } => {
+        Commands::Branch {
+            name,
+            target,
+            remote,
+            all,
+            delete,
+            force_delete,
+            rename,
+            show_current,
+        } => {
             let repo_path = find_repo_path()?;
 
-            if remote && all {
-                anyhow::bail!("Use either --remote or --all, not both");
-            }
-
-            if name.is_some() && (remote || all) {
-                anyhow::bail!("Branch creation cannot be combined with --remote or --all");
-            }
-
-            match name {
-                Some(name) => {
-                    branch::create_branch(&repo_path, &name)?;
+            if show_current {
+                if name.is_some()
+                    || target.is_some()
+                    || remote
+                    || all
+                    || delete
+                    || force_delete
+                    || rename
+                {
+                    anyhow::bail!("--show-current cannot be combined with other branch flags");
                 }
-
-                None => {
-                    branch::list_branches(&repo_path, remote, all)?;
+                branch::show_current_branch(&repo_path)?;
+            } else if delete || force_delete {
+                if remote || all || rename || target.is_some() {
+                    anyhow::bail!("Branch deletion cannot be combined with -r, -a, or -m");
+                }
+                let branch_name = name
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Branch name required for deletion"))?;
+                branch::delete_branch(&repo_path, branch_name, force_delete)?;
+            } else if rename {
+                if remote || all {
+                    anyhow::bail!("Branch rename cannot be combined with --remote or --all");
+                }
+                match (name.as_deref(), target.as_deref()) {
+                    (Some(old), Some(new)) => branch::rename_branch(&repo_path, Some(old), new)?,
+                    (Some(new), None) => branch::rename_branch(&repo_path, None, new)?,
+                    _ => anyhow::bail!("Usage: rusty branch -m [<old>] <new>"),
+                }
+            } else {
+                if remote && all {
+                    anyhow::bail!("Use either --remote or --all, not both");
+                }
+                if name.is_some() && (remote || all) {
+                    anyhow::bail!("Branch creation cannot be combined with --remote or --all");
+                }
+                match name {
+                    Some(name) => {
+                        branch::create_branch_at(&repo_path, &name, target.as_deref())?;
+                    }
+                    None => {
+                        branch::list_branches(&repo_path, remote, all)?;
+                    }
                 }
             }
         }
-        Commands::Pull => {
+        Commands::Tag {
+            name,
+            target,
+            delete,
+            force,
+        } => {
+            let repo_path = find_repo_path()?;
+            if delete {
+                let tag_name = name
+                    .as_deref()
+                    .ok_or_else(|| anyhow::anyhow!("Tag name required for -d"))?;
+                tag::delete_tag(&repo_path, tag_name)?;
+            } else if let Some(tag_name) = name {
+                tag::create_tag(&repo_path, &tag_name, target.as_deref(), force)?;
+            } else {
+                tag::list_tags(&repo_path)?;
+            }
+        }
+        Commands::CherryPick {
+            commit,
+            abort,
+            continue_pick,
+        } => {
+            let repo_path = find_repo_path()?;
+            cherry_pick::cherry_pick(&repo_path, commit.as_deref(), abort, continue_pick)?;
+        }
+        Commands::Show { rev } => {
+            let repo_path = find_repo_path()?;
+            log::show_commit(&repo_path, rev.as_deref())?;
+        }
+        Commands::RevParse {
+            rev,
+            short,
+            abbrev_ref,
+        } => {
+            let repo_path = find_repo_path()?;
+            let resolved = state::revision::resolve_revision(&repo_path, &rev)?;
+            if abbrev_ref {
+                if let Some(ref_name) = resolved.ref_name {
+                    let short_ref = ref_name
+                        .strip_prefix("refs/heads/")
+                        .or_else(|| ref_name.strip_prefix("refs/tags/"))
+                        .unwrap_or(&ref_name);
+                    println!("{}", short_ref);
+                } else {
+                    println!("HEAD");
+                }
+            } else if short {
+                println!("{}", &resolved.commit_id[..8.min(resolved.commit_id.len())]);
+            } else {
+                println!("{}", resolved.commit_id);
+            }
+        }
+        Commands::Pull {
+            remote,
+            branch,
+            rebase,
+            ff_only,
+            allow_missing_graph,
+            semantic_check: _,
+        } => {
             let repo_path = find_repo_path()?;
 
-            pull::pull(&repo_path)?;
+            pull::pull_with_full_options(
+                &repo_path,
+                pull::PullOptions {
+                    remote,
+                    branch,
+                    rebase,
+                    ff_only,
+                    allow_missing_graph,
+                },
+            )?;
         }
         Commands::Fsck {
             dangling,

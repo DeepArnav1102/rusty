@@ -6,12 +6,11 @@
 
 ### A content-addressed, crash-safe distributed VCS with a built-in code knowledge graph — written in Rust.
 
-**Git-like version control · Semantic code intelligence · Read-only MCP server · Ratatui terminal UI**
+**Git-like version control · Semantic code intelligence · Read-only MCP server**
 
 [![Rust](https://img.shields.io/badge/Rust-2024%20Edition-orange?logo=rust&style=flat-square)](https://www.rust-lang.org/)
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-blue?style=flat-square)](https://www.rust-lang.org/)
 [![License: Permission required](https://img.shields.io/badge/License-Permission%20required-orange.svg?style=flat-square)](./LICENSE)
-[![TUI](https://img.shields.io/badge/TUI-Ratatui%200.30-purple?style=flat-square)](https://github.com/ratatui-org/ratatui)
 [![Storage](https://img.shields.io/badge/Graph-redb-9cf?style=flat-square)](https://github.com/cberner/redb)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2F%20JSON--RPC-ff69b4?style=flat-square)](https://modelcontextprotocol.io/)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey?style=flat-square)](#installation)
@@ -29,7 +28,6 @@
 - **Inspectable, content-addressed VCS:** Blobs, trees, commits, and refs are stored under `.rusty/` using SHA-256 content addressing and readable JSON manifests. Run `rusty` or its short alias `rty` from any repository.
 - **Safety without guesswork:** Atomic file replacement, advisory locks, durable operation journals, checksummed backups, `rusty fsck`, and explicit three-lever `rusty reset` protect your working tree and history.
 - **Embedded Code Knowledge Graph (`kg`):** Automatically parses **Rust**, **Python**, **TypeScript/TSX**, and **Go** with Tree-sitter into an embedded `redb` graph under `.rusty/kg/`. Query callers, call chains, and blast radius in milliseconds, run semantic merge pre-checks, or expose the graph to AI agents over a read-only stdio **MCP** server — with no daemon and no external database.
-- **Interactive Terminal UI:** Run `rusty` without arguments (or `rusty tui`) to manage status, staging, commits, branches, merges, and remotes from a Ratatui dashboard.
 
 > **Design center:** correctness over cleverness, explainability over compression, and semantic context over raw line diffs.
 > The knowledge graph is strictly **derived state** — if you disable it (`--no-graph` or `--no-default-features`), core version control continues unaffected.
@@ -126,7 +124,6 @@ rusty graph export --format mermaid > graph.mmd
 
 ### Next steps
 
-- **Launch the interactive TUI:** run `rusty` (or `rty`) with no subcommand inside any repository.
 - **Connect an AI coding agent via MCP:** run `rusty graph mcp` inside your repository, or point your MCP client to `["rusty", "graph", "mcp"]`. See [MCP configuration](kg/src/mcp/README.md#client-configuration).
 - **Sync with a remote server:**
 
@@ -151,9 +148,9 @@ Every command works identically with `rusty` or `rty`. Pass `-g` / `--no-graph` 
 | Initialize a repository | `rusty init` |
 | Inspect working tree & staging | `rusty status` / `rusty status --ignored` |
 | Stage files or deletions | `rusty add <path>` / `rusty add .` / `rusty add -f <ignored>` |
-| Unstage without deleting | `rusty rm --cached <path>` |
-| Commit staged changes | `rusty commit -m "Message"` |
-| View recent history | `rusty log` |
+| Remove or unstage files | `rusty rm <path>` / `rusty rm --cached <path>` |
+| Commit staged changes | `rusty commit -m "Message"` (`-a`, `--amend`, `--allow-empty`) |
+| View history & inspect commits | `rusty log [-n N] [--oneline] [--all]` / `rusty show [<rev>]` / `rusty rev-parse <rev>` |
 | Compare changes | `rusty diff` / `rusty diff --cached` / `rusty diff --semantic` |
 | Inspect line authorship | `rusty blame -L 10,25 <file>` |
 | Audit repository integrity | `rusty fsck` / `rusty fsck --strict` |
@@ -162,13 +159,23 @@ Every command works identically with `rusty` or `rty`. Pass `-g` / `--no-graph` 
 
 | Task | Command |
 |---|---|
-| List or create branches | `rusty branch` / `rusty branch <name>` / `rusty branch -a` |
-| Switch branches | `rusty checkout <branch>` |
-| Merge a branch | `rusty merge <branch>` / `rusty merge --abort` |
+| List, create, delete, or rename branches | `rusty branch [-a]` / `<name> [<start>]` / `-d <name>` / `-m <new>` / `--show-current` |
+| Manage tags | `rusty tag` / `rusty tag <name> [<rev>]` / `rusty tag -d <name>` |
+| Switch branches, detach, or restore paths | `rusty checkout <branch\|rev>` / `-b <new>` / `-- <paths...>` |
+| Merge or cherry-pick commits | `rusty merge <branch>` / `rusty cherry-pick <commit>` |
 | Save & restore dirty changes | `rusty stash` / `rusty stash pop` / `rusty stash list` |
 | Replay commits on a new base | `rusty rebase <upstream> --dry-run` / `rusty rebase <upstream>` |
 | Reset explicitly (preview first) | `rusty reset --mixed HEAD~1 --dry-run` / `--soft` / `--hard` |
 | Undo the last ref-moving reset | `rusty recover reset --dry-run` |
+
+### Remotes & Accounts
+
+| Task | Command |
+|---|---|
+| Authenticate (interactive or CI) | `rusty login [-s <url>]` / `rusty login -s <url> -e <email> --token-stdin` |
+| Inspect or remove account login | `rusty whoami [--json]` / `rusty logout [-s <url> \| --all]` |
+| Manage remotes | `rusty remote [-v]` / `add` / `set-url` / `rename` / `remove` / `show` |
+| Sync & clone | `rusty fetch [remote]` / `rusty push [remote] [branch] [-u] [-a] [-n]` / `rusty pull [--rebase \| --ff-only]` / `rusty clone <url> [-b <branch>] [--no-checkout]` |
 
 ### Knowledge Graph & AI Context
 
@@ -198,7 +205,6 @@ Technical specifications, internal architectures, protocol contracts, and benchm
 | [`src/reset/`](src/reset/README.md) | Plan-first three-lever reset model (`--move-ref`, `--index`, `--worktree`), validation, and `recover reset` |
 | [`src/diff/`](src/diff/README.md) | Diff algorithms (`myers`, `patience`, `histogram`, `minimal`, `auto`), rename detection, JSON schema v2, binary rules, and `--semantic` diff |
 | [`src/ignore/`](src/ignore/README.md) | Layered `.rustyignore` / `.gitignore` rules, config overrides, and directory walk behavior |
-| [`src/tui/`](src/tui/README.md) | Ratatui dashboard architecture, keyboard/mouse controls, and Unix stdout capture |
 | [`src/codegraph/`](src/codegraph/README.md) | `.rusty/config` `kg` settings, lifecycle hooks, panic boundaries, semantic merge pre-checks, and `rusty graph bench` |
 | [`kg/`](kg/README.md) | Embedded & standalone `kg` engine: schema, Tree-sitter languages, query engine, and Rust embedding API |
 | [`kg/src/mcp/`](kg/src/mcp/README.md) | Dual-era MCP stdio JSON-RPC specification, 7 tools, concise views, client setup, and safety limits |
@@ -207,6 +213,8 @@ Technical specifications, internal architectures, protocol contracts, and benchm
 | [`benchmarks/`](benchmarks/README.md) | `rusty diff` vs. `git diff` and `kg` token/latency benchmark suites (see also [`BENCHMARK.md`](BENCHMARK.md)) |
 | [`scripts/`](scripts/README.md) | CI documentation checks (`check_examples.py`) and upgrade checks (`check_upgrade.py`) |
 | [`md/`](md/README.md) | Architecture Decision Records (ADRs), codebase audit, and manual testing guides |
+| [`SECURITY_PATCHES.md`](SECURITY_PATCHES.md) | Security patch ledger, logging rules, and verified patch history |
+| [`FEATURE_LOG.md`](FEATURE_LOG.md) | Feature changelog ledger, logging rules, and implemented enhancements |
 | [`RELEASE.md`](RELEASE.md) | Compatibility contracts, release gates, and distribution policy |
 
 ---

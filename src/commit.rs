@@ -27,15 +27,15 @@ pub struct CommitMetadata {
 }
 
 #[derive(Serialize)]
-struct StoredCommit {
-    tree: String,
-    message: String,
+pub(crate) struct StoredCommit {
+    pub(crate) tree: String,
+    pub(crate) message: String,
     #[serde(default)]
-    parents: Vec<String>,
+    pub(crate) parents: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    author: Option<String>,
+    pub(crate) author: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    timestamp: Option<u64>,
+    pub(crate) timestamp: Option<u64>,
 }
 
 // Used for reading commit objects, including legacy commits that contain
@@ -114,7 +114,7 @@ pub(crate) fn parse_commit(data: &[u8], commit_hash: &str) -> Result<(Commit, Co
     Ok((commit, metadata))
 }
 
-fn resolve_commit_author(repo_path: &Path) -> Option<String> {
+pub(crate) fn resolve_commit_author(repo_path: &Path) -> Option<String> {
     if let Ok(author) = std::env::var("RUSTY_AUTHOR") {
         let trimmed = author.trim();
         if !trimmed.is_empty() {
@@ -181,14 +181,29 @@ fn read_config_author(repo_path: &Path) -> Option<String> {
     }
 }
 
-fn current_unix_timestamp() -> Option<u64> {
+pub(crate) fn current_unix_timestamp() -> Option<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|d| d.as_secs())
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CommitOptions {
+    pub all: bool,
+    pub amend: bool,
+    pub allow_empty: bool,
+}
+
 pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
+    create_commit_with_options(repo_path, message, CommitOptions::default())
+}
+
+pub fn create_commit_with_options(
+    repo_path: &Path,
+    message: String,
+    options: CommitOptions,
+) -> Result<String> {
     let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Commit)?;
 
     let head_path = crate::path_check::safe_join(repo_path, "HEAD")?;
@@ -206,6 +221,9 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
 
     // Check for an active merge.
     let merge_head = crate::merge::read_merge_head(repo_path)?;
+    if options.amend && merge_head.is_some() {
+        anyhow::bail!("Cannot --amend while a merge or cherry-pick is in progress");
+    }
 
     // If MERGE_STATE exists, enforce all conflicts resolved.
     let state = MergeState::load(repo_path)?;
@@ -220,18 +238,33 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
         );
     }
 
+    if options.all {
+        stage_all_tracked(repo_path)?;
+    }
+
     // Build parent list.
-    let parents: Vec<_> = crate::repository::get_head_commit(repo_path)?
-        .into_iter()
-        .chain(merge_head.clone())
-        .collect();
+    let head_commit_hash = crate::repository::get_head_commit(repo_path)?;
+    let parents: Vec<_> = if options.amend {
+        let prev_hash = head_commit_hash
+            .as_deref()
+            .context("Cannot --amend: no previous commit on branch")?;
+        get_commit(repo_path, prev_hash)?.parents
+    } else {
+        head_commit_hash
+            .iter()
+            .cloned()
+            .chain(merge_head.clone())
+            .collect()
+    };
     for hash in &parents {
         crate::objects::verify(repo_path, "commits", hash)?;
     }
     let tree_hash = write_tree(repo_path)?;
 
-    // Check if there is anything to commit (only for non-merge commits).
+    // Check if there is anything to commit (unless --amend, --allow-empty, or merge).
     if merge_head.is_none()
+        && !options.amend
+        && !options.allow_empty
         && let Some(parent_hash) = parents.first()
     {
         let parent_commit = get_commit(repo_path, parent_hash)?;
@@ -265,6 +298,43 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
     crate::codegraph::on_commit(repo_path, &commit_hash, &config)?;
 
     Ok(commit_hash)
+}
+
+fn stage_all_tracked(repo_path: &Path) -> Result<()> {
+    let repo_root = repo_path
+        .parent()
+        .context("Invalid repository path")?
+        .canonicalize()?;
+    let mut index = crate::index::Index::load(repo_path)?;
+    let paths: Vec<String> = index.entries.keys().cloned().collect();
+    let mut changed = false;
+
+    for rel in paths {
+        let disk_path = crate::path_check::safe_join(&repo_root, &rel)?;
+        match fs::symlink_metadata(&disk_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                anyhow::bail!("Refusing to stage symlink '{}'", rel);
+            }
+            Ok(meta) if meta.is_file() => {
+                let new_hash = crate::objects::hash_objects(&disk_path, repo_path)?;
+                if index.entries.get(&rel).map(|e| &e.blob_hash) != Some(&new_hash) {
+                    index.add(rel, new_hash);
+                    changed = true;
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                index.remove(&rel);
+                changed = true;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+
+    if changed {
+        index.save(repo_path)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

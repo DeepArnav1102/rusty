@@ -629,12 +629,12 @@ fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
     Ok(())
 }
 
-struct CherryPickOutcome {
-    conflicts: Vec<MergeConflict>,
-    index: Index,
+pub(crate) struct CherryPickOutcome {
+    pub(crate) conflicts: Vec<MergeConflict>,
+    pub(crate) index: Index,
 }
 
-fn plan_cherry_pick(
+pub(crate) fn plan_cherry_pick(
     repo_path: &Path,
     tx: &mut Transaction<'_>,
     base: &BTreeMap<String, String>,
@@ -1119,7 +1119,7 @@ fn rebuild_and_save_index(repo_path: &Path, files: &BTreeMap<String, String>) ->
     index.save(repo_path)
 }
 
-fn read_attached_branch_ref(repo_path: &Path) -> Result<String> {
+pub(crate) fn read_attached_branch_ref(repo_path: &Path) -> Result<String> {
     let head_content = fs::read_to_string(safe_join(repo_path, "HEAD")?)?;
     let branch_ref = head_content
         .trim()
@@ -1134,7 +1134,10 @@ fn read_attached_branch_ref(repo_path: &Path) -> Result<String> {
     Ok(branch_ref)
 }
 
-fn ensure_clean_working_tree_and_index(repo_path: &Path, current_hash: &str) -> Result<()> {
+pub(crate) fn ensure_clean_working_tree_and_index(
+    repo_path: &Path,
+    current_hash: &str,
+) -> Result<()> {
     let index = Index::load(repo_path)?;
     let current_commit = get_commit(repo_path, current_hash)?;
     let head_files = load_tree_files(repo_path, &current_commit.tree)?;

@@ -2216,4 +2216,214 @@ mod graph_tests {
             "documented fixture noise"
         );
     }
+
+    #[test]
+    fn pull_respects_semantic_check_and_allow_missing_graph() {
+        use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+        use sha2::{Digest, Sha256};
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        let repo = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".rusty")).unwrap();
+
+        let run_home = |args: &[&str]| {
+            std::process::Command::new(env!("CARGO_BIN_EXE_rusty"))
+                .current_dir(repo.path())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("RUSTY_GLOBAL_IGNORE", "")
+                .args(args)
+                .output()
+                .unwrap()
+        };
+
+        assert!(run_home(&["init"]).status.success());
+        write_file(repo.path(), "src/lib.rs", "pub fn greet() -> i32 { 1 }\n");
+        assert!(run_home(&["add", "src/lib.rs"]).status.success());
+        assert!(run_home(&["commit", "-m", "base"]).status.success());
+        let base_hash = std::fs::read_to_string(repo.path().join(".rusty/refs/heads/main"))
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // Advance local main so `pull` performs a three-way merge (exercising semantic pre-check).
+        write_file(
+            repo.path(),
+            "src/local.rs",
+            "pub fn local_only() -> i32 { 7 }\n",
+        );
+        assert!(run_home(&["add", "src/local.rs"]).status.success());
+        assert!(
+            run_home(&["commit", "-m", "local diverge"])
+                .status
+                .success()
+        );
+        let local_hash = std::fs::read_to_string(repo.path().join(".rusty/refs/heads/main"))
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // Build a fast-forward remote commit object without touching local branch.
+        let remote_blob = b"pub fn greet() -> i32 { 2 }\n";
+        let blob_hash = hex::encode(Sha256::digest(remote_blob));
+        let inner_tree = serde_json::json!({
+            "entries": [{"name": "lib.rs", "object_type": "blob", "object_hash": blob_hash}]
+        })
+        .to_string()
+        .into_bytes();
+        let inner_tree_hash = hex::encode(Sha256::digest(&inner_tree));
+        let root_tree = serde_json::json!({
+            "entries": [{"name": "src", "object_type": "tree", "object_hash": inner_tree_hash}]
+        })
+        .to_string()
+        .into_bytes();
+        let root_tree_hash = hex::encode(Sha256::digest(&root_tree));
+        let remote_commit = serde_json::json!({
+            "message": "remote update",
+            "tree": root_tree_hash,
+            "parents": [base_hash],
+        })
+        .to_string()
+        .into_bytes();
+        let remote_commit_hash = hex::encode(Sha256::digest(&remote_commit));
+
+        let refs = serde_json::json!({
+            "branches": [{"branch": "main", "commitHash": remote_commit_hash}]
+        });
+        let obj = |kind: &str, hash: &str, bytes: &[u8]| {
+            serde_json::json!({
+                "type": kind,
+                "hash": hash,
+                "data": BASE64.encode(bytes),
+                "encoding": "base64",
+            })
+        };
+
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", socket.local_addr().unwrap());
+        socket.set_nonblocking(true).unwrap();
+        let responses = vec![
+            (200u16, refs.clone()),
+            (
+                200,
+                serde_json::json!({"objects": [obj("commit", &remote_commit_hash, &remote_commit)]}),
+            ),
+            (
+                200,
+                serde_json::json!({"objects": [obj("tree", &root_tree_hash, &root_tree)]}),
+            ),
+            (
+                200,
+                serde_json::json!({"objects": [obj("tree", &inner_tree_hash, &inner_tree)]}),
+            ),
+            (
+                200,
+                serde_json::json!({"objects": [obj("blob", &blob_hash, remote_blob)]}),
+            ),
+            (200, refs),
+        ];
+        let handle = std::thread::spawn(move || {
+            for (status, body) in responses {
+                let start = std::time::Instant::now();
+                let mut stream = loop {
+                    match socket.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && start.elapsed() < Duration::from_secs(10) =>
+                        {
+                            std::thread::sleep(Duration::from_millis(5))
+                        }
+                        Err(e) => panic!("Expected another request: {e}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut headers).unwrap() > 0);
+                }
+                let len: usize = headers
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap_or("0")
+                    .parse()
+                    .unwrap();
+                let mut data = vec![0; len];
+                reader.read_exact(&mut data).unwrap();
+                let payload = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{payload}",
+                    payload.len()
+                )
+                .unwrap();
+            }
+        });
+
+        std::fs::write(
+            home.path().join(".rusty/credentials.json"),
+            serde_json::json!({"server": origin, "email": "t@example.org", "token": "pat"})
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            repo.path().join(".rusty/config"),
+            serde_json::json!({
+                "remotes": {"origin": format!("{origin}/repo")},
+                "kg": {"semantic_check": "strict"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // Remove the graph store so strict mode without --allow-missing-graph refuses to merge.
+        std::fs::remove_dir_all(repo.path().join(".rusty/kg")).unwrap();
+
+        let blocked = run_home(&["pull"]);
+        let blocked_err = String::from_utf8_lossy(&blocked.stderr);
+        assert!(
+            !blocked.status.success()
+                && (blocked_err.contains("knowledge graph") || blocked_err.contains("strict")),
+            "strict pull without graph store should fail on missing graph, got: {blocked_err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(".rusty/refs/heads/main"))
+                .unwrap()
+                .trim(),
+            local_hash
+        );
+
+        let allowed = run_home(&["pull", "--allow-missing-graph"]);
+        assert!(
+            allowed.status.success(),
+            "pull --allow-missing-graph failed: {}",
+            String::from_utf8_lossy(&allowed.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join(".rusty/MERGE_HEAD"))
+                .unwrap()
+                .trim(),
+            remote_commit_hash
+        );
+        assert!(
+            std::fs::read_to_string(repo.path().join("src/lib.rs"))
+                .unwrap()
+                .contains("2")
+        );
+        assert!(repo.path().join("src/local.rs").is_file());
+        assert!(run_home(&["commit", "-m", "merge remote"]).status.success());
+        let merged_head = std::fs::read_to_string(repo.path().join(".rusty/refs/heads/main"))
+            .unwrap()
+            .trim()
+            .to_string();
+        assert_ne!(merged_head, local_hash);
+        assert_ne!(merged_head, remote_commit_hash);
+        handle.join().unwrap();
+    }
 }

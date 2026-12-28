@@ -20,9 +20,13 @@ target/
 !README.md
 !/BENCHMARK.md
 !/RELEASE.md
+!/SECURITY_PATCHES.md
+!/FEATURE_LOG.md
 !/kg/CHANGELOG.md
 /md/*
+!/md/README.md
 !/md/audit.md
+!/md/COMMANDS_AUDIT_AND_ROADMAP.md
 !/md/PHASE_*_DECISIONS.md
 !/md/SLIDE_DIRECT_COMPARISON.md
 !/md/ALL_TOOLS_BENCHMARK.md

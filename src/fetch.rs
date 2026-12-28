@@ -11,67 +11,167 @@ use crate::remote;
 use crate::state::index::write_bytes_atomic;
 
 pub fn fetch(repo_path: &Path) -> Result<()> {
-    let lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
-    fetch_locked(repo_path, &lock)
+    fetch_with_options(repo_path, None, None, false)
 }
 
-pub(crate) fn fetch_locked(repo_path: &Path, _lock: &crate::state::lock::RepoLock) -> Result<()> {
-    let origin = remote::get_remote(repo_path, "origin")?;
-    let creds = crate::auth::require_auth(&origin)?.connect()?;
-    println!("Fetching from {origin}...");
-    let refs = remote::get_all_refs(&origin, &creds)?;
-    let dir = safe_join(repo_path, "refs/remotes/origin")?;
+pub fn fetch_with_options(
+    repo_path: &Path,
+    remote_opt: Option<&str>,
+    branch_opt: Option<&str>,
+    dry_run: bool,
+) -> Result<()> {
+    let remote_name = remote::resolve_remote_for_branch(repo_path, remote_opt, None)?;
+    if dry_run {
+        return fetch_inner(repo_path, &remote_name, branch_opt, true);
+    }
+    let lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+    fetch_locked(repo_path, &remote_name, branch_opt, &lock)
+}
 
-    // Validate the entire advertisement and all destinations before publication.
-    for branch in refs.keys() {
-        let path = safe_join(repo_path, &format!("refs/remotes/origin/{branch}"))?;
-        if path.try_exists()? && !path.is_file() {
-            bail!("Invalid tracking ref destination for origin/{branch}");
+pub(crate) fn fetch_locked(
+    repo_path: &Path,
+    remote_name: &str,
+    branch_opt: Option<&str>,
+    _lock: &crate::state::lock::RepoLock,
+) -> Result<()> {
+    fetch_inner(repo_path, remote_name, branch_opt, false)
+}
+
+fn fetch_inner(
+    repo_path: &Path,
+    remote_name: &str,
+    branch_opt: Option<&str>,
+    dry_run: bool,
+) -> Result<()> {
+    let origin = remote::get_remote(repo_path, remote_name)?;
+    let creds = crate::auth::require_auth(&origin)?.connect()?;
+    println!("Fetching from {remote_name} ({origin})...");
+    let all_refs = remote::get_all_refs(&origin, &creds)?;
+    let refs = match branch_opt {
+        Some(target) => {
+            crate::state::refs::validate_branch_ref(&format!("refs/heads/{target}"))?;
+            let Some(tip) = all_refs.get(target) else {
+                bail!("Remote '{remote_name}' has no branch '{target}'");
+            };
+            BTreeMap::from([(target.to_string(), tip.clone())])
+        }
+        None => all_refs,
+    };
+
+    let dir = safe_join(repo_path, &format!("refs/remotes/{remote_name}"))?;
+
+    let mut stale = Vec::new();
+    let mut dirs = Vec::new();
+    if dir.exists() {
+        for entry in walkdir::WalkDir::new(&dir)
+            .min_depth(1)
+            .contents_first(true)
+        {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type().is_dir() {
+                dirs.push(path.to_owned());
+            } else if entry.file_type().is_file() {
+                let name = path
+                    .strip_prefix(&dir)?
+                    .to_str()
+                    .context("Invalid tracking ref name")?
+                    .replace('\\', "/");
+                if branch_opt.is_none() && !refs.contains_key(&name) {
+                    stale.push(name);
+                }
+            } else {
+                bail!("Unsafe tracking ref: {}", path.display());
+            }
         }
     }
+
+    let stale_set: HashSet<&str> = stale.iter().map(String::as_str).collect();
+
+    // Validate the entire advertisement and all destinations before downloading
+    // objects. Allow directories whose contents will all be pruned as stale.
+    for branch in refs.keys() {
+        let path = safe_join(repo_path, &format!("refs/remotes/{remote_name}/{branch}"))?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("Invalid tracking ref destination for {remote_name}/{branch}");
+            }
+            Ok(meta) if meta.is_file() => {}
+            Ok(meta) if meta.is_dir() => {
+                let prefix = format!("{branch}/");
+                let has_active_child = walkdir::WalkDir::new(&path).into_iter().try_fold(
+                    false,
+                    |acc, entry| -> Result<bool> {
+                        let entry = entry?;
+                        let ft = entry.file_type();
+                        if ft.is_symlink() || (!ft.is_dir() && !ft.is_file()) {
+                            bail!("Invalid tracking ref destination for {remote_name}/{branch}");
+                        }
+                        if ft.is_file() {
+                            let rel = entry
+                                .path()
+                                .strip_prefix(&dir)?
+                                .to_str()
+                                .context("Invalid tracking ref name")?
+                                .replace('\\', "/");
+                            return Ok(acc
+                                || (!stale_set.contains(rel.as_str())
+                                    && rel.starts_with(&prefix)));
+                        }
+                        Ok(acc)
+                    },
+                )?;
+                if has_active_child {
+                    bail!("Invalid tracking ref destination for {remote_name}/{branch}");
+                }
+            }
+            Ok(_) => bail!("Invalid tracking ref destination for {remote_name}/{branch}"),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+
+    if dry_run {
+        println!("[dry-run] Fetch plan from {remote_name}:");
+        for (branch, tip) in &refs {
+            println!("  would update {remote_name}/{branch} -> {}", &tip[..8]);
+        }
+        for branch in &stale {
+            println!("  would prune {remote_name}/{branch}");
+        }
+        if refs.is_empty() && stale.is_empty() {
+            println!("  (no remote branches)");
+        }
+        return Ok(());
+    }
+
     fetch_reachable(repo_path, &origin, &creds, refs.values())?;
 
     fs::create_dir_all(&dir)?;
-    let mut stale = Vec::new();
-    let mut dirs = Vec::new();
-    for entry in walkdir::WalkDir::new(&dir)
-        .min_depth(1)
-        .contents_first(true)
-    {
-        let entry = entry?;
-        let path = entry.path();
-        if entry.file_type().is_dir() {
-            dirs.push(path.to_owned());
-        } else if entry.file_type().is_file() {
-            let name = path
-                .strip_prefix(&dir)?
-                .to_str()
-                .context("Invalid tracking ref name")?
-                .replace('\\', "/");
-            if !refs.contains_key(&name) {
-                stale.push(name);
-            }
-        } else {
-            bail!("Unsafe tracking ref: {}", path.display());
-        }
-    }
     let mut tx = crate::state::transaction::Transaction::new(repo_path, "fetch refs");
     for (branch, tip) in &refs {
-        tx.metadata(&format!("refs/remotes/origin/{branch}"), tip.as_bytes());
+        tx.metadata(
+            &format!("refs/remotes/{remote_name}/{branch}"),
+            tip.as_bytes(),
+        );
     }
     for branch in &stale {
-        tx.remove(&format!("refs/remotes/origin/{branch}"));
+        tx.remove(&format!("refs/remotes/{remote_name}/{branch}"));
     }
     tx.commit()?;
     for (branch, tip) in refs {
-        println!("Updated origin/{branch} -> {}", &tip[..8]);
+        println!("Updated {remote_name}/{branch} -> {}", &tip[..8]);
     }
     for branch in stale {
-        println!("Pruned origin/{branch}");
+        println!("Pruned {remote_name}/{branch}");
     }
     for path in dirs {
-        if fs::read_dir(&path)?.next().is_none() {
-            fs::remove_dir(path)?;
+        if path.is_dir() && fs::read_dir(&path)?.next().is_none() {
+            let _ = fs::remove_dir(path);
         }
     }
     println!("\nFetch complete.");

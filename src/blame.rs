@@ -367,9 +367,22 @@ pub fn compute_blame(
         if !options.rev.eq_ignore_ascii_case("HEAD") {
             bail!("--working-tree can only be used with HEAD (default revision)");
         }
-        let disk_path = repo_root.join(rel_path);
-        if !disk_path.is_file() {
-            bail!("File '{}' does not exist in the working tree", rel_path);
+        let disk_path = crate::path_check::safe_join(repo_root, rel_path)?;
+        match fs::symlink_metadata(&disk_path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!("Refusing to blame symlink '{}' in working tree", rel_path);
+            }
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                bail!(
+                    "Path '{}' is not a regular file in the working tree",
+                    rel_path
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bail!("File '{}' does not exist in the working tree", rel_path);
+            }
+            Err(e) => return Err(e.into()),
         }
         let disk_bytes = fs::read(&disk_path)
             .with_context(|| format!("Failed to read working-tree file '{}'", rel_path))?;
@@ -927,6 +940,19 @@ fn resolve_repo_rel_path(repo_root: &Path, base_dir: &Path, raw: &str) -> Result
     };
 
     let normalized = lexical_normalize(&abs);
+    if let Ok(raw_rel) = normalized.strip_prefix(repo_root) {
+        let raw_rel_str = raw_rel
+            .components()
+            .filter_map(|c| match c {
+                Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        if !raw_rel_str.is_empty() {
+            crate::path_check::safe_join(repo_root, &raw_rel_str)?;
+        }
+    }
     let resolved = canonicalize_deepest_existing(&normalized)?;
 
     let relative = resolved

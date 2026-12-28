@@ -31,7 +31,7 @@ impl Target {
                 match name.as_str() {
                     "HEAD" | "index" | "MERGE_HEAD" | "MERGE_STATE" | "REBASE_STATE"
                     | "stashes.json" => {}
-                    _ if name.starts_with("refs/remotes/origin/") => {
+                    _ if is_remote_tracking_ref(name) || is_tag_ref(name) => {
                         crate::path_check::validate_ref_path(name)?
                     }
                     _ => validate_branch_ref(name)?,
@@ -170,7 +170,21 @@ impl<'a> Transaction<'a> {
             if let Content::Blob(hash) = content {
                 crate::objects::verify(&repo.rusty_dir, "blobs", hash)?;
             }
-            let (before, mode) = match current(&path)? {
+            let current_bytes = match current(&path) {
+                Ok(bytes) => bytes,
+                Err(_)
+                    if is_removable_remote_ref_dir(
+                        &repo.rusty_dir,
+                        target,
+                        &path,
+                        &self.changes,
+                    )? =>
+                {
+                    None
+                }
+                Err(error) => return Err(error),
+            };
+            let (before, mode) = match current_bytes {
                 Some(bytes) => {
                     let hash = hash_bytes(&bytes);
                     if content.digest().as_ref() == Some(&hash) {
@@ -277,7 +291,14 @@ fn replace(repo: &Repository, change: &Change, bytes: Option<&[u8]>) -> Result<(
         (Target::File(name), Some(data)) => {
             worktree::write_bytes_to_worktree(&repo.root, name, data, "transaction", change.mode)
         }
-        (Target::Metadata(_), Some(data)) => write_bytes_atomic(&path, data),
+        (Target::Metadata(name), Some(data)) => {
+            if is_remote_tracking_ref(name)
+                && matches!(fs::symlink_metadata(&path), Ok(m) if m.is_dir())
+            {
+                fs::remove_dir(&path)?;
+            }
+            write_bytes_atomic(&path, data)
+        }
         (_, None) => {
             fs::remove_file(&path)?;
             if let Some(parent) = path.parent() {
@@ -285,10 +306,96 @@ fn replace(repo: &Repository, change: &Change, bytes: Option<&[u8]>) -> Result<(
             }
             if let Target::File(name) = &change.target {
                 worktree::prune_empty_parents(&repo.root, name);
+            } else if let Target::Metadata(name) = &change.target
+                && is_remote_tracking_ref(name)
+            {
+                prune_empty_remote_ref_parents(&repo.rusty_dir, name, &path);
             }
             Ok(())
         }
     }
+}
+
+fn is_tag_ref(name: &str) -> bool {
+    name.strip_prefix("refs/tags/")
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+fn is_remote_tracking_ref(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("refs/remotes/") else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    matches!((parts.next(), parts.next()), (Some(r), Some(b)) if !r.is_empty() && !b.is_empty())
+}
+
+fn is_removable_remote_ref_dir(
+    rusty_dir: &Path,
+    target: &Target,
+    path: &Path,
+    changes: &BTreeMap<Target, Content>,
+) -> Result<bool> {
+    let Target::Metadata(name) = target else {
+        return Ok(false);
+    };
+    if !is_remote_tracking_ref(name)
+        || !matches!(fs::symlink_metadata(path), Ok(meta) if meta.is_dir())
+    {
+        return Ok(false);
+    }
+    let Ok(files) = list_regular_files_under(rusty_dir, path) else {
+        return Ok(false);
+    };
+    Ok(files
+        .into_iter()
+        .all(|rel| matches!(changes.get(&Target::Metadata(rel)), Some(Content::Absent))))
+}
+
+fn prune_empty_remote_ref_parents(rusty_dir: &Path, name: &str, file_path: &Path) {
+    let Some(remote_name) = name
+        .strip_prefix("refs/remotes/")
+        .and_then(|rest| rest.split('/').next())
+    else {
+        return;
+    };
+    let Ok(floor) = safe_join(rusty_dir, &format!("refs/remotes/{remote_name}")) else {
+        return;
+    };
+    let mut current = file_path.parent();
+    while let Some(dir) = current {
+        if dir == floor || !dir.starts_with(&floor) {
+            break;
+        }
+        if fs::remove_dir(dir).is_err() {
+            break;
+        }
+        current = dir.parent();
+    }
+}
+
+fn list_regular_files_under(base: &Path, dir: &Path) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current_dir) = stack.pop() {
+        for entry in fs::read_dir(&current_dir)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            let path = entry.path();
+            if ft.is_symlink() || (!ft.is_dir() && !ft.is_file()) {
+                bail!("Unsafe entry in {}", path.display());
+            }
+            if ft.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path
+                    .strip_prefix(base)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push(rel);
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl Journal {
@@ -346,28 +453,54 @@ impl Journal {
         for change in &self.changes {
             self.original(repo, change)?;
             let path = change.target.path(repo)?;
-            if let Target::File(name) = &change.target
-                && path.is_dir()
-                && change.after.is_none()
-            {
-                let prefix = format!("{name}/");
-                let children: BTreeSet<_> = self
-                    .changes
-                    .iter()
-                    .filter_map(|c| match &c.target {
-                        Target::File(p) if p.starts_with(&prefix) && c.before.is_none() => {
-                            Some(p.as_str())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                ensure!(
-                    !children.is_empty()
-                        && worktree::list_files_under(&repo.root, name)?
-                            .iter()
-                            .all(|p| children.contains(p.as_str())),
-                    "Unexpected directory contents at {name}"
-                );
+            let is_dir_replacement = match &change.target {
+                Target::File(name) if path.is_dir() && change.after.is_none() => {
+                    let prefix = format!("{name}/");
+                    let children: BTreeSet<_> = self
+                        .changes
+                        .iter()
+                        .filter_map(|c| match &c.target {
+                            Target::File(p) if p.starts_with(&prefix) && c.before.is_none() => {
+                                Some(p.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    ensure!(
+                        !children.is_empty()
+                            && worktree::list_files_under(&repo.root, name)?
+                                .iter()
+                                .all(|p| children.contains(p.as_str())),
+                        "Unexpected directory contents at {name}"
+                    );
+                    true
+                }
+                Target::Metadata(name)
+                    if is_remote_tracking_ref(name) && path.is_dir() && change.after.is_none() =>
+                {
+                    let prefix = format!("{name}/");
+                    let children: BTreeSet<_> = self
+                        .changes
+                        .iter()
+                        .filter_map(|c| match &c.target {
+                            Target::Metadata(p) if p.starts_with(&prefix) && c.before.is_none() => {
+                                Some(p.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    ensure!(
+                        !children.is_empty()
+                            && list_regular_files_under(&repo.rusty_dir, &path)?
+                                .iter()
+                                .all(|p| children.contains(p.as_str())),
+                        "Unexpected directory contents at {name}"
+                    );
+                    true
+                }
+                _ => false,
+            };
+            if is_dir_replacement {
                 restore.push(change);
                 continue;
             }

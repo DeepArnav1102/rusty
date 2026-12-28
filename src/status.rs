@@ -6,7 +6,6 @@ use crate::objects;
 use crate::repository::get_head_commit;
 use crate::tree::load_tree_files;
 use anyhow::{Context, Result};
-use crossterm::style::Stylize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::IsTerminal;
@@ -222,7 +221,7 @@ pub fn collect_status(repo_path: &Path, include_ignored: bool) -> Result<StatusR
 
 fn format_green(text: &str, use_color: bool) -> String {
     if use_color {
-        text.green().to_string()
+        format!("\x1b[32m{text}\x1b[0m")
     } else {
         text.to_string()
     }
@@ -230,7 +229,7 @@ fn format_green(text: &str, use_color: bool) -> String {
 
 fn format_red(text: &str, use_color: bool) -> String {
     if use_color {
-        text.red().to_string()
+        format!("\x1b[31m{text}\x1b[0m")
     } else {
         text.to_string()
     }

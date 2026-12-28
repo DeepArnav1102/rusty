@@ -4,13 +4,14 @@ use reqwest::{
     blocking::{Client, RequestBuilder},
 };
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::{self, Write};
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
 const DEFAULT_SERVER: &str = "http://localhost:3000";
 
-fn authenticated_url(raw: &str) -> Result<Url> {
+pub(crate) fn authenticated_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw).context("Invalid server URL")?;
     let host = url.host_str().context("Missing server host")?;
     let loopback = host == "localhost"
@@ -42,13 +43,32 @@ fn client(url: &Url, timeout_secs: u64) -> Result<Client> {
     Ok(builder.build()?)
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Credentials {
     pub email: String,
     pub token: String,
     pub server: String,
     #[serde(default)]
     pub username: Option<String>,
+}
+
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("email", &self.email)
+            .field("token", &"[REDACTED]")
+            .field("server", &self.server)
+            .field("username", &self.username)
+            .finish()
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredCredentials {
+    #[serde(flatten)]
+    active: Credentials,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    servers: std::collections::BTreeMap<String, Credentials>,
 }
 
 impl Credentials {
@@ -128,7 +148,7 @@ fn credentials_path() -> Result<PathBuf> {
     Ok(rusty_home.join("credentials.json"))
 }
 
-pub fn load_credentials() -> Result<Option<Credentials>> {
+fn load_store() -> Result<Option<StoredCredentials>> {
     let path = credentials_path()?;
 
     if !path.exists() {
@@ -141,16 +161,74 @@ pub fn load_credentials() -> Result<Option<Credentials>> {
         return Ok(None);
     }
 
-    let creds: Credentials = serde_json::from_str(&data)
+    let mut store: StoredCredentials = serde_json::from_str(&data)
         .context("Corrupted credentials file. Run `rusty login` to re-authenticate.")?;
-
-    Ok(Some(creds))
+    if store.servers.is_empty()
+        && let Ok(url) = authenticated_url(&store.active.server)
+    {
+        store
+            .servers
+            .insert(url.origin().ascii_serialization(), store.active.clone());
+    }
+    Ok(Some(store))
 }
 
-fn save_credentials(creds: &Credentials) -> Result<()> {
+pub fn load_credentials() -> Result<Option<Credentials>> {
+    Ok(load_store()?.map(|store| store.active))
+}
+
+pub fn load_all_credentials() -> Result<Vec<Credentials>> {
+    let Some(store) = load_store()? else {
+        return Ok(Vec::new());
+    };
+    let mut list = vec![store.active.clone()];
+    let active_origin = authenticated_url(&store.active.server)
+        .ok()
+        .map(|u| u.origin().ascii_serialization());
+    for (origin, creds) in store.servers {
+        if active_origin.as_deref() != Some(origin.as_str()) {
+            list.push(creds);
+        }
+    }
+    Ok(list)
+}
+
+fn save_store(store: &StoredCredentials) -> Result<()> {
     let path = credentials_path()?;
-    let data = serde_json::to_string_pretty(creds)?;
-    fs::write(&path, data)?;
+    let parent = path.parent().context("Invalid credentials path")?;
+    let data = serde_json::to_string_pretty(store)?;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp_path = parent.join(format!(".credentials.{}.{}.tmp", std::process::id(), nanos));
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let mut file = options.open(&temp_path)?;
+    let write_res = (|| -> Result<()> {
+        file.write_all(data.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&temp_path, &path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err.into());
+    }
 
     #[cfg(unix)]
     {
@@ -161,6 +239,68 @@ fn save_credentials(creds: &Credentials) -> Result<()> {
     Ok(())
 }
 
+fn save_credentials(creds: &Credentials) -> Result<()> {
+    let origin_key = authenticated_url(&creds.server)?
+        .origin()
+        .ascii_serialization();
+    let mut servers = load_store()?.map(|s| s.servers).unwrap_or_default();
+    servers.insert(origin_key, creds.clone());
+    save_store(&StoredCredentials {
+        active: creds.clone(),
+        servers,
+    })
+}
+
+#[cfg(unix)]
+struct EchoGuard {
+    fd: libc::c_int,
+    saved: libc::termios,
+}
+
+#[cfg(unix)]
+impl EchoGuard {
+    fn disable_if_tty() -> Option<Self> {
+        use std::os::unix::io::AsRawFd;
+        let stdin = io::stdin();
+        if !stdin.is_terminal() {
+            return None;
+        }
+        let fd = stdin.as_raw_fd();
+        let mut termios = std::mem::MaybeUninit::<libc::termios>::uninit();
+        if unsafe { libc::tcgetattr(fd, termios.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        let saved = unsafe { termios.assume_init() };
+        let mut hidden = saved;
+        hidden.c_lflag &= !libc::ECHO;
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &hidden) } != 0 {
+            return None;
+        }
+        Some(Self { fd, saved })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved);
+        }
+    }
+}
+
+fn read_secret_line() -> Result<String> {
+    #[cfg(unix)]
+    let _guard = EchoGuard::disable_if_tty();
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    #[cfg(unix)]
+    if _guard.is_some() {
+        println!();
+    }
+    Ok(input.trim().to_string())
+}
+
 fn remove_credentials() -> Result<()> {
     let path = credentials_path()?;
     if path.exists() {
@@ -169,101 +309,86 @@ fn remove_credentials() -> Result<()> {
     Ok(())
 }
 
-pub fn login(server_url_opt: Option<&str>) -> Result<()> {
-    let server_url = server_url_opt
-        .unwrap_or(DEFAULT_SERVER)
-        .trim_end_matches('/');
-    let server = authenticated_url(server_url)?;
-
-    println!("\n🔑 Rusty VCS Authentication");
-    println!("  Connect CLI to your Git Version Control account.");
-    println!("  (You can generate a Security Token / PAT in your website Profile Settings)\n");
-
-    print!("Enter your email: ");
-    io::stdout().flush()?;
-    let mut email = String::new();
-    io::stdin().read_line(&mut email)?;
-    let email = email.trim().to_string();
-
+/// Authenticate `email` + `token` against `server_url_opt` (or the default
+/// local server) and persist credentials atomically with `0o600` permissions.
+pub(crate) fn authenticate_and_save(
+    server_url_opt: Option<&str>,
+    email: &str,
+    token: &str,
+) -> Result<Credentials> {
+    let email = email.trim();
     if email.is_empty() {
         anyhow::bail!("Email cannot be empty");
     }
-
-    print!("Enter security token (PAT): ");
-    io::stdout().flush()?;
-    let mut token = String::new();
-    io::stdin().read_line(&mut token)?;
-    let token = token.trim().to_string();
-
+    let token = token.trim();
     if token.is_empty() {
         anyhow::bail!("Security token cannot be empty");
     }
 
-    println!("\nVerifying credentials with {}...", server_url);
+    let server_url = server_url_opt
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SERVER)
+        .trim_end_matches('/');
+    let server = authenticated_url(server_url)?;
 
     let client = client(&server, 30)?;
-    let login_url = format!("{}/api/v1/auth/cli/login", server_url);
+    let login_endpoints = [
+        (
+            format!("{}/api/v1/auth/cli/login", server_url),
+            serde_json::json!({ "email": email, "pat": token }),
+        ),
+        (
+            format!("{}/api/v1/auth/cli-login", server_url),
+            serde_json::json!({ "email": email, "pat": token }),
+        ),
+        (
+            format!("{}/auth/verify-token", server_url),
+            serde_json::json!({ "email": email, "token": token }),
+        ),
+    ];
 
-    let mut response = client
-        .post(&login_url)
-        .json(&serde_json::json!({
-            "email": email,
-            "pat": token
-        }))
-        .send();
-
-    // If 404, try fallback endpoint /api/v1/auth/cli-login
-    if let Ok(ref res) = response {
-        if res.status() == reqwest::StatusCode::NOT_FOUND {
-            let alt_cli_url = format!("{}/api/v1/auth/cli-login", server_url);
-            if let Ok(alt_res) = client
-                .post(&alt_cli_url)
-                .json(&serde_json::json!({
-                    "email": email,
-                    "pat": token
-                }))
-                .send()
-            {
-                response = Ok(alt_res);
-            }
+    let mut last_response = None;
+    for (endpoint, payload) in &login_endpoints {
+        let res = client
+            .post(endpoint)
+            .json(payload)
+            .send()
+            .with_context(|| format!("Failed to connect to server at {}", server_url))?;
+        let status = res.status();
+        let text = res.text().unwrap_or_default();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            last_response = Some((status, text));
+            continue;
         }
+        last_response = Some((status, text));
+        break;
     }
 
-    let (is_success, body_text, username) = match response {
-        Ok(res) => {
-            let status = res.status();
-            let text = res.text().unwrap_or_default();
-            if status.is_success() {
-                let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-                let username = parsed["data"]["user"]["username"]
+    let (is_success, body_text, username) = match last_response {
+        Some((status, text)) if status.is_success() => {
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let username = parsed["data"]["user"]["username"]
+                .as_str()
+                .map(|s| s.to_string());
+            (true, text, username)
+        }
+        Some((_, text)) => {
+            let err_msg = if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
+                parsed["message"]
                     .as_str()
-                    .map(|s| s.to_string());
-                (true, text, username)
+                    .map(|s| s.to_string())
+                    .unwrap_or(text)
             } else {
-                let err_msg = if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
-                    if let Some(msg) = parsed["message"].as_str() {
-                        msg.to_string()
-                    } else {
-                        text
-                    }
-                } else {
-                    text
-                };
-                (false, err_msg, None)
-            }
+                text
+            };
+            (false, err_msg, None)
         }
-        Err(err) => {
-            // Try fallback URL /auth/verify-token in case running on custom server
-            let alt_url = format!("{}/auth/verify-token", server_url);
-            match client
-                .post(&alt_url)
-                .json(&serde_json::json!({ "email": email, "token": token }))
-                .send()
-            {
-                Ok(res) if res.status().is_success() => (true, "OK".to_string(), None),
-                _ => anyhow::bail!("Failed to connect to server at {}: {}", server_url, err),
-            }
-        }
+        None => (
+            false,
+            "No authentication endpoint responded".to_string(),
+            None,
+        ),
     };
 
     if !is_success {
@@ -271,14 +396,80 @@ pub fn login(server_url_opt: Option<&str>) -> Result<()> {
     }
 
     let creds = Credentials {
-        email: email.clone(),
-        token,
+        email: email.to_string(),
+        token: token.to_string(),
         server: server.origin().ascii_serialization(),
         username,
     };
     save_credentials(&creds)?;
+    Ok(creds)
+}
 
-    println!("✓ Successfully logged in as {}", email);
+#[allow(dead_code)]
+pub fn login(server_url_opt: Option<&str>) -> Result<()> {
+    login_with_options(server_url_opt, None, false)
+}
+
+pub fn login_with_options(
+    server_url_opt: Option<&str>,
+    email_opt: Option<&str>,
+    token_stdin: bool,
+) -> Result<()> {
+    let server_url = server_url_opt
+        .unwrap_or(DEFAULT_SERVER)
+        .trim_end_matches('/');
+
+    let env_token = std::env::var("RUSTY_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let (email, token) = if token_stdin {
+        let email = match email_opt {
+            Some(e) => e.trim().to_string(),
+            None => anyhow::bail!("--email is required when using --token-stdin"),
+        };
+        let mut raw_token = String::new();
+        io::stdin().read_line(&mut raw_token)?;
+        (email, raw_token.trim().to_string())
+    } else if let (Some(email_val), Some(token_val)) = (email_opt, env_token) {
+        (email_val.trim().to_string(), token_val)
+    } else {
+        println!("\n🔑 Rusty VCS Authentication");
+        println!("  Connect CLI to your Git Version Control account.");
+        println!("  (You can generate a Security Token / PAT in your website Profile Settings)\n");
+
+        let email = match email_opt {
+            Some(e) => e.trim().to_string(),
+            None => {
+                print!("Enter your email: ");
+                io::stdout().flush()?;
+                let mut input = String::new();
+                io::stdin().read_line(&mut input)?;
+                input.trim().to_string()
+            }
+        };
+
+        let token = match std::env::var("RUSTY_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(t) => t,
+            None => {
+                print!("Enter security token (PAT): ");
+                io::stdout().flush()?;
+                read_secret_line()?
+            }
+        };
+        (email, token)
+    };
+
+    println!("\nVerifying credentials with {}...", server_url);
+
+    let creds = authenticate_and_save(server_url_opt, &email, &token)?;
+
+    println!("✓ Successfully logged in as {}", creds.email);
     if let Some(ref u) = creds.username {
         println!("  Username:    {}", u);
     }
@@ -288,7 +479,41 @@ pub fn login(server_url_opt: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn logout() -> Result<()> {
+    logout_with_options(None, true)
+}
+
+pub fn logout_with_options(server_opt: Option<&str>, all: bool) -> Result<()> {
+    if !all && let Some(raw_server) = server_opt {
+        let origin_key = authenticated_url(raw_server.trim())?
+            .origin()
+            .ascii_serialization();
+        let Some(mut store) = load_store()? else {
+            println!("No credentials found. Already logged out.");
+            return Ok(());
+        };
+        let Some(removed) = store.servers.remove(&origin_key) else {
+            println!("No credentials stored for {}.", origin_key);
+            return Ok(());
+        };
+        if store.servers.is_empty() {
+            remove_credentials()?;
+        } else {
+            let active_origin = authenticated_url(&store.active.server)
+                .ok()
+                .map(|u| u.origin().ascii_serialization());
+            if active_origin.as_deref() == Some(origin_key.as_str())
+                && let Some((_, next)) = store.servers.iter().next()
+            {
+                store.active = next.clone();
+            }
+            save_store(&store)?;
+        }
+        println!("Logged out from {} ({}).", origin_key, removed.email);
+        return Ok(());
+    }
+
     let creds = load_credentials()?;
     remove_credentials()?;
 
@@ -301,16 +526,34 @@ pub fn logout() -> Result<()> {
 }
 
 pub fn require_auth(origin: &str) -> Result<Credentials> {
-    let creds = load_credentials()?.ok_or_else(|| {
+    let store = load_store()?.ok_or_else(|| {
         anyhow::anyhow!("Authentication required. Run `rusty login` to authenticate.")
     })?;
-    creds.destination(origin)?;
-    Ok(creds)
+    let origin_key = authenticated_url(origin)?.origin().ascii_serialization();
+    if let Some(creds) = store.servers.get(&origin_key) {
+        creds.destination(origin)?;
+        return Ok(creds.clone());
+    }
+    store.active.destination(origin)?;
+    Ok(store.active)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_debug_redacts_token() {
+        let creds = Credentials {
+            email: "alice@example.org".into(),
+            token: "super-secret-pat-123".into(),
+            server: "https://example.org".into(),
+            username: Some("alice".into()),
+        };
+        let rendered = format!("{creds:?}");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("super-secret-pat-123"));
+    }
 
     #[test]
     fn credentials_are_scoped_to_normalized_origin() {

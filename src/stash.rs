@@ -70,10 +70,6 @@ pub(crate) struct StashEntry {
     pub(crate) worktree_files: BTreeMap<String, String>,
 }
 
-fn stash_store_path(repo_path: &Path) -> std::path::PathBuf {
-    repo_path.join(STASH_FILE)
-}
-
 fn load_store(repo_path: &Path) -> Result<StashStore> {
     let path = safe_join(repo_path, STASH_FILE)?;
     let data = match fs::read(&path) {
@@ -112,8 +108,9 @@ pub(crate) fn parse_store(data: &[u8]) -> Result<StashStore> {
 }
 
 fn save_store(repo_path: &Path, store: &StashStore) -> Result<()> {
+    let path = safe_join(repo_path, STASH_FILE)?;
     let data = serde_json::to_vec_pretty(store).context("Failed to serialize stash list")?;
-    write_bytes_atomic(&stash_store_path(repo_path), &data)
+    write_bytes_atomic(&path, &data)
 }
 
 fn head_files(repo_path: &Path, base_commit: Option<&str>) -> Result<BTreeMap<String, String>> {

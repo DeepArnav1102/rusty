@@ -15,13 +15,11 @@ pub struct Cli {
     pub no_graph: bool,
 
     #[command(subcommand)]
-    pub command: Option<Commands>,
+    pub command: Commands,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Launch interactive Terminal UI dashboard
-    Tui,
     Init,
     HashObject {
         file: String,
@@ -51,10 +49,66 @@ pub enum Commands {
     Commit {
         #[arg(short, long, visible_alias = "m")]
         message: String,
+
+        /// Automatically stage modifications and deletions of tracked files
+        #[arg(short, long, visible_alias = "a")]
+        all: bool,
+
+        /// Replace the tip commit on the current branch
+        #[arg(long)]
+        amend: bool,
+
+        /// Allow creating a commit with the exact same tree as its parent
+        #[arg(long)]
+        allow_empty: bool,
     },
-    Log,
-    Push,
-    Fetch,
+    Log {
+        /// Revision to start walking from (defaults to HEAD)
+        rev: Option<String>,
+
+        /// Limit the number of commits shown
+        #[arg(short = 'n', long = "max-count", visible_alias = "n")]
+        max_count: Option<usize>,
+
+        /// Condense each commit to a single line
+        #[arg(long)]
+        oneline: bool,
+
+        /// Show commits reachable from all branches, tags, and remotes
+        #[arg(short, long, visible_alias = "a", conflicts_with = "rev")]
+        all: bool,
+    },
+    Push {
+        /// Remote name (defaults to configured upstream or 'origin')
+        remote: Option<String>,
+
+        /// Branch name to push (defaults to current branch)
+        branch: Option<String>,
+
+        /// Push all local branches
+        #[arg(short, long, visible_alias = "a", conflicts_with = "branch")]
+        all: bool,
+
+        /// Record the target remote as the branch upstream
+        #[arg(short = 'u', long = "set-upstream", visible_alias = "u")]
+        set_upstream: bool,
+
+        /// Preview objects and refs that would be pushed without uploading
+        #[arg(short = 'n', long, visible_alias = "n")]
+        dry_run: bool,
+    },
+    Fetch {
+        /// Remote name (defaults to 'origin')
+        remote: Option<String>,
+
+        /// Fetch only a specific branch without pruning other remote-tracking refs
+        #[arg(short, long, visible_alias = "b")]
+        branch: Option<String>,
+
+        /// Preview tracking ref updates without downloading objects or modifying refs
+        #[arg(short = 'n', long, visible_alias = "n")]
+        dry_run: bool,
+    },
     /// Show changes between commits, the index, or the working tree
     Diff {
         /// Old side: commit, branch, revision, `index`, or `worktree`
@@ -136,29 +190,74 @@ pub enum Commands {
     Clone {
         url: String,
         directory: Option<String>,
+
+        /// Check out this remote branch instead of the default branch
+        #[arg(short, long, visible_alias = "b", conflicts_with = "no_checkout")]
+        branch: Option<String>,
+
+        /// Fetch history without checking out files into the working tree
+        #[arg(long)]
+        no_checkout: bool,
     },
     Checkout {
-        branch: String,
+        /// Branch name, commit/tag revision, or start-point when combined with -b
+        target: Option<String>,
+
+        /// Create and switch to a new branch at <target> (or HEAD)
+        #[arg(short = 'b', value_name = "NEW_BRANCH")]
+        create: Option<String>,
+
+        /// Detach HEAD at the target commit instead of switching to a branch
+        #[arg(long)]
+        detach: bool,
+
+        /// Restore working-tree paths from the index (`rusty checkout -- <paths...>`)
+        #[arg(last = true)]
+        paths: Vec<String>,
     },
     Rm {
         #[arg(short, long, visible_alias = "c")]
         cached: bool,
 
-        /// Remove matching paths recursively (index only)
+        /// Remove matching paths recursively
         #[arg(short, long, visible_alias = "r")]
         recursive: bool,
+
+        /// Override modified/staged file checks when deleting from the working tree
+        #[arg(short, long, visible_alias = "f")]
+        force: bool,
 
         path: String,
     },
     Login {
         #[arg(short, long, visible_alias = "s")]
         server: Option<String>,
+
+        /// Account email for non-interactive authentication
+        #[arg(short, long, visible_alias = "e")]
+        email: Option<String>,
+
+        /// Read the security token (PAT) from standard input (requires --email)
+        #[arg(long, requires = "email")]
+        token_stdin: bool,
     },
-    Logout,
-    Whoami,
+    Logout {
+        /// Remove stored credentials only for this server URL
+        #[arg(short, long, visible_alias = "s", conflicts_with = "all")]
+        server: Option<String>,
+
+        /// Remove credentials for all servers (default)
+        #[arg(short, long, visible_alias = "a")]
+        all: bool,
+    },
+    Whoami {
+        /// Output authenticated account details as JSON (never includes tokens)
+        #[arg(short, long, visible_alias = "j")]
+        json: bool,
+    },
     Remote {
         #[command(subcommand)]
-        command: RemoteCommands,
+        command: Option<RemoteCommands>,
     },
     Merge {
         branch: Option<String>,
@@ -175,15 +274,109 @@ pub enum Commands {
         semantic_check: Option<SemanticCheck>,
     },
     Branch {
+        /// Branch name (or old branch name when renaming with -m <old> <new>)
         name: Option<String>,
+
+        /// Start-point commit/ref (on create) or new branch name (on -m <old> <new>)
+        target: Option<String>,
 
         #[arg(short, long, visible_alias = "r")]
         remote: bool,
 
         #[arg(short, long, visible_alias = "a")]
         all: bool,
+
+        /// Delete a fully merged local branch
+        #[arg(short = 'd', long, visible_alias = "d")]
+        delete: bool,
+
+        /// Force delete a local branch regardless of merge status
+        #[arg(short = 'D', long = "force-delete", visible_alias = "D")]
+        force_delete: bool,
+
+        /// Rename a branch (`rusty branch -m [<old>] <new>`)
+        #[arg(short = 'm', long = "move", visible_alias = "m")]
+        rename: bool,
+
+        /// Print the name of the current branch
+        #[arg(long)]
+        show_current: bool,
     },
-    Pull,
+    /// List, create, or delete lightweight tags
+    Tag {
+        /// Tag name to create or delete (lists tags when omitted)
+        name: Option<String>,
+
+        /// Commit/revision to tag (defaults to HEAD)
+        target: Option<String>,
+
+        /// Delete the named tag
+        #[arg(short = 'd', long, visible_alias = "d")]
+        delete: bool,
+
+        /// Overwrite an existing tag
+        #[arg(short, long, visible_alias = "f")]
+        force: bool,
+    },
+    /// Apply the changes introduced by a single existing commit
+    CherryPick {
+        /// Commit or revision to cherry-pick
+        commit: Option<String>,
+
+        /// Abort an in-progress cherry-pick and restore pre-operation state
+        #[arg(short, long, visible_alias = "a", conflicts_with = "continue_pick")]
+        abort: bool,
+
+        /// Finish an in-progress cherry-pick after resolving conflicts
+        #[arg(short = 'c', long = "continue", visible_alias = "c")]
+        continue_pick: bool,
+    },
+    /// Show commit metadata and diff for a revision (defaults to HEAD)
+    Show {
+        /// Revision to inspect (defaults to HEAD)
+        rev: Option<String>,
+    },
+    /// Resolve a revision expression to its canonical commit hash or ref name
+    RevParse {
+        /// Revision expression (HEAD, branch, tag, remote ref, or hash prefix)
+        rev: String,
+
+        /// Print an 8-character short hash
+        #[arg(long)]
+        short: bool,
+
+        /// Print the symbolic branch name when HEAD or a branch ref is given
+        #[arg(long, conflicts_with = "short")]
+        abbrev_ref: bool,
+    },
+    Pull {
+        /// Remote name (defaults to branch upstream or 'origin')
+        remote: Option<String>,
+
+        /// Remote branch name (defaults to current branch)
+        branch: Option<String>,
+
+        /// Rebase local commits onto the fetched remote branch instead of merging
+        #[arg(
+            short,
+            long,
+            visible_alias = "r",
+            conflicts_with_all = ["ff_only", "allow_missing_graph", "semantic_check"]
+        )]
+        rebase: bool,
+
+        /// Refuse to merge unless the branch can be fast-forwarded
+        #[arg(long)]
+        ff_only: bool,
+
+        /// Proceed with a strict semantic check even when the graph is unusable
+        #[arg(short = 'm', long, visible_alias = "m")]
+        allow_missing_graph: bool,
+
+        /// Override the knowledge-graph merge pre-check policy
+        #[arg(short, long, visible_alias = "s", value_enum)]
+        semantic_check: Option<SemanticCheck>,
+    },
     Fsck {
         /// Show objects that exist but are never directly referenced
         #[arg(short, long, visible_alias = "d", default_value_t = true, action = clap::ArgAction::Set)]
@@ -700,7 +893,23 @@ pub enum StashCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum RemoteCommands {
+    /// List configured remotes (default when no subcommand is passed)
+    List {
+        /// Show remote URLs alongside names
+        #[arg(short, long, visible_alias = "v")]
+        verbose: bool,
+    },
+    /// Add or update a remote
     Add { name: String, url: String },
+    /// Update the URL of an existing remote
+    SetUrl { name: String, url: String },
+    /// Remove a remote and its tracking refs
+    #[command(visible_alias = "rm")]
+    Remove { name: String },
+    /// Rename an existing remote and its tracking refs
+    Rename { old: String, new: String },
+    /// Show details and tracked branches for one or all remotes
+    Show { name: Option<String> },
 }
 
 #[cfg(test)]

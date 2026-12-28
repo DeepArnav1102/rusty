@@ -1,6 +1,6 @@
 # `src/` — Rusty Core Architecture, CLI & Protocol Reference
 
-This directory implements Rusty's distributed version control core, command-line dispatch (`rusty` and `rty`), remote HTTP sync client, interactive TUI, and embedded knowledge-graph integration.
+This directory implements Rusty's distributed version control core, command-line dispatch (`rusty` and `rty`), remote HTTP sync client, and embedded knowledge-graph integration.
 
 ## Architecture Overview
 
@@ -45,7 +45,6 @@ Rusty separates **authoritative history** (`.rusty/`) from **derived code intell
 | [`reset/`](reset/README.md) | Three-lever plan-oriented reset & `recover reset` | [`src/reset/README.md`](reset/README.md) |
 | [`diff/`](diff/README.md) | Diff IR, line algorithms, rename detection, JSON v2, `--semantic` | [`src/diff/README.md`](diff/README.md) |
 | [`ignore/`](ignore/README.md) | Layered `.rustyignore` / `.gitignore` matching and walk | [`src/ignore/README.md`](ignore/README.md) |
-| [`tui/`](tui/README.md) | Ratatui dashboard, modals, keybindings, Unix output capture | [`src/tui/README.md`](tui/README.md) |
 | [`codegraph/`](codegraph/README.md) | `kg` config, lifecycle hooks, semantic merge pre-check, `graph bench` | [`src/codegraph/README.md`](codegraph/README.md) |
 
 ---
@@ -107,13 +106,25 @@ Both `rusty` and `rty` share `src/cli.rs` and `src/lib.rs`. Single-letter shortc
 | Global | `g` → `--no-graph` |
 | `add`, `graph update` | `f` → `--force` |
 | `status` / `check-ignore` | `i` → `--ignored` / `v` → `--verbose` |
-| `commit`, `stash`, `stash push` | `m` → `--message` |
-| `rm` | `c` → `--cached`, `r` → `--recursive` |
-| `branch` | `a` → `--all`, `r` → `--remote` |
-| `login` | `s` → `--server` |
+| `commit` | `m` → `--message`, `a` → `--all` (also `--amend`, `--allow-empty`) |
+| `log` | `n` → `--max-count`, `a` → `--all` (also `--oneline`) |
+| `rm` | `c` → `--cached`, `r` → `--recursive`, `f` → `--force` |
+| `branch` | `a` → `--all`, `r` → `--remote`, `d` → `--delete`, `D` → `--force-delete`, `m` → `--move` (also `--show-current`) |
+| `tag` | `d` → `--delete`, `f` → `--force` |
+| `cherry-pick` | `a` → `--abort`, `c` → `--continue` |
+| `checkout` | `b` → create branch (also `--detach`, `-- <paths...>`) |
+| `login` | `s` → `--server`, `e` → `--email` (also `--token-stdin` / `RUSTY_TOKEN`) |
+| `logout` | `s` → `--server`, `a` → `--all` |
+| `whoami` | `j` → `--json` |
+| `remote` | `list` (`v` → `--verbose`), `add`, `set-url`, `remove` (`rm`), `rename`, `show` |
+| `push` | `a` → `--all`, `u` → `--set-upstream`, `n` → `--dry-run` |
+| `fetch` | `b` → `--branch`, `n` → `--dry-run` |
+| `clone` | `b` → `--branch` (also `--no-checkout`) |
 | `diff` | `c` → `--cached`, `a` → `--algorithm`, `u` → `--context`, `M` → `--find-renames`, `r` → `--rename-similarity`, `m` → `--minimal`, `w` → `--ignore-whitespace`, `S` → `--semantic`, `f` → `--format`, `s` → `--stat`, `n` → `--numstat`, `j` → `--json`, `C` → `--color` |
+| `pull` | `r` → `--rebase`, `s` → `--semantic-check`, `m` → `--allow-missing-graph` (also `--ff-only`) |
 | `merge` | `a` → `--abort`, `s` → `--semantic-check`, `m` → `--allow-missing-graph` |
 | `blame` | `L` → `--line-range`, `f` → `--first-parent`, `s` → `--short`, `m` → `--show-message`, `w` → `--working-tree`, `j` → `--json` |
+| `stash`, `stash push` | `m` → `--message` |
 | `stash show` | `p` → `--patch` |
 | `rebase` | `o` → `--onto`, `c` → `--continue`, `s` → `--skip`, `a` → `--abort`, `n` → `--dry-run`, `j` → `--json` |
 | `reset` | `r` → `--move-ref`, `i` → `--index`, `w` → `--worktree`, `s` → `--soft`, `m` → `--mixed`, `H` → `--hard` |
@@ -155,10 +166,10 @@ Credentials are stored at `~/.rusty/credentials.json` (`0600` on Unix) and sent 
 ### Wire Encoding & Sync Rules
 
 - Objects are transferred as JSON with `type`, `hash`, `data` (base64), and `encoding: "base64"`. Downloaded objects verify their SHA-256 hash against the requested digest (both base64-encoded and legacy raw UTF-8 payloads).
-- **`push`:** requires an attached `HEAD`, collects all reachable objects, batch-checks missing hashes, uploads in chunks of 100, and updates the remote ref (reporting `409`/`400` conflicts). No force-push or multi-branch push.
-- **`fetch`:** downloads commits → trees → blobs level by level, validates branch names, atomically updates `refs/remotes/origin/*`, and prunes deleted remote branches.
-- **`pull`:** runs `fetch` followed by `merge origin/<current-branch>`.
-- **`clone`:** creates the target directory, initializes, configures `origin`, fetches, and checks out `main`, `master`, or the first remote branch.
+- **`push`:** defaults to the branch's configured upstream (or `origin`) and attached `HEAD` branch (or accepts `[remote] [branch]`, `--all`, `--set-upstream`/`-u`, and `--dry-run`/`-n`). Collects reachable objects, batch-checks missing hashes (supporting `existing_typed`), uploads in chunks of 100, updates the remote ref, and updates local `refs/remotes/<remote>/<branch>`.
+- **`fetch`:** defaults to `origin` (or accepts `[remote]`, `--branch`/`-b`, and `--dry-run`/`-n`). Downloads commits → trees → blobs level by level, validates branch names, atomically updates `refs/remotes/<remote>/*`, and prunes deleted remote branches.
+- **`pull`:** runs `fetch` followed by `merge` (or `--rebase` / `--ff-only`) against `<remote>/<branch>`, honoring `--semantic-check` and `--allow-missing-graph`.
+- **`clone`:** creates the target directory (with automatic cleanup on failure), initializes, configures `origin`, fetches, and checks out `--branch` (or `main`/`master`/first branch, unless `--no-checkout` is set).
 
 ---
 
@@ -167,7 +178,8 @@ Credentials are stored at `~/.rusty/credentials.json` (`0600` on Unix) and sent 
 - `path_check.rs`: rejects absolute paths, `..` traversal, path separators in tree entries, metadata paths during restore/reset, symlinks, and special files.
 - `safe_join` guards all working-tree writes across merge, checkout, and reset.
 - All downloaded object hashes and remote branch names are validated before becoming filesystem paths.
-- Advisory locking (`state/lock.rs`), atomic writes (`state/index.rs`), checksummed reset backups (`state/operation.rs`), and `0600` credential permissions protect local state.
+- Advisory locking (`state/lock.rs`), atomic writes (`state/index.rs`), checksummed reset backups (`state/operation.rs`), and atomic `0600` credential storage (`auth.rs`) protect local state.
+- See [`SECURITY_PATCHES.md`](../SECURITY_PATCHES.md) for the recorded security patch ledger and logging rules, and [`FEATURE_LOG.md`](../FEATURE_LOG.md) for the feature changelog ledger.
 
 ---
 

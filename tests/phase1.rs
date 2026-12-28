@@ -215,3 +215,257 @@ fn rebase_can_abort_or_skip_a_delete_modify_conflict() {
     assert_eq!(repo.read(".rusty/refs/heads/topic"), main);
     repo.run(&["fsck"]);
 }
+
+#[test]
+fn rm_cached_unstages_already_deleted_file_and_rejects_outside_paths() {
+    let repo = Repo::new();
+    repo.stage("sub/gone.txt", "bye");
+    repo.run(&["commit", "-m", "add sub/gone.txt"]);
+
+    fs::remove_file(repo.root.join("sub/gone.txt")).unwrap();
+    repo.run(&["rm", "--cached", "sub/gone.txt"]);
+
+    let index: Value = serde_json::from_slice(&repo.read(".rusty/index")).unwrap();
+    assert!(index["entries"].get("sub/gone.txt").is_none());
+
+    repo.refuse(&["rm", "--cached", "../outside.txt"], "outside");
+    repo.run(&["commit", "-m", "remove deleted file"]);
+    repo.run(&["fsck"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn add_blame_and_stash_reject_symlinks() {
+    let repo = Repo::new();
+    repo.stage("real.txt", "line1\n");
+    repo.run(&["commit", "-m", "base"]);
+
+    let outside = repo.root.parent().unwrap().join("secret.txt");
+    fs::write(&outside, "secret\n").unwrap();
+
+    // 1. `rusty add` refuses symlinks pointing inside or outside the repo.
+    std::os::unix::fs::symlink(repo.root.join("real.txt"), repo.root.join("sym_in.txt")).unwrap();
+    repo.refuse(&["add", "sym_in.txt"], "symlink");
+    std::os::unix::fs::symlink(&outside, repo.root.join("sym_out.txt")).unwrap();
+    repo.refuse(&["add", "sym_out.txt"], "symlink");
+
+    // 2. `blame --working-tree` refuses a tracked file replaced by a symlink.
+    fs::remove_file(repo.root.join("real.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, repo.root.join("real.txt")).unwrap();
+    repo.refuse(&["blame", "--working-tree", "real.txt"], "symlink");
+
+    // Even a symlink pointing to another file inside the repo is refused by `blame --working-tree`.
+    fs::write(repo.root.join("other.txt"), "other\n").unwrap();
+    fs::remove_file(repo.root.join("real.txt")).unwrap();
+    std::os::unix::fs::symlink(repo.root.join("other.txt"), repo.root.join("real.txt")).unwrap();
+    repo.refuse(&["blame", "--working-tree", "real.txt"], "symlink");
+
+    // 3. `stash` refuses a symlinked `.rusty/stashes.json` metadata file.
+    fs::remove_file(repo.root.join("real.txt")).unwrap();
+    repo.put("real.txt", "dirty\n");
+    std::os::unix::fs::symlink(&outside, repo.root.join(".rusty/stashes.json")).unwrap();
+    repo.refuse(&["stash", "push"], "symlink");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "secret\n");
+}
+
+#[test]
+fn tag_create_list_delete_resolve_and_fsck() {
+    let repo = Repo::new();
+    repo.stage("a.txt", "one\n");
+    repo.run(&["commit", "-m", "first"]);
+    let first = String::from_utf8(repo.read(".rusty/refs/heads/main"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    repo.stage("a.txt", "two\n");
+    repo.run(&["commit", "-m", "second"]);
+    let second = String::from_utf8(repo.read(".rusty/refs/heads/main"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    repo.refuse(&["tag", "../evil"], "Unsafe");
+    repo.refuse(&["tag", "HEAD"], "Unsafe");
+    repo.run(&["tag", "v1.0"]);
+    repo.run(&["tag", "v0.9", "HEAD^"]);
+    repo.refuse(&["tag", "v1.0"], "already exists");
+    repo.run(&["tag", "v1.0", "HEAD^", "-f"]);
+
+    let listed = String::from_utf8(repo.command(&["tag"]).stdout).unwrap();
+    assert_eq!(listed, "v0.9\nv1.0\n");
+
+    let rev = String::from_utf8(repo.command(&["rev-parse", "v0.9"]).stdout)
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(rev, first);
+
+    let show = String::from_utf8(repo.command(&["show", "v1.0"]).stdout).unwrap();
+    assert!(show.contains(&first));
+
+    repo.run(&["tag", "-d", "v0.9"]);
+    let listed_after = String::from_utf8(repo.command(&["tag"]).stdout).unwrap();
+    assert_eq!(listed_after, "v1.0\n");
+    assert_ne!(first, second);
+    repo.run(&["fsck", "--strict"]);
+}
+
+#[test]
+fn cherry_pick_clean_and_conflict_continue_abort() {
+    let repo = Repo::new();
+    repo.stage("shared.txt", "base\n");
+    repo.run(&["commit", "-m", "base"]);
+
+    repo.run(&["branch", "topic"]);
+    repo.run(&["checkout", "topic"]);
+    repo.stage("feat.txt", "clean feat\n");
+    repo.run(&["commit", "-m", "add feat"]);
+    let clean_commit = String::from_utf8(repo.read(".rusty/refs/heads/topic"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    repo.stage("shared.txt", "topic change\n");
+    repo.run(&["commit", "-m", "topic shared"]);
+    let conflict_commit = String::from_utf8(repo.read(".rusty/refs/heads/topic"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    repo.run(&["checkout", "main"]);
+    repo.stage("shared.txt", "main change\n");
+    repo.run(&["commit", "-m", "main shared"]);
+
+    // 1. Clean cherry-pick commits automatically.
+    repo.run(&["cherry-pick", &clean_commit]);
+    assert_eq!(repo.read("feat.txt"), b"clean feat\n");
+
+    // 2. Conflicting cherry-pick pauses for resolution, supports --abort and --continue.
+    repo.run(&["cherry-pick", &conflict_commit]);
+    repo.refuse(&["cherry-pick", "--continue"], "Unresolved");
+    repo.run(&["cherry-pick", "--abort"]);
+    assert_eq!(repo.read("shared.txt"), b"main change\n");
+
+    repo.run(&["cherry-pick", &conflict_commit]);
+    repo.put("shared.txt", "resolved\n");
+    repo.run(&["add", "shared.txt"]);
+    repo.run(&["cherry-pick", "--continue"]);
+    assert_eq!(repo.read("shared.txt"), b"resolved\n");
+    repo.run(&["fsck"]);
+}
+
+#[test]
+fn branch_start_point_delete_rename_and_show_current() {
+    let repo = Repo::new();
+    repo.stage("f.txt", "v1\n");
+    repo.run(&["commit", "-m", "c1"]);
+    let c1 = String::from_utf8(repo.read(".rusty/refs/heads/main"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    repo.stage("f.txt", "v2\n");
+    repo.run(&["commit", "-m", "c2"]);
+
+    let cur = String::from_utf8(repo.command(&["branch", "--show-current"]).stdout).unwrap();
+    assert_eq!(cur.trim(), "main");
+
+    repo.run(&["branch", "from-c1", "HEAD^"]);
+    assert_eq!(
+        String::from_utf8(repo.read(".rusty/refs/heads/from-c1"))
+            .unwrap()
+            .trim(),
+        c1
+    );
+
+    repo.run(&["checkout", "-b", "unmerged"]);
+    repo.stage("u.txt", "unmerged\n");
+    repo.run(&["commit", "-m", "unmerged"]);
+    repo.run(&["checkout", "main"]);
+
+    repo.refuse(&["branch", "-d", "main"], "currently checked-out");
+    repo.refuse(&["branch", "-d", "unmerged"], "not fully merged");
+    repo.run(&["branch", "-D", "unmerged"]);
+    repo.run(&["branch", "-d", "from-c1"]);
+    assert!(!repo.root.join(".rusty/refs/heads/from-c1").exists());
+
+    repo.run(&["branch", "-m", "trunk"]);
+    let renamed = String::from_utf8(repo.command(&["branch", "--show-current"]).stdout).unwrap();
+    assert_eq!(renamed.trim(), "trunk");
+    repo.run(&["fsck"]);
+}
+
+#[test]
+fn checkout_create_detach_and_restore_paths() {
+    let repo = Repo::new();
+    repo.stage("a.txt", "v1\n");
+    repo.run(&["commit", "-m", "c1"]);
+    let c1 = String::from_utf8(repo.read(".rusty/refs/heads/main"))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    repo.stage("a.txt", "v2\n");
+    repo.run(&["commit", "-m", "c2"]);
+
+    // Restore working-tree file from index via `checkout -- <path>`.
+    repo.put("a.txt", "dirty\n");
+    repo.run(&["checkout", "--", "a.txt"]);
+    assert_eq!(repo.read("a.txt"), b"v2\n");
+
+    // Detached checkout at commit / HEAD^.
+    repo.run(&["checkout", "--detach", "HEAD^"]);
+    assert_eq!(repo.read("a.txt"), b"v1\n");
+    assert_eq!(
+        String::from_utf8(repo.read(".rusty/HEAD")).unwrap().trim(),
+        c1
+    );
+    let cur = String::from_utf8(repo.command(&["branch", "--show-current"]).stdout).unwrap();
+    assert!(cur.trim().is_empty());
+
+    // `-b` creates new branch and switches to it.
+    repo.run(&["checkout", "-b", "hotfix", "main"]);
+    assert_eq!(repo.read("a.txt"), b"v2\n");
+    let cur2 = String::from_utf8(repo.command(&["branch", "--show-current"]).stdout).unwrap();
+    assert_eq!(cur2.trim(), "hotfix");
+}
+
+#[test]
+fn rm_worktree_commit_options_log_show_and_rev_parse() {
+    let repo = Repo::new();
+    repo.stage("dir/keep.txt", "k1\n");
+    repo.stage("dir/drop.txt", "d1\n");
+    repo.run(&["commit", "-m", "initial"]);
+
+    // Non-cached rm refuses dirty files unless -f, then deletes both index & disk.
+    repo.put("dir/drop.txt", "modified\n");
+    repo.refuse(&["rm", "dir/drop.txt"], "local modifications");
+    repo.run(&["rm", "-f", "dir/drop.txt"]);
+    assert!(!repo.root.join("dir/drop.txt").exists());
+    repo.run(&["commit", "-m", "remove drop"]);
+
+    // `commit -a` auto-stages tracked edits; `--amend` replaces tip; `--allow-empty` succeeds.
+    repo.put("dir/keep.txt", "k2\n");
+    repo.run(&["commit", "-a", "-m", "auto edit"]);
+    repo.run(&["commit", "--amend", "-m", "amended edit"]);
+    repo.run(&["commit", "--allow-empty", "-m", "empty marker"]);
+
+    let log_oneline =
+        String::from_utf8(repo.command(&["log", "-n", "2", "--oneline"]).stdout).unwrap();
+    let lines: Vec<_> = log_oneline.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("empty marker"));
+    assert!(lines[1].contains("amended edit"));
+
+    let short = String::from_utf8(repo.command(&["rev-parse", "--short", "HEAD"]).stdout).unwrap();
+    assert_eq!(short.trim().len(), 8);
+    let abbrev =
+        String::from_utf8(repo.command(&["rev-parse", "--abbrev-ref", "HEAD"]).stdout).unwrap();
+    assert_eq!(abbrev.trim(), "main");
+
+    let show = String::from_utf8(repo.command(&["show", "HEAD^"]).stdout).unwrap();
+    assert!(show.contains("amended edit"));
+    assert!(show.contains("+k2"));
+    repo.run(&["fsck"]);
+}

@@ -116,7 +116,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
             target: "repository metadata".into(),
         });
     }
-    if !repo_path.join("HEAD").exists() {
+    if !safe_join(repo_path, "HEAD")?.exists() {
         problems.push(Problem {
             severity: ProblemSeverity::Error,
             code: "HEAD_MISSING",

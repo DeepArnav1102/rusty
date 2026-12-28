@@ -30,6 +30,15 @@ pub fn add_file(file_path: &Path, repo_path: &Path, force: bool) -> Result<()> {
         cwd.join(file_path)
     };
 
+    if let Ok(meta) = std::fs::symlink_metadata(&target_path)
+        && meta.file_type().is_symlink()
+    {
+        anyhow::bail!(
+            "Refusing to stage symlink '{}' (tracked files must be regular files)",
+            file_path.display()
+        );
+    }
+
     if target_path.exists() {
         let canonical_target = target_path.canonicalize()?;
         if !canonical_target.starts_with(&repo_root) {
@@ -115,6 +124,7 @@ pub fn add_file(file_path: &Path, repo_path: &Path, force: bool) -> Result<()> {
             if IgnoreEngine::is_internal_path(&rel_path) {
                 anyhow::bail!("Cannot add internal repository files");
             }
+            crate::path_check::safe_join(&repo_root, &rel_path)?;
             if !index.contains(&rel_path) && ignore.is_ignored(&rel_path, false) {
                 anyhow::bail!("{}", ignored_message(&rel_path));
             }
