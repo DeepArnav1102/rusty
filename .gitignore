@@ -18,6 +18,7 @@ target/
 # Local working notes and generated reports stay private to each checkout.
 *.md
 !README.md
+!/BENCHMARK.md
 !/RELEASE.md
 !/kg/CHANGELOG.md
 /md/*
