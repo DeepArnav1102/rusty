@@ -902,8 +902,7 @@ and groups declaration lines by file. Repeat `--expand FILE:LINE` to request
 several names at once. Use the same target and snapshot; after an index change,
 request a fresh list. The default (`--tests named`) is cheaper if you need
 all names. Uncertain or same-line callers stay named. Rebuild older indexes
-with `rusty graph index` to populate test evidence. See the
-[Phase 4 results and tradeoffs](md/PHASE_GRAPH_4_DECISIONS.md).
+with `rusty graph index` to populate test evidence.
 
 #### `neighborhood`
 
@@ -980,8 +979,7 @@ Finds shortest call paths. Defaults: depth 8 (hard cap 32), one path (hard cap 5
 
 For neighborhood, impact and callchain, choose `--view named` **instead of**
 `--format` for concise text with qualified names and definition lines. A
-`[truncated]` marker means the answer is partial. See the
-[Phase 2–3 measurements and examples](md/PHASE_GRAPH_2_3_DECISIONS.md).
+`[truncated]` marker means the answer is partial.
 
 ### Exporting
 
@@ -1078,7 +1076,7 @@ Send `if_state` **only when you still have the exact prior answer**.
 `unchanged` means reuse it, not that the worktree is fresh. Honor `stale=true`
 and `[truncated]`. For inventory, follow the printed `offset` for more entries.
 For a known symbol, start with `view: "brief"` rather than requesting a
-repository overview first. In the [Phase 5 measurements](md/PHASE_GRAPH_5_DECISIONS.md),
+repository overview first. In Phase 5 measurements,
 cold MCP replies fell from 2,785 to 901 tokens (67.6% fewer). In a separate
 OpenCode trial, the 15 equally successful pairs used 43.2% more uncached
 input with graph tools enabled. Profile the Rusty CLI with
@@ -1344,7 +1342,7 @@ The suites use `tempfile` for isolated repositories and stores. Coverage include
 
 ### Manual and end-to-end testing
 
-CI executes the quick starts in both READMEs and the [diff guide's JSON contract](md/RUSTY_DIFF_MANUAL_TESTING.md#11-json-contract-checks) in temporary directories. To run them locally from the root:
+CI executes the quick starts in both READMEs and the [diff guide's JSON contract](src/diff/DIFF_MANUAL_TESTING.md#11-json-contract-checks) in temporary directories. To run them locally from the root:
 
 ```bash
 cargo build --locked --bins
@@ -1607,7 +1605,6 @@ rusty/
 │   ├── benches/               # Criterion indexing and query benchmarks
 │   ├── examples/              # MCP and memory examples
 │   └── md/                    # design, testing, performance, MCP docs
-└── md/                        # Rusty architecture and manual test guides
 ```
 
 ### Suggested reading order

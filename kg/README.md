@@ -67,8 +67,7 @@ overview, `view: "brief"` or `field` for symbols, and `view: "named"` for
 callers, neighborhoods, call chains and impact. `tests: "locations"` enables
 snapshot-bound caller expansion, and `additional` supplies extra impact roots.
 Use `if_state` only with a retained response. See the
-[argument examples](../README.md#concise-mcp-views) and
-[measured tradeoffs](../md/PHASE_GRAPH_5_DECISIONS.md).
+[argument examples](../README.md#concise-mcp-views).
 
 `query overview --view inventory` reports indexed files per language and likely
 executable entrypoints. It reads live Cargo manifests and indexed call records
@@ -94,8 +93,7 @@ For test navigation, use `kg query callers NAME --tests locations`. Rust
 the heading into `kg query callers NAME --snapshot "$SNAPSHOT" --expand FILE:LINE`.
 Repeat `--expand` for more than one declaration. Refresh the list after an
 index update. Run `kg index` once on older stores to collect this evidence.
-Use the default `--tests named` when every name matters. See the
-[Phase 4 decision record](../md/PHASE_GRAPH_4_DECISIONS.md).
+Use the default `--tests named` when every name matters.
 
 `query impact NAME [NAME ...]` accepts unique names, qualified names or URIs.
 It merges dependents across roots, preferring direct membership. All roots
