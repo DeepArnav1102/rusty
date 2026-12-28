@@ -2,7 +2,7 @@
 
 **Baseline:** `testing` at `5f90b70` · **Date:** 2026-12-21 · **Scope:** the six Phase 3 goals in [audit §14](audit.md#14-recommended-implementation-roadmap), excluding `src/tui/`.
 
-The finding IDs below refer to the historical audit at `dcff087`. The implementation builds on the [Phase 2 snapshot and read-only query model](PHASE_2_DECISIONS.md). User-facing migration notes are in [Comparing changes](../README.md#comparing-changes) and the [MCP guide](../README.md#mcp-guide).
+The finding IDs below refer to the historical audit at `dcff087`. The implementation builds on the [Phase 2 snapshot and read-only query model](PHASE_2_DECISIONS.md). User-facing migration notes are in [Comparing changes](../src/diff/README.md) and the [MCP guide](../kg/src/mcp/README.md).
 
 ## 1. Use the same ignore rules as status
 
