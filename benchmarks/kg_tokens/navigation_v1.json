@@ -1,0 +1,67 @@
+{
+  "version": "rusty-navigation-v1",
+  "revision": "b4c762980f9e2ea57a313cd9535697e3086dbc7f",
+  "system": "Read-only repository benchmark. Use local tools for evidence. If graph tools are available, try an appropriate graph query first. Check source for missing or ambiguous facts. Reply only with the requested declaration locations as path:line, one per line, no Markdown. Do not make changes.",
+  "steps": 7,
+  "tasks": [
+    {
+      "id": "reexport",
+      "prompt": "Locate lock_for_recovery on the Repository type re-exported by src/state. Return its method declaration location.",
+      "source": ["pub use .*Repository;|impl Repository|fn lock_for_recovery\\(", "src/state"],
+      "query": ["symbol", "Repository::lock_for_recovery"],
+      "expected": ["src/state/repository.rs:80"]
+    },
+    {
+      "id": "macro",
+      "prompt": "In src/state/repository.rs which two test functions call current_branch_name inside assert_eq! macros? Return both test declaration locations.",
+      "source": ["fn test_|assert_eq!\\(|repo\\.current_branch_name\\(", "src/state/repository.rs"],
+      "query": ["callers", "Repository::current_branch_name"],
+      "expected": ["src/state/repository.rs:129", "src/state/repository.rs:154"]
+    },
+    {
+      "id": "receiver",
+      "prompt": "Locate the discover method on Repository, excluding the free function and other receiver types. Return its declaration location.",
+      "source": ["impl (Repository|IgnoreEngine)|fn discover\\(", "src"],
+      "query": ["symbol", "Repository::discover"],
+      "expected": ["src/state/repository.rs:19"]
+    },
+    {
+      "id": "closure",
+      "prompt": "In src/diff, locate the function enclosing the closures which invoke parse_symbols on both old and new inputs. Return its declaration location once.",
+      "source": ["fn annotate\\(|parse_symbols\\(", "src/diff"],
+      "query": ["callers", "parse_symbols"],
+      "expected": ["src/diff/semantic.rs:138"]
+    },
+    {
+      "id": "ambiguous",
+      "prompt": "Of the Rust functions named is_binary, locate the one in the diff subsystem. Return its declaration location.",
+      "source": ["fn is_binary\\(", "src"],
+      "query": ["symbol", "is_binary"],
+      "pick_path": "src/diff/binary.rs",
+      "expected": ["src/diff/binary.rs:10"]
+    },
+    {
+      "id": "engine_chain",
+      "prompt": "In kg/src/engine, locate Engine::apply_path and the Engine method it calls for an existing regular file. Return both declarations in call order.",
+      "source": ["fn apply_path\\(|metadata.is_file\\(\\).*self\\.|fn update_file\\(", "kg/src/engine"],
+      "query": ["callchain", "--from", "Engine::apply_path", "--to", "Engine::update_file", "--view", "named"],
+      "expected": ["kg/src/engine/mod.rs:388", "kg/src/engine/mod.rs:444"]
+    },
+    {
+      "id": "engine_callers",
+      "prompt": "Which functions under kg/src/engine directly call parse_git_status? Include tests. Return only the caller declarations in that directory.",
+      "source": ["fn discover_changes\\(|parse_git_status\\(|fn test_parse_git_status", "kg/src/engine"],
+      "query": ["callers", "parse_git_status"],
+      "scope": "kg/src/engine/",
+      "expected": ["kg/src/engine/vcs_hook.rs:395", "kg/src/engine/vcs_hook.rs:769"]
+    },
+    {
+      "id": "changed_snapshot",
+      "prompt": "Using the current snapshot, locate the declaration of the Rust function summarize in src/diff. Return its current declaration location.",
+      "prepend": {"path": "src/diff/binary.rs", "text": "// navigation-v1: shifted declaration\n"},
+      "source": ["fn summarize\\(", "src/diff"],
+      "query": ["symbol", "summarize"],
+      "expected": ["src/diff/binary.rs:16"]
+    }
+  ]
+}

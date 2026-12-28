@@ -1,0 +1,1748 @@
+{
+  "revision": "b4c762980f9e2ea57a313cd9535697e3086dbc7f",
+  "encoding": "o200k_base",
+  "tiktoken": "0.14.0",
+  "python": "3.14.10",
+  "warmups": 1,
+  "passes": 11,
+  "versions": {
+    "git": "git version 2.56.1",
+    "tar": "tar (GNU tar) 1.35",
+    "rg": "ripgrep 16.0.0",
+    "awk": "GNU Awk 5.4.1, API 4.1, PMA Avon 8-g1, (GNU MPFR 4.2.2, GNU MP 6.3.0)",
+    "sed": "sed (GNU sed) 4.10"
+  },
+  "binaries": {
+    "before": {
+      "version": "rusty 0.1.0",
+      "sha256": "48bf09759036d963e493b8a5b65ad3ada845ce0850dd7e4f6c91514b8f1c8b29"
+    },
+    "after": {
+      "version": "rusty 0.1.0",
+      "sha256": "a58eddba4bfa890a6af62626031bde44cf895cc528b2e0a579ec9f93125ae44c"
+    }
+  },
+  "setup": [
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "init"
+      ],
+      "stdout": "Initialized knowledge graph at /tmp/opencode/rusty-cli-0bq56v_j/indexed/rusty/.rusty/kg\nInitialized empty Rusty repository in .rusty\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        94.179358
+      ],
+      "tokens": 39
+    },
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "graph",
+        "index"
+      ],
+      "stdout": "Indexed 153 file(s), removed 0: 5548 nodes, 14451 edges, 13314 calls linked, 371 imports linked\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        4002.656831
+      ],
+      "tokens": 31
+    },
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "graph",
+        "status",
+        "--json"
+      ],
+      "stdout": "{\"active\":true,\"stale\":true,\"last_commit\":null,\"head\":null,\"snapshot_kind\":\"worktree\",\"storage_schema_version\":3,\"excluded_blobs\":{},\"pending_paths\":0,\"failures\":{},\"schema_version\":1,\"kg_dir\":\"/tmp/opencode/rusty-cli-0bq56v_j/indexed/rusty/.rusty/kg\"}\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        117.348713
+      ],
+      "tokens": 80
+    },
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "graph",
+        "status",
+        "--json"
+      ],
+      "stdout": "{\"active\":true,\"stale\":true,\"last_commit\":null,\"head\":null,\"snapshot_kind\":\"worktree\",\"storage_schema_version\":3,\"excluded_blobs\":{},\"pending_paths\":0,\"failures\":{},\"schema_version\":1,\"kg_dir\":\"/tmp/opencode/rusty-cli-0bq56v_j/indexed/rusty/.rusty/kg\"}\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        100.183123
+      ],
+      "tokens": 80
+    }
+  ],
+  "tasks": {
+    "inventory": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "--files",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "-g",
+              "*.py"
+            ],
+            "stdout": "benchmarks/diff/run_benchmark.py\nbenchmarks/kg_tokens/run_benchmark.py\nkg/benches/indexing.rs\nkg/benches/query.rs\nkg/examples/phase4_smoke.rs\nkg/examples/phase5_5_foundation.rs\nkg/examples/phase5_incremental.rs\nkg/examples/phase6_query.rs\nkg/examples/phase7_mcp.rs\nkg/examples/phase8_memory.rs\nkg/fuzz/fuzz_targets/codec.rs\nkg/fuzz/fuzz_targets/mcp_framing.rs\nkg/fuzz/fuzz_targets/uri.rs\nkg/src/engine/config.rs\nkg/src/engine/enrich.rs\nkg/src/engine/error.rs\nkg/src/engine/generation.rs\nkg/src/engine/indexer.rs\nkg/src/engine/invalidator.rs\nkg/src/engine/lock.rs\nkg/src/engine/mod.rs\nkg/src/engine/vcs_hook.rs\nkg/src/graph/edge.rs\nkg/src/graph/error.rs\nkg/src/graph/memory.rs\nkg/src/graph/mod.rs\nkg/src/lib.rs\nkg/src/main.rs\nkg/src/mcp/mod.rs\nkg/src/mcp/protocol.rs\nkg/src/mcp/server.rs\nkg/src/mcp/snapshot.rs\nkg/src/mcp/tools.rs\nkg/src/model/edge.rs\nkg/src/model/mod.rs\nkg/src/model/node.rs\nkg/src/model/uri.rs\nkg/src/parser/error.rs\nkg/src/parser/go.rs\nkg/src/parser/language.rs\nkg/src/parser/mod.rs\nkg/src/parser/python.rs\nkg/src/parser/rust.rs\nkg/src/parser/tree_sitter_adapter.rs\nkg/src/parser/typescript.rs\nkg/src/persistence/codec.rs\nkg/src/persistence/mod.rs\nkg/src/query/blast_radius.rs\nkg/src/query/callchain.rs\nkg/src/query/error.rs\nkg/src/query/export.rs\nkg/src/query/mod.rs\nkg/src/query/neighborhood.rs\nkg/src/query/overview.rs\nkg/src/query/serializers.rs\nkg/src/query/source.rs\nkg/src/query/symbol.rs\nkg/src/repository.rs\nkg/src/resolver/error.rs\nkg/src/resolver/heuristics.rs\nkg/src/resolver/linker.rs\nkg/src/resolver/mod.rs\nkg/src/resolver/scope.rs\nkg/src/storage/db.rs\nkg/src/storage/error.rs\nkg/src/storage/mod.rs\nkg/src/storage/reader.rs\nkg/src/storage/schema.rs\nkg/src/storage/transaction.rs\nkg/src/testing.rs\nkg/tests/crash_consistency.rs\nkg/tests/fuzz_smoke.rs\nkg/tests/mcp_stdio.rs\nkg/tests/phase3_regressions.rs\nkg/tests/properties.rs\nkg/tests/schema_migration.rs\nscripts/check_examples.py\nscripts/check_upgrade.py\nsrc/add.rs\nsrc/auth.rs\nsrc/bin/rty.rs\nsrc/blame.rs\nsrc/branch.rs\nsrc/checkout.rs\nsrc/cli.rs\nsrc/clone.rs\nsrc/codegraph/bench.rs\nsrc/codegraph/changes.rs\nsrc/codegraph/config.rs\nsrc/codegraph/hooks.rs\nsrc/codegraph/merge.rs\nsrc/codegraph/mod.rs\nsrc/codegraph/symbols.rs\nsrc/commit.rs\nsrc/diff/binary.rs\nsrc/diff/changeset.rs\nsrc/diff/differ.rs\nsrc/diff/ir.rs\nsrc/diff/mod.rs\nsrc/diff/renderer.rs\nsrc/diff/semantic.rs\nsrc/fetch.rs\nsrc/fsck.rs\nsrc/ignore/mod.rs\nsrc/ignore/tests.rs\nsrc/ignore/walk.rs\nsrc/index.rs\nsrc/lib.rs\nsrc/log.rs\nsrc/main.rs\nsrc/merge.rs\nsrc/objects.rs\nsrc/path_check.rs\nsrc/pull.rs\nsrc/push.rs\nsrc/rebase.rs\nsrc/remote.rs\nsrc/repository.rs\nsrc/reset/apply.rs\nsrc/reset/mod.rs\nsrc/reset/plan.rs\nsrc/reset/recover.rs\nsrc/reset/validate.rs\nsrc/rm.rs\nsrc/stash.rs\nsrc/state/index.rs\nsrc/state/lock.rs\nsrc/state/mod.rs\nsrc/state/operation/preflight.rs\nsrc/state/operation.rs\nsrc/state/refs.rs\nsrc/state/repository.rs\nsrc/state/revision.rs\nsrc/state/roots.rs\nsrc/state/transaction.rs\nsrc/state/worktree.rs\nsrc/status.rs\nsrc/test.rs\nsrc/tree.rs\nsrc/tui/app.rs\nsrc/tui/capture.rs\nsrc/tui/mod.rs\nsrc/tui/state.rs\nsrc/tui/theme.rs\nsrc/tui/ui.rs\ntest.rs\ntests/cli.rs\ntests/codegraph.rs\ntests/diff.rs\ntests/ignore.rs\ntests/phase0.rs\ntests/phase1.rs\ntests/support/repo.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              6.579468,
+              6.160559,
+              5.678096,
+              6.949487,
+              5.685988,
+              6.795346,
+              6.584566,
+              6.398299,
+              7.787931,
+              5.553708,
+              7.023029,
+              6.568991
+            ],
+            "tokens": 996
+          },
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "^(pub )?fn (main|run)\\("
+            ],
+            "stdout": "kg/examples/phase4_smoke.rs:5:fn main() -> Result<(), Box<dyn std::error::Error>> {\nkg/examples/phase5_5_foundation.rs:23:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase5_incremental.rs:24:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase6_query.rs:26:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase7_mcp.rs:25:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase8_memory.rs:19:fn main() -> Result<(), Box<dyn Error>> {\nkg/src/engine/invalidator.rs:366:fn main() {\nkg/src/engine/invalidator.rs:533:fn main() {\nkg/src/main.rs:364:fn main() -> anyhow::Result<()> {\nkg/src/resolver/linker.rs:1191:fn run() {\nkg/src/resolver/linker.rs:1254:fn main() {\nkg/src/resolver/linker.rs:1304:fn run() {\nkg/src/resolver/linker.rs:1467:fn run() {\nkg/src/resolver/linker.rs:1540:fn run() {\nsrc/bin/rty.rs:1:fn main() -> anyhow::Result<()> {\nsrc/lib.rs:42:pub fn run() -> Result<()> {\nsrc/main.rs:1:fn main() -> anyhow::Result<()> {\nsrc/test.rs:1:fn main(){\ntest.rs:1:fn main(){\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              10.928205,
+              10.350896,
+              9.594306,
+              9.096477,
+              9.510916,
+              9.157309,
+              8.931094,
+              9.163315,
+              9.260045,
+              9.703188,
+              10.917379,
+              8.849589
+            ],
+            "tokens": 326
+          }
+        ],
+        "ms": [
+          18.546701,
+          16.808142,
+          15.558751,
+          16.346281,
+          15.656739,
+          16.242567,
+          15.780288,
+          15.833367,
+          17.314561,
+          15.516497,
+          18.207901,
+          15.667145
+        ],
+        "tokens": 1322,
+        "median_ms": 15.833367
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "overview",
+              "--format",
+              "llm"
+            ],
+            "stdout": "overview rusty: 153f 5548n 14451e\nLANGS: rust(149), python(4)\nMODULES: src/codegraph/bench.rs(416s/192in), src/cli.rs(224s/0in), kg/src/model/node.rs(152s/125in), src/tui/app.rs(146s/166in), kg/src/main.rs(124s/13in), src/state/operation.rs(119s/153in), kg/src/resolver/linker.rs(108s/102in), kg/src/storage/db.rs(104s/284in), kg/src/engine/vcs_hook.rs(100s/83in), kg/src/query/serializers.rs(98s/142in), kg/src/query/mod.rs(90s/556in), src/rebase.rs(88s/95in), kg/src/engine/mod.rs(87s/326in), src/blame.rs(80s/77in), src/codegraph/mod.rs(80s/48in), src/diff/ir.rs(77s/2in), kg/src/mcp/tools.rs(76s/150in), src/reset/plan.rs(69s/40in), src/codegraph/config.rs(67s/119in), kg/src/resolver/scope.rs(66s/624in)\nENTRY: run(benchmarks/diff/run_benchmark.py:143), main(benchmarks/diff/run_benchmark.py:442), main(benchmarks/kg_tokens/run_benchmark.py:481), main(kg/examples/phase4_smoke.rs:5), main(kg/examples/phase5_5_foundation.rs:23), main(kg/examples/phase5_incremental.rs:24), main(kg/examples/phase6_query.rs:26), main(kg/examples/phase7_mcp.rs:25), main(kg/examples/phase8_memory.rs:19), engine_config(kg/src/main.rs:12), from(kg/src/main.rs:182), from(kg/src/main.rs:327), init_tracing(kg/src/main.rs:343), main(kg/src/main.rs:364), run_export_command(kg/src/main.rs:583), run_query_command(kg/src/main.rs:626), open_query_engine(kg/src/main.rs:788), parse_edge_kinds(kg/src/main.rs:810), print_query_output(kg/src/main.rs:826), report_query_error(kg/src/main.rs:834), print_stats(kg/src/main.rs:860), test_cli_parses_hook_command(kg/src/main.rs:887), test_cli_parses_index_update_and_remove(kg/src/main.rs:925), test_cli_status_stats_flag(kg/src/main.rs:971), test_cli_parses_query_neighborhood_flags(kg/src/main.rs:980), test_cli_parses_query_impact_flags(kg/src/main.rs:1032), test_cli_parses_query_overview_defaults(kg/src/main.rs:1070), test_cli_parses_query_callchain_flags(kg/src/main.rs:1089), test_cli_parses_export_flags(kg/src/main.rs:1130), test_cli_export_defaults_to_json_without_caps(kg/src/main.rs:1167), test_query_argument_conversions_are_stable(kg/src/main.rs:1187), test_cli_parses_mcp_command(kg/src/main.rs:1207), test_parse_edge_kinds_accepts_aliases_and_rejects_unknown(kg/src/main.rs:1244), run(kg/src/mcp/server.rs:47), handle(kg/src/mcp/server.rs:123), run(kg/src/mcp/server.rs:369), run(kg/src/query/callchain.rs:315), run(kg/src/query/neighborhood.rs:290), main(scripts/check_examples.py:31), run(scripts/check_examples.py:50), main(scripts/check_upgrade.py:12), run(scripts/check_upgrade.py:28), main(src/bin/rty.rs:1), handle(src/codegraph/hooks.rs:93), run(src/lib.rs:42), main(src/main.rs:1), init(src/repository.rs:10), main(src/test.rs:1), main(test.rs:1), run(tests/support/repo.rs:39)\n[truncated]\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              251.615569,
+              245.650634,
+              260.574738,
+              254.888959,
+              255.110565,
+              250.798774,
+              263.303367,
+              254.480667,
+              260.832592,
+              255.310451,
+              255.722375,
+              262.997951
+            ],
+            "tokens": 879
+          }
+        ],
+        "ms": [
+          252.290654,
+          245.876711,
+          260.769315,
+          255.09988,
+          255.320648,
+          250.984762,
+          263.53049,
+          254.698223,
+          261.03604,
+          255.530033,
+          255.977506,
+          263.314891
+        ],
+        "tokens": 879,
+        "median_ms": 255.530033
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "overview",
+              "--view",
+              "inventory"
+            ],
+            "stdout": "rust:149 python:4\nkg/src/main.rs:364 main\nsrc/bin/rty.rs:1 main\nsrc/lib.rs:42 run\nsrc/main.rs:1 main\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              94.448526,
+              94.094151,
+              98.475993,
+              94.430647,
+              97.373339,
+              97.339885,
+              98.300971,
+              97.862229,
+              96.601803,
+              97.309085,
+              97.960215,
+              100.448101
+            ],
+            "tokens": 38
+          }
+        ],
+        "ms": [
+          94.923307,
+          94.197377,
+          98.583898,
+          94.53052,
+          97.464482,
+          97.440596,
+          98.39407,
+          97.954558,
+          96.697206,
+          97.411961,
+          98.062114,
+          100.541689
+        ],
+        "tokens": 38,
+        "median_ms": 97.464482
+      },
+      "filtered": {
+        "stdout": "rust:149 python:4\nkg/src/main.rs:364 main\nsrc/bin/rty.rs:1 main\nsrc/lib.rs:42 run\nsrc/main.rs:1 main\n",
+        "tokens": 38
+      }
+    },
+    "symbol": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "^\\s*(pub(\\([^)]*\\))? )?fn create_commit\\s*\\("
+            ],
+            "stdout": "src/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              12.232001,
+              11.750376,
+              11.37498,
+              11.265678,
+              11.513475,
+              11.891036,
+              11.018649,
+              11.268611,
+              10.774903,
+              12.024433,
+              11.14143,
+              11.147646
+            ],
+            "tokens": 26
+          }
+        ],
+        "ms": [
+          12.294929,
+          11.821265,
+          11.435112,
+          11.323297,
+          11.572769,
+          11.950471,
+          11.075011,
+          11.331678,
+          10.83797,
+          12.101399,
+          11.215741,
+          11.206033
+        ],
+        "tokens": 26,
+        "median_ms": 11.331678
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "neighborhood",
+              "create_commit",
+              "--depth",
+              "1",
+              "--max-nodes",
+              "1",
+              "--format",
+              "json"
+            ],
+            "stdout": "{\n  \"schema_version\": 1,\n  \"query\": \"neighborhood sym://rusty/src/commit.rs#create_commit:fn\",\n  \"report\": {\n    \"root\": {\n      \"uri\": \"sym://rusty/src/commit.rs#create_commit:fn\",\n      \"repo\": \"rusty\",\n      \"name\": \"create_commit\",\n      \"qualified_name\": \"create_commit\",\n      \"kind\": \"function\",\n      \"file_path\": \"src/commit.rs\",\n      \"language\": \"rust\",\n      \"start_line\": 191,\n      \"end_line\": 268,\n      \"signature\": \"pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\",\n      \"docstring\": null\n    },\n    \"roots\": [\n      {\n        \"uri\": \"sym://rusty/src/commit.rs#create_commit:fn\",\n        \"repo\": \"rusty\",\n        \"name\": \"create_commit\",\n        \"qualified_name\": \"create_commit\",\n        \"kind\": \"function\",\n        \"file_path\": \"src/commit.rs\",\n        \"language\": \"rust\",\n        \"start_line\": 191,\n        \"end_line\": 268,\n        \"signature\": \"pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\",\n        \"docstring\": null\n      }\n    ],\n    \"nodes\": [\n      {\n        \"uri\": \"sym://rusty/src/commit.rs#create_commit:fn\",\n        \"repo\": \"rusty\",\n        \"name\": \"create_commit\",\n        \"qualified_name\": \"create_commit\",\n        \"kind\": \"function\",\n        \"file_path\": \"src/commit.rs\",\n        \"language\": \"rust\",\n        \"start_line\": 191,\n        \"end_line\": 268,\n        \"signature\": \"pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\",\n        \"docstring\": null\n      }\n    ],\n    \"edges\": [],\n    \"direction\": \"both\",\n    \"max_depth\": 1,\n    \"truncated\": true\n  }\n}\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              94.865688,
+              91.970977,
+              95.813015,
+              100.641492,
+              95.687999,
+              96.33864,
+              96.782343,
+              95.501453,
+              100.795492,
+              99.918356,
+              101.429791,
+              97.878501
+            ],
+            "tokens": 435
+          }
+        ],
+        "ms": [
+          94.99692,
+          92.084329,
+          95.962336,
+          100.749676,
+          95.812596,
+          96.451923,
+          96.888221,
+          95.612501,
+          100.909334,
+          100.033175,
+          101.534483,
+          97.990596
+        ],
+        "tokens": 435,
+        "median_ms": 96.888221
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "symbol",
+              "create_commit"
+            ],
+            "stdout": "src/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              91.181212,
+              94.243612,
+              94.436514,
+              98.384641,
+              99.846489,
+              94.911365,
+              93.679644,
+              96.360921,
+              95.656222,
+              99.209885,
+              96.586857,
+              97.072533
+            ],
+            "tokens": 25
+          }
+        ],
+        "ms": [
+          91.244627,
+          94.308634,
+          94.495459,
+          98.44233,
+          99.906273,
+          94.966539,
+          93.736425,
+          96.461561,
+          95.712654,
+          99.270369,
+          96.645244,
+          97.128126
+        ],
+        "tokens": 25,
+        "median_ms": 96.461561
+      },
+      "filtered": {
+        "stdout": "src/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\n",
+        "tokens": 25
+      }
+    },
+    "callers": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(create_commit)\\s*\\("
+            ],
+            "stdout": "src/codegraph/bench.rs:3188:        let base = crate::commit::create_commit(&repo_path, \"bench base\".to_string())?;\nsrc/codegraph/bench.rs:3238:        let target = crate::commit::create_commit(&repo_path, \"bench target\".to_string())?;\nsrc/codegraph/bench.rs:3268:        let base = crate::commit::create_commit(&repo_path, \"bench base\".to_string())?;\nsrc/codegraph/bench.rs:3278:        let ours = crate::commit::create_commit(&repo_path, \"bench ours\".to_string())?;\nsrc/codegraph/bench.rs:3294:        let theirs = crate::commit::create_commit(&repo_path, \"bench theirs\".to_string())?;\nsrc/codegraph/changes.rs:251:        let commit_hash = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:502:        let commit = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:519:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:524:        crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:561:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:607:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:616:        let second = crate::commit::create_commit(&repo_path, \"add bad\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:645:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:656:        let second = crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:745:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:761:        let second = crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:863:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:881:        let second = crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:923:        let a = crate::commit::create_commit(&repo, \"A\".into()).unwrap();\nsrc/codegraph/hooks.rs:934:        let b = crate::commit::create_commit(&repo, \"B\".into()).unwrap();\nsrc/codegraph/hooks.rs:953:        let c = crate::commit::create_commit(&repo, \"C\".into()).unwrap();\nsrc/codegraph/merge.rs:1139:        crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1148:        crate::commit::create_commit(&repo_path, \"main changes save\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1157:        crate::commit::create_commit(&repo_path, \"feature changes caller\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1193:        let base = crate::commit::create_commit(&repo, \"base\".into()).unwrap();\nsrc/codegraph/merge.rs:1202:        let ours = crate::commit::create_commit(&repo, \"excluded\".into()).unwrap();\nsrc/codegraph/merge.rs:1227:        let commit_hash = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1250:        let base = crate::commit::create_commit(&repo_path, \"base\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1260:            crate::commit::create_commit(&repo_path, \"ours modifies save\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1270:            crate::commit::create_commit(&repo_path, \"theirs adds caller\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1296:        let base = crate::commit::create_commit(&repo_path, \"base\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1306:            crate::commit::create_commit(&repo_path, \"ours calls helper\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1311:            crate::commit::create_commit(&repo_path, \"theirs deletes helper\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1332:        crate::commit::create_commit(&repo_path, \"base\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1337:        let feature_head = crate::commit::create_commit(&repo_path, \"feature\".to_string()).unwrap();\nsrc/codegraph/mod.rs:1090:        let c1 = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {\nsrc/lib.rs:109:            let hash = commit::create_commit(&repo_path, message)?;\nsrc/merge.rs:801:        create_commit(repo_path, msg.to_string()).unwrap()\nsrc/tui/app.rs:647:        let (res, out) = capture_stdout(|| crate::commit::create_commit(&repo_path, msg));\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              9.238116,
+              10.311017,
+              8.653404,
+              10.046738,
+              8.90644,
+              10.068668,
+              9.249639,
+              9.99722,
+              9.277925,
+              10.809614,
+              9.988001,
+              11.27343
+            ],
+            "tokens": 1198
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/codegraph/bench.rs:3188 src/codegraph/bench.rs:3238 src/codegraph/bench.rs:3268 src/codegraph/bench.rs:3278 src/codegraph/bench.rs:3294 src/codegraph/changes.rs:251 src/codegraph/hooks.rs:502 src/codegraph/hooks.rs:519 src/codegraph/hooks.rs:524 src/codegraph/hooks.rs:561 src/codegraph/hooks.rs:607 src/codegraph/hooks.rs:616 src/codegraph/hooks.rs:645 src/codegraph/hooks.rs:656 src/codegraph/hooks.rs:745 src/codegraph/hooks.rs:761 src/codegraph/hooks.rs:863 src/codegraph/hooks.rs:881 src/codegraph/hooks.rs:923 src/codegraph/hooks.rs:934 src/codegraph/hooks.rs:953 src/codegraph/merge.rs:1139 src/codegraph/merge.rs:1148 src/codegraph/merge.rs:1157 src/codegraph/merge.rs:1193 src/codegraph/merge.rs:1202 src/codegraph/merge.rs:1227 src/codegraph/merge.rs:1250 src/codegraph/merge.rs:1260 src/codegraph/merge.rs:1270 src/codegraph/merge.rs:1296 src/codegraph/merge.rs:1306 src/codegraph/merge.rs:1311 src/codegraph/merge.rs:1332 src/codegraph/merge.rs:1337 src/codegraph/mod.rs:1090 src/lib.rs:109 src/merge.rs:801 src/tui/app.rs:647",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/codegraph/bench.rs",
+              "src/codegraph/changes.rs",
+              "src/codegraph/hooks.rs",
+              "src/codegraph/merge.rs",
+              "src/codegraph/mod.rs",
+              "src/lib.rs",
+              "src/merge.rs",
+              "src/tui/app.rs"
+            ],
+            "stdout": "src/codegraph/bench.rs:3174:    fn new(files: usize, functions: usize) -> Result<Self> {\nsrc/codegraph/bench.rs:3257:    fn new(files: usize, functions: usize) -> Result<Self> {\nsrc/codegraph/changes.rs:242:    fn verify_tree_manifest_detects_drift_and_matches_when_synced() {\nsrc/codegraph/hooks.rs:497:    fn commit_indexes_new_files_and_advances_cursor() {\nsrc/codegraph/hooks.rs:514:    fn checkout_moves_graph_to_the_target_tree() {\nsrc/codegraph/hooks.rs:557:    fn empty_diff_recovers_drifted_manifest_before_stamping() {\nsrc/codegraph/hooks.rs:603:    fn non_utf8_commit_marks_stale_and_advances_cursor() {\nsrc/codegraph/hooks.rs:641:    fn rebase_cherry_pick_and_tag_hooks_reconcile_to_target_commit() {\nsrc/codegraph/hooks.rs:738:    fn create_gap_repo(\nsrc/codegraph/hooks.rs:859:    fn chunked_catch_up_advances_cursor_and_stays_stale_for_non_utf8() {\nsrc/codegraph/hooks.rs:918:    fn switching_targets_drops_partial_additions_and_relinks_late_definitions() {\nsrc/codegraph/merge.rs:1128:    fn merge_warns_and_syncs_then_abort_rebuilds() {\nsrc/codegraph/merge.rs:1189:    fn strict_precheck_rejects_incomplete_coverage_even_when_cursor_matches() {\nsrc/codegraph/merge.rs:1223:    fn scratch_engine_rejects_unsafe_hash_and_cleans_up_on_drop() {\nsrc/codegraph/merge.rs:1245:    fn theirs_new_caller_of_ours_modified_is_reported() {\nsrc/codegraph/merge.rs:1290:    fn theirs_deleted_symbol_ours_new_call_is_reported() {\nsrc/codegraph/merge.rs:1327:    fn fast_forward_on_merge_applied_reconciles_to_commit() {\nsrc/codegraph/mod.rs:1082:    fn status_report_reflects_synced_and_stale_and_serializes_json() {\nsrc/lib.rs:42:pub fn run() -> Result<()> {\nsrc/merge.rs:771:    fn write_and_commit(\nsrc/tui/app.rs:632:    pub fn run_commit(&mut self, message: &str) {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              37.504766,
+              41.501294,
+              41.490678,
+              38.399434,
+              41.375859,
+              38.318418,
+              39.029192,
+              39.350741,
+              41.959453,
+              43.400279,
+              40.456189,
+              38.57243
+            ],
+            "tokens": 488
+          }
+        ],
+        "ms": [
+          47.543054,
+          52.316007,
+          50.622914,
+          48.990654,
+          50.916597,
+          48.82939,
+          48.741181,
+          49.902153,
+          51.696584,
+          54.724972,
+          51.113339,
+          50.348717
+        ],
+        "tokens": 1686,
+        "median_ms": 50.622914
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "impact",
+              "create_commit",
+              "--depth",
+              "1",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius create_commit [sym:f969a2b8]:\nRISK: critical (21 direct callers (11-30); impact spans 9 files (> 6); entrypoint run reached)\nDIRECT: new(src/codegraph/bench.rs:3174) [sym:e871eb8c], new(src/codegraph/bench.rs:3257) [sym:d4c228fa], verify_tree_manifest_detects_drift_and_matches_when_synced(src/codegraph/changes.rs:242) [sym:0484e43a], commit_indexes_new_files_and_advances_cursor(src/codegraph/hooks.rs:497) [sym:97211238], checkout_moves_graph_to_the_target_tree(src/codegraph/hooks.rs:514) [sym:1f186425], empty_diff_recovers_drifted_manifest_before_stamping(src/codegraph/hooks.rs:557) [sym:49595470], non_utf8_commit_marks_stale_and_advances_cursor(src/codegraph/hooks.rs:603) [sym:317fc4db], rebase_cherry_pick_and_tag_hooks_reconcile_to_target_commit(src/codegraph/hooks.rs:641) [sym:ec086395], create_gap_repo(src/codegraph/hooks.rs:738) [sym:2a00b634], chunked_catch_up_advances_cursor_and_stays_stale_for_non_utf8(src/codegraph/hooks.rs:859) [sym:91144cc6], switching_targets_drops_partial_additions_and_relinks_late_definitions(src/codegraph/hooks.rs:918) [sym:e673927f], merge_warns_and_syncs_then_abort_rebuilds(src/codegraph/merge.rs:1128) [sym:56fa02ad], strict_precheck_rejects_incomplete_coverage_even_when_cursor_matches(src/codegraph/merge.rs:1189) [sym:1822cfa7], scratch_engine_rejects_unsafe_hash_and_cleans_up_on_drop(src/codegraph/merge.rs:1223) [sym:8b91e967], theirs_new_caller_of_ours_modified_is_reported(src/codegraph/merge.rs:1245) [sym:7b8fdca9], theirs_deleted_symbol_ours_new_call_is_reported(src/codegraph/merge.rs:1290) [sym:017a8ee7], fast_forward_on_merge_applied_reconciles_to_commit(src/codegraph/merge.rs:1327) [sym:0d2fa97d], status_report_reflects_synced_and_stale_and_serializes_json(src/codegraph/mod.rs:1082) [sym:9f44e378], run(src/lib.rs:42) [sym:c40ad097], write_and_commit(src/merge.rs:771) [sym:2fc7aef1], run_commit(src/tui/app.rs:632) [sym:f81e4595]\nFILES: src/codegraph/bench.rs, src/codegraph/changes.rs, src/codegraph/hooks.rs, src/codegraph/merge.rs, src/codegraph/mod.rs, src/commit.rs, src/lib.rs, src/merge.rs, src/tui/app.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              100.084787,
+              97.43487,
+              97.644952,
+              95.887326,
+              100.911498,
+              96.852463,
+              96.941231,
+              96.869993,
+              100.574794,
+              99.863111,
+              97.2984,
+              105.192978
+            ],
+            "tokens": 644
+          }
+        ],
+        "ms": [
+          100.460324,
+          97.57993,
+          97.807054,
+          96.005219,
+          101.034838,
+          96.987745,
+          97.061568,
+          97.032514,
+          101.299397,
+          99.994273,
+          97.432215,
+          105.328401
+        ],
+        "tokens": 644,
+        "median_ms": 97.57993
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "impact",
+              "create_commit",
+              "--depth",
+              "1",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius create_commit [sym:f969a2b8]:\nRISK: critical (21 direct callers (11-30); impact spans 9 files (> 6); entrypoint run reached)\nDIRECT: new(src/codegraph/bench.rs:3174) [sym:e871eb8c], new(src/codegraph/bench.rs:3257) [sym:d4c228fa], verify_tree_manifest_detects_drift_and_matches_when_synced(src/codegraph/changes.rs:242) [sym:0484e43a], commit_indexes_new_files_and_advances_cursor(src/codegraph/hooks.rs:497) [sym:97211238], checkout_moves_graph_to_the_target_tree(src/codegraph/hooks.rs:514) [sym:1f186425], empty_diff_recovers_drifted_manifest_before_stamping(src/codegraph/hooks.rs:557) [sym:49595470], non_utf8_commit_marks_stale_and_advances_cursor(src/codegraph/hooks.rs:603) [sym:317fc4db], rebase_cherry_pick_and_tag_hooks_reconcile_to_target_commit(src/codegraph/hooks.rs:641) [sym:ec086395], create_gap_repo(src/codegraph/hooks.rs:738) [sym:2a00b634], chunked_catch_up_advances_cursor_and_stays_stale_for_non_utf8(src/codegraph/hooks.rs:859) [sym:91144cc6], switching_targets_drops_partial_additions_and_relinks_late_definitions(src/codegraph/hooks.rs:918) [sym:e673927f], merge_warns_and_syncs_then_abort_rebuilds(src/codegraph/merge.rs:1128) [sym:56fa02ad], strict_precheck_rejects_incomplete_coverage_even_when_cursor_matches(src/codegraph/merge.rs:1189) [sym:1822cfa7], scratch_engine_rejects_unsafe_hash_and_cleans_up_on_drop(src/codegraph/merge.rs:1223) [sym:8b91e967], theirs_new_caller_of_ours_modified_is_reported(src/codegraph/merge.rs:1245) [sym:7b8fdca9], theirs_deleted_symbol_ours_new_call_is_reported(src/codegraph/merge.rs:1290) [sym:017a8ee7], fast_forward_on_merge_applied_reconciles_to_commit(src/codegraph/merge.rs:1327) [sym:0d2fa97d], status_report_reflects_synced_and_stale_and_serializes_json(src/codegraph/mod.rs:1082) [sym:9f44e378], run(src/lib.rs:42) [sym:c40ad097], write_and_commit(src/merge.rs:771) [sym:2fc7aef1], run_commit(src/tui/app.rs:632) [sym:f81e4595]\nFILES: src/codegraph/bench.rs, src/codegraph/changes.rs, src/codegraph/hooks.rs, src/codegraph/merge.rs, src/codegraph/mod.rs, src/commit.rs, src/lib.rs, src/merge.rs, src/tui/app.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              96.354635,
+              97.372012,
+              97.436057,
+              94.217351,
+              98.498063,
+              94.620685,
+              97.57106,
+              94.521511,
+              99.147238,
+              99.741029,
+              98.003448,
+              97.489346
+            ],
+            "tokens": 644
+          }
+        ],
+        "ms": [
+          96.483282,
+          97.502825,
+          97.551574,
+          94.344114,
+          98.620286,
+          94.758063,
+          97.686578,
+          94.641777,
+          99.268552,
+          99.878826,
+          98.128952,
+          97.68085
+        ],
+        "tokens": 644,
+        "median_ms": 97.68085
+      },
+      "filtered": {
+        "stdout": "direct:\nsrc/codegraph/bench.rs:3174\nsrc/codegraph/bench.rs:3257\nsrc/codegraph/changes.rs:242\nsrc/codegraph/hooks.rs:497\nsrc/codegraph/hooks.rs:514\nsrc/codegraph/hooks.rs:557\nsrc/codegraph/hooks.rs:603\nsrc/codegraph/hooks.rs:641\nsrc/codegraph/hooks.rs:738\nsrc/codegraph/hooks.rs:859\nsrc/codegraph/hooks.rs:918\nsrc/codegraph/merge.rs:1128\nsrc/codegraph/merge.rs:1189\nsrc/codegraph/merge.rs:1223\nsrc/codegraph/merge.rs:1245\nsrc/codegraph/merge.rs:1290\nsrc/codegraph/merge.rs:1327\nsrc/codegraph/mod.rs:1082\nsrc/lib.rs:42\nsrc/merge.rs:771\nsrc/tui/app.rs:632\n",
+        "tokens": 185
+      }
+    },
+    "neighborhood": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "^\\s*(pub(\\([^)]*\\))? )?fn validate_worktree_path\\s*\\("
+            ],
+            "stdout": "src/path_check.rs:109:pub fn validate_worktree_path(path: &str) -> Result<()> {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              12.590567,
+              12.062357,
+              12.341442,
+              12.057189,
+              11.633531,
+              11.971493,
+              10.657639,
+              12.38251,
+              13.335075,
+              11.507678,
+              11.690871,
+              11.77489
+            ],
+            "tokens": 22
+          },
+          {
+            "argv": [
+              "sed",
+              "-n",
+              "109,/^}/p",
+              "src/path_check.rs"
+            ],
+            "stdout": "pub fn validate_worktree_path(path: &str) -> Result<()> {\n    validate_rel_path(path)?;\n    if path\n        .split('/')\n        .any(|p| p.eq_ignore_ascii_case(\".rusty\") || p.eq_ignore_ascii_case(\".git\"))\n    {\n        bail!(\"unsafe path \\\"{path}\\\": targets repository metadata (.rusty or .git)\");\n    }\n    Ok(())\n}\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              1.702939,
+              1.605581,
+              1.640432,
+              1.569263,
+              1.998997,
+              2.15614,
+              2.288838,
+              1.718095,
+              1.791638,
+              2.16096,
+              1.744775,
+              1.722216
+            ],
+            "tokens": 81
+          },
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "^\\s*(pub(\\([^)]*\\))? )?fn validate_rel_path\\s*\\("
+            ],
+            "stdout": "src/path_check.rs:105:pub fn validate_rel_path(path: &str) -> Result<()> {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              11.21183,
+              11.386922,
+              11.577239,
+              11.619773,
+              11.338103,
+              11.906821,
+              14.720586,
+              14.488922,
+              12.535532,
+              11.207988,
+              11.235087,
+              12.363023
+            ],
+            "tokens": 21
+          },
+          {
+            "argv": [
+              "sed",
+              "-n",
+              "105,/^}/p",
+              "src/path_check.rs"
+            ],
+            "stdout": "pub fn validate_rel_path(path: &str) -> Result<()> {\n    validate_ref_path(path)\n}\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              2.121219,
+              1.649511,
+              1.714673,
+              1.699098,
+              1.756369,
+              1.774248,
+              3.172121,
+              1.870139,
+              1.723334,
+              2.109905,
+              2.520292,
+              1.556482
+            ],
+            "tokens": 21
+          }
+        ],
+        "ms": [
+          28.084086,
+          26.941413,
+          27.510899,
+          27.187743,
+          27.078023,
+          28.062715,
+          31.093477,
+          30.750696,
+          29.654118,
+          27.263312,
+          27.453629,
+          27.662315
+        ],
+        "tokens": 145,
+        "median_ms": 27.510899
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "neighborhood",
+              "validate_worktree_path",
+              "--depth",
+              "2",
+              "--direction",
+              "callees",
+              "--edges",
+              "calls",
+              "--format",
+              "llm"
+            ],
+            "stdout": "neighborhood validate_worktree_path [sym:dd7b6aa7] (3n, 2e):\nN sym:bdd05eb7 validate_ref_path src/path_check.rs:85\nN sym:4cfc73d5 validate_rel_path src/path_check.rs:105\nN sym:dd7b6aa7 validate_worktree_path src/path_check.rs:109\nE sym:4cfc73d5 -CALLS-> sym:bdd05eb7\nE sym:dd7b6aa7 -CALLS-> sym:4cfc73d5\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              93.756748,
+              96.93334,
+              92.535713,
+              92.15864,
+              99.610705,
+              94.588418,
+              97.577346,
+              94.694927,
+              100.370229,
+              99.233282,
+              101.568565,
+              100.119359
+            ],
+            "tokens": 122
+          }
+        ],
+        "ms": [
+          94.229225,
+          97.039359,
+          92.62951,
+          92.265917,
+          99.704431,
+          94.679421,
+          97.69419,
+          94.78551,
+          100.460045,
+          99.323099,
+          101.658241,
+          100.209314
+        ],
+        "tokens": 122,
+        "median_ms": 97.69419
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "neighborhood",
+              "validate_worktree_path",
+              "--depth",
+              "2",
+              "--direction",
+              "callees",
+              "--edges",
+              "calls",
+              "--format",
+              "llm"
+            ],
+            "stdout": "neighborhood validate_worktree_path [sym:dd7b6aa7] (3n, 2e):\nN sym:bdd05eb7 validate_ref_path src/path_check.rs:85\nN sym:4cfc73d5 validate_rel_path src/path_check.rs:105\nN sym:dd7b6aa7 validate_worktree_path src/path_check.rs:109\nE sym:4cfc73d5 -CALLS-> sym:bdd05eb7\nE sym:dd7b6aa7 -CALLS-> sym:4cfc73d5\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              93.826939,
+              96.193999,
+              92.162272,
+              97.256146,
+              96.693434,
+              94.748425,
+              97.204533,
+              95.437828,
+              98.591162,
+              99.514743,
+              102.872711,
+              97.965244
+            ],
+            "tokens": 122
+          }
+        ],
+        "ms": [
+          93.930443,
+          96.29918,
+          92.262844,
+          97.348756,
+          96.794635,
+          94.857517,
+          97.299308,
+          95.56473,
+          98.703886,
+          99.680058,
+          102.963365,
+          98.134679
+        ],
+        "tokens": 122,
+        "median_ms": 97.299308
+      },
+      "filtered": {
+        "stdout": "validate_rel_path -> validate_ref_path\nvalidate_worktree_path -> validate_rel_path\n",
+        "tokens": 17
+      }
+    },
+    "chain": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(similarity_ratio)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:369:                let score = similarity_ratio(old, new);\nsrc/diff/mod.rs:412:fn similarity_ratio(old: &[String], new: &[String]) -> usize {\nsrc/diff/mod.rs:536:        assert_eq!(similarity_ratio(&old, &same), 100);\nsrc/diff/mod.rs:537:        assert_eq!(similarity_ratio(&old, &half), 66);\nsrc/diff/mod.rs:538:        assert_eq!(similarity_ratio(&old, &none), 0);\nsrc/diff/mod.rs:539:        assert_eq!(similarity_ratio(&[], &[]), 100);\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              9.42529,
+              9.249429,
+              10.477518,
+              9.368229,
+              10.142491,
+              9.496458,
+              9.383665,
+              9.740134,
+              9.835328,
+              10.504757,
+              10.119093,
+              10.019639
+            ],
+            "tokens": 137
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:369 src/diff/mod.rs:536 src/diff/mod.rs:537 src/diff/mod.rs:538 src/diff/mod.rs:539",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:530:    fn similarity_ratio_scores_common_lines() {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              5.215817,
+              5.087379,
+              4.875131,
+              4.785315,
+              4.869683,
+              7.019397,
+              4.929188,
+              5.759671,
+              5.032134,
+              4.643606,
+              5.456,
+              5.623969
+            ],
+            "tokens": 31
+          },
+          {
+            "argv": [
+              "rg",
+              "-n",
+              "^#\\[cfg\\(test\\)\\]",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "516:#[cfg(test)]\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              4.414458,
+              4.036965,
+              3.989194,
+              3.912159,
+              4.937709,
+              5.622293,
+              4.858369,
+              3.984165,
+              5.277067,
+              5.367722,
+              4.185728,
+              4.137467
+            ],
+            "tokens": 6
+          },
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(apply_renames)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:104:    let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);\nsrc/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:579:        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);\nsrc/diff/mod.rs:608:        let (changed, renames) = apply_renames(\nsrc/diff/mod.rs:633:        let (changed, renames) = apply_renames(\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              9.871645,
+              10.036821,
+              9.294338,
+              9.824363,
+              10.421786,
+              8.551367,
+              9.97564,
+              10.055048,
+              8.415316,
+              10.045061,
+              9.574332,
+              8.661995
+            ],
+            "tokens": 129
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:104 src/diff/mod.rs:579 src/diff/mod.rs:608 src/diff/mod.rs:633",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:58:pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\nsrc/diff/mod.rs:573:    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {\nsrc/diff/mod.rs:592:    fn similarity_rename_pairs_edited_file() {\nsrc/diff/mod.rs:623:    fn similarity_rename_respects_threshold() {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              5.304585,
+              5.12621,
+              5.031226,
+              5.514388,
+              4.701016,
+              5.435887,
+              5.35047,
+              4.989182,
+              5.772452,
+              5.617754,
+              5.799899,
+              6.875036
+            ],
+            "tokens": 92
+          },
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(build_diff)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:51:    let diff = build_diff(repo_path, args)?;\nsrc/diff/mod.rs:58:pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              9.820452,
+              9.336871,
+              9.461398,
+              9.782039,
+              9.098782,
+              8.466439,
+              10.291741,
+              8.463436,
+              9.567696,
+              9.432275,
+              9.86997,
+              9.986045
+            ],
+            "tokens": 49
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:51",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:50:pub fn run_diff(repo_path: &Path, args: &DiffArgs, out: &mut dyn Write) -> Result<()> {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              4.753538,
+              4.868636,
+              5.124743,
+              4.75696,
+              4.896223,
+              5.220147,
+              4.755563,
+              6.967995,
+              5.593658,
+              6.68828,
+              4.754724,
+              5.583252
+            ],
+            "tokens": 35
+          }
+        ],
+        "ms": [
+          49.506152,
+          48.386038,
+          48.955034,
+          48.621403,
+          49.824489,
+          50.458019,
+          50.211689,
+          50.654692,
+          50.795143,
+          53.028038,
+          50.487702,
+          51.530712
+        ],
+        "tokens": 479,
+        "median_ms": 50.458019
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "callchain",
+              "--from",
+              "run_diff",
+              "--to",
+              "similarity_ratio",
+              "--format",
+              "llm"
+            ],
+            "stdout": "callchain run_diff -> similarity_ratio (1 path(s)):\n1: run_diff(src/diff/mod.rs:50) -> build_diff(src/diff/mod.rs:58) -> apply_renames(src/diff/mod.rs:291) -> similarity_ratio(src/diff/mod.rs:412)\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              97.660247,
+              97.210469,
+              96.408133,
+              100.335657,
+              96.788698,
+              102.206355,
+              96.681981,
+              105.033531,
+              98.870178,
+              100.04407,
+              102.800845,
+              105.034299
+            ],
+            "tokens": 59
+          }
+        ],
+        "ms": [
+          97.964476,
+          97.341072,
+          96.498857,
+          100.428686,
+          96.882705,
+          102.297848,
+          96.777174,
+          105.115524,
+          98.954756,
+          100.13647,
+          102.888356,
+          105.125512
+        ],
+        "tokens": 59,
+        "median_ms": 100.13647
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "callchain",
+              "--from",
+              "run_diff",
+              "--to",
+              "similarity_ratio",
+              "--format",
+              "llm"
+            ],
+            "stdout": "callchain run_diff -> similarity_ratio (1 path(s)):\n1: run_diff(src/diff/mod.rs:50) -> build_diff(src/diff/mod.rs:58) -> apply_renames(src/diff/mod.rs:291) -> similarity_ratio(src/diff/mod.rs:412)\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              98.264723,
+              93.68537,
+              94.929593,
+              102.204051,
+              94.933574,
+              104.480946,
+              98.951194,
+              101.48706,
+              102.14315,
+              96.920209,
+              101.573315,
+              105.64108
+            ],
+            "tokens": 59
+          }
+        ],
+        "ms": [
+          98.390438,
+          93.76939,
+          95.019967,
+          102.309721,
+          95.022762,
+          104.575372,
+          99.037098,
+          101.598527,
+          102.247004,
+          97.008279,
+          101.661105,
+          105.728731
+        ],
+        "tokens": 59,
+        "median_ms": 101.598527
+      },
+      "filtered": {
+        "stdout": "run_diff -> build_diff -> apply_renames -> similarity_ratio\n",
+        "tokens": 14
+      }
+    },
+    "impact": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(load_text_lines)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:348:            old_lines.insert(di, load_text_lines(from, repo_path, old_path));\nsrc/diff/mod.rs:354:            new_lines.insert(ai, load_text_lines(to, repo_path, new_path));\nsrc/diff/mod.rs:401:fn load_text_lines(side: &Side, repo_path: &Path, path: &str) -> Option<Vec<String>> {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              8.630217,
+              9.524115,
+              10.022223,
+              9.319201,
+              10.90362,
+              10.115043,
+              9.478928,
+              8.434033,
+              10.739284,
+              11.206802,
+              8.933607,
+              9.215976
+            ],
+            "tokens": 84
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:348 src/diff/mod.rs:354",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:291:fn apply_renames(\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              5.356407,
+              5.132007,
+              5.294458,
+              6.326782,
+              5.151912,
+              5.150236,
+              5.431906,
+              6.471563,
+              5.525004,
+              5.706661,
+              5.810165,
+              4.69948
+            ],
+            "tokens": 14
+          },
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(apply_renames)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:104:    let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);\nsrc/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:579:        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);\nsrc/diff/mod.rs:608:        let (changed, renames) = apply_renames(\nsrc/diff/mod.rs:633:        let (changed, renames) = apply_renames(\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              8.63748,
+              8.833665,
+              9.294826,
+              9.755709,
+              9.754941,
+              10.717144,
+              10.532693,
+              9.300065,
+              9.222192,
+              10.368776,
+              8.843652,
+              11.763925
+            ],
+            "tokens": 129
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:104 src/diff/mod.rs:579 src/diff/mod.rs:608 src/diff/mod.rs:633",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:58:pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\nsrc/diff/mod.rs:573:    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {\nsrc/diff/mod.rs:592:    fn similarity_rename_pairs_edited_file() {\nsrc/diff/mod.rs:623:    fn similarity_rename_respects_threshold() {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              5.368699,
+              5.612166,
+              4.912217,
+              4.823099,
+              4.858229,
+              4.7828,
+              4.791461,
+              5.874699,
+              4.880997,
+              5.449785,
+              6.616693,
+              5.312198
+            ],
+            "tokens": 92
+          }
+        ],
+        "ms": [
+          28.427845,
+          29.516112,
+          29.914626,
+          30.645794,
+          31.120087,
+          31.155007,
+          30.628753,
+          30.518963,
+          30.761661,
+          33.175515,
+          30.641325,
+          31.469432
+        ],
+        "tokens": 319,
+        "median_ms": 30.645794
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "impact",
+              "load_text_lines",
+              "--depth",
+              "2",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius load_text_lines [sym:8a511a47]:\nRISK: low (1 direct callers (0-2))\nDIRECT: apply_renames(src/diff/mod.rs:291) [sym:a9182099]\nTRANSITIVE: build_diff(src/diff/mod.rs:58) [sym:3e9a1031], lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order(src/diff/mod.rs:573) [sym:f220a8df], similarity_rename_pairs_edited_file(src/diff/mod.rs:592) [sym:71598adf], similarity_rename_respects_threshold(src/diff/mod.rs:623) [sym:9c73049e]\nFILES: src/diff/mod.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              94.288938,
+              94.885732,
+              93.915428,
+              93.553441,
+              92.795314,
+              95.149524,
+              100.079409,
+              102.497804,
+              95.812456,
+              95.345916,
+              99.544356,
+              97.836317
+            ],
+            "tokens": 154
+          }
+        ],
+        "ms": [
+          94.387974,
+          94.995803,
+          94.029269,
+          93.655479,
+          93.798374,
+          95.245695,
+          100.178654,
+          102.601099,
+          95.936146,
+          95.48532,
+          99.656311,
+          97.934723
+        ],
+        "tokens": 154,
+        "median_ms": 95.48532
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "impact",
+              "load_text_lines",
+              "--depth",
+              "2",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius load_text_lines [sym:8a511a47]:\nRISK: low (1 direct callers (0-2))\nDIRECT: apply_renames(src/diff/mod.rs:291) [sym:a9182099]\nTRANSITIVE: build_diff(src/diff/mod.rs:58) [sym:3e9a1031], lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order(src/diff/mod.rs:573) [sym:f220a8df], similarity_rename_pairs_edited_file(src/diff/mod.rs:592) [sym:71598adf], similarity_rename_respects_threshold(src/diff/mod.rs:623) [sym:9c73049e]\nFILES: src/diff/mod.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              91.394577,
+              92.312501,
+              92.649484,
+              95.303174,
+              93.412501,
+              98.500508,
+              97.091879,
+              99.160787,
+              95.072907,
+              94.228316,
+              100.478622,
+              101.318323
+            ],
+            "tokens": 154
+          }
+        ],
+        "ms": [
+          91.504227,
+          92.418031,
+          92.756272,
+          95.412475,
+          93.519777,
+          98.60541,
+          97.194057,
+          99.255702,
+          95.21692,
+          94.329935,
+          100.578845,
+          101.415474
+        ],
+        "tokens": 154,
+        "median_ms": 95.412475
+      },
+      "filtered": {
+        "stdout": "direct:\nsrc/diff/mod.rs:291\nindirect:\nsrc/diff/mod.rs:58\nsrc/diff/mod.rs:573\nsrc/diff/mod.rs:592\nsrc/diff/mod.rs:623\n",
+        "tokens": 45
+      }
+    },
+    "combined": {
+      "source": {
+        "commands": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(load_text_lines|normalize_ws)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:348:            old_lines.insert(di, load_text_lines(from, repo_path, old_path));\nsrc/diff/mod.rs:354:            new_lines.insert(ai, load_text_lines(to, repo_path, new_path));\nsrc/diff/mod.rs:401:fn load_text_lines(side: &Side, repo_path: &Path, path: &str) -> Option<Vec<String>> {\nsrc/diff/mod.rs:462:        let old_norm: Vec<_> = old_lines.iter().map(|l| normalize_ws(l)).collect();\nsrc/diff/mod.rs:463:        let new_norm: Vec<_> = new_lines.iter().map(|l| normalize_ws(l)).collect();\nsrc/diff/mod.rs:508:fn normalize_ws(line: &str) -> String {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              11.721672,
+              10.486039,
+              10.448814,
+              10.936656,
+              10.276166,
+              11.589392,
+              10.438407,
+              10.619437,
+              11.44922,
+              11.697716,
+              10.329385,
+              9.690687
+            ],
+            "tokens": 165
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:348 src/diff/mod.rs:354 src/diff/mod.rs:462 src/diff/mod.rs:463",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:433:fn text_file(\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              6.292629,
+              5.252623,
+              5.576616,
+              5.993988,
+              5.393912,
+              11.677043,
+              5.543651,
+              6.332509,
+              4.821213,
+              5.521582,
+              5.741791,
+              6.24388
+            ],
+            "tokens": 26
+          },
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "\\b(apply_renames|text_file)\\s*\\("
+            ],
+            "stdout": "src/diff/mod.rs:104:    let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);\nsrc/diff/mod.rs:165:            let mut file = text_file(path, old_bytes, new_bytes, args, status, old_hash, new_hash)?;\nsrc/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:433:fn text_file(\nsrc/diff/mod.rs:579:        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);\nsrc/diff/mod.rs:608:        let (changed, renames) = apply_renames(\nsrc/diff/mod.rs:633:        let (changed, renames) = apply_renames(\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              9.089912,
+              11.044071,
+              9.817798,
+              9.269334,
+              10.678313,
+              21.62286,
+              9.701513,
+              10.840903,
+              10.29209,
+              9.315011,
+              10.992877,
+              11.042605
+            ],
+            "tokens": 174
+          },
+          {
+            "argv": [
+              "awk",
+              "-v",
+              "sites=src/diff/mod.rs:104 src/diff/mod.rs:165 src/diff/mod.rs:579 src/diff/mod.rs:608 src/diff/mod.rs:633",
+              "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+              "src/diff/mod.rs"
+            ],
+            "stdout": "src/diff/mod.rs:58:pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\nsrc/diff/mod.rs:573:    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {\nsrc/diff/mod.rs:592:    fn similarity_rename_pairs_edited_file() {\nsrc/diff/mod.rs:623:    fn similarity_rename_respects_threshold() {\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              6.303036,
+              5.089404,
+              6.336489,
+              5.37708,
+              5.936229,
+              6.759099,
+              6.748484,
+              4.695988,
+              5.372121,
+              6.165239,
+              5.034229,
+              5.744375
+            ],
+            "tokens": 92
+          }
+        ],
+        "ms": [
+          33.852557,
+          32.32422,
+          32.604563,
+          32.065807,
+          32.884836,
+          52.133022,
+          32.873102,
+          32.95768,
+          32.407471,
+          33.132633,
+          32.518309,
+          33.15589
+        ],
+        "tokens": 457,
+        "median_ms": 32.873102
+      },
+      "before": {
+        "commands": [
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "impact",
+              "load_text_lines",
+              "--depth",
+              "2",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius load_text_lines [sym:8a511a47]:\nRISK: low (1 direct callers (0-2))\nDIRECT: apply_renames(src/diff/mod.rs:291) [sym:a9182099]\nTRANSITIVE: build_diff(src/diff/mod.rs:58) [sym:3e9a1031], lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order(src/diff/mod.rs:573) [sym:f220a8df], similarity_rename_pairs_edited_file(src/diff/mod.rs:592) [sym:71598adf], similarity_rename_respects_threshold(src/diff/mod.rs:623) [sym:9c73049e]\nFILES: src/diff/mod.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              96.90645,
+              97.523708,
+              97.23212,
+              96.320343,
+              94.402361,
+              96.88026,
+              99.201226,
+              98.207384,
+              97.932907,
+              95.27405,
+              98.730914,
+              99.850191
+            ],
+            "tokens": 154
+          },
+          {
+            "argv": [
+              "/tmp/opencode/b4c7629-rusty",
+              "graph",
+              "query",
+              "impact",
+              "normalize_ws",
+              "--depth",
+              "2",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius normalize_ws [sym:3323897d]:\nRISK: low (1 direct callers (0-2))\nDIRECT: text_file(src/diff/mod.rs:433) [sym:50c8c08f]\nTRANSITIVE: build_diff(src/diff/mod.rs:58) [sym:3e9a1031]\nFILES: src/diff/mod.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              94.908222,
+              96.542438,
+              95.180393,
+              98.150952,
+              92.581808,
+              101.072413,
+              96.250222,
+              100.257994,
+              95.434127,
+              96.956666,
+              100.267981,
+              100.548184
+            ],
+            "tokens": 78
+          }
+        ],
+        "ms": [
+          191.970348,
+          194.226781,
+          193.460202,
+          194.636399,
+          187.14697,
+          198.110235,
+          195.64819,
+          198.657092,
+          193.521943,
+          192.422152,
+          199.181181,
+          200.593302
+        ],
+        "tokens": 232,
+        "median_ms": 194.636399
+      },
+      "after": {
+        "commands": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "impact",
+              "load_text_lines",
+              "--depth",
+              "2",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius load_text_lines [sym:8a511a47]:\nRISK: low (1 direct callers (0-2))\nDIRECT: apply_renames(src/diff/mod.rs:291) [sym:a9182099]\nTRANSITIVE: build_diff(src/diff/mod.rs:58) [sym:3e9a1031], lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order(src/diff/mod.rs:573) [sym:f220a8df], similarity_rename_pairs_edited_file(src/diff/mod.rs:592) [sym:71598adf], similarity_rename_respects_threshold(src/diff/mod.rs:623) [sym:9c73049e]\nFILES: src/diff/mod.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              94.05965,
+              95.7716,
+              102.225632,
+              93.518659,
+              93.616088,
+              94.043238,
+              99.055327,
+              98.438558,
+              94.313733,
+              99.162952,
+              96.465543,
+              99.100234
+            ],
+            "tokens": 154
+          },
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "impact",
+              "normalize_ws",
+              "--depth",
+              "2",
+              "--format",
+              "llm"
+            ],
+            "stdout": "blast_radius normalize_ws [sym:3323897d]:\nRISK: low (1 direct callers (0-2))\nDIRECT: text_file(src/diff/mod.rs:433) [sym:50c8c08f]\nTRANSITIVE: build_diff(src/diff/mod.rs:58) [sym:3e9a1031]\nFILES: src/diff/mod.rs\n",
+            "stderr": "",
+            "exit": 0,
+            "ms": [
+              91.982501,
+              94.920793,
+              97.429701,
+              93.239643,
+              93.624679,
+              93.186983,
+              96.098527,
+              96.828857,
+              95.626609,
+              94.598964,
+              96.68226,
+              99.015936
+            ],
+            "tokens": 78
+          }
+        ],
+        "ms": [
+          186.202367,
+          190.94438,
+          199.846419,
+          186.9225,
+          187.418094,
+          187.421376,
+          195.319587,
+          195.424069,
+          190.115783,
+          193.966412,
+          193.308786,
+          198.2708
+        ],
+        "tokens": 232,
+        "median_ms": 193.308786
+      },
+      "filtered": {
+        "stdout": "direct:\nsrc/diff/mod.rs:291\nsrc/diff/mod.rs:433\nindirect:\nsrc/diff/mod.rs:58\nsrc/diff/mod.rs:573\nsrc/diff/mod.rs:592\nsrc/diff/mod.rs:623\n",
+        "tokens": 53
+      }
+    }
+  },
+  "files": 196,
+  "tree_sha256": "013351a7968ef7e3dc36456857e132b084f2265a5d82af33eea16a41817095e7",
+  "index_bytes": 71594059,
+  "totals": {
+    "source": {
+      "tokens": 4434,
+      "commands": 24,
+      "median_ms": 221.040244
+    },
+    "before": {
+      "tokens": 2525,
+      "commands": 8,
+      "median_ms": 942.924522
+    },
+    "after": {
+      "tokens": 1274,
+      "commands": 8,
+      "median_ms": 777.962005
+    },
+    "filtered": {
+      "tokens": 377
+    }
+  }
+}

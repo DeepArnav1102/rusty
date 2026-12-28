@@ -17,7 +17,7 @@ use crate::storage::{GraphStore, WriteBatch, WriteReport};
 
 use super::enrich::{EnrichmentReport, ModuleIndex, link_imports, link_return_types};
 use super::error::EngineError;
-use super::invalidator::file_hash_key;
+use super::invalidator::FileFacts;
 use super::{all_graph_edges, hash_source, read_source, set_repo_meta};
 
 /// Directories that never contain source to index.
@@ -413,10 +413,7 @@ fn rebuild_with_committer(
             for edge in &extraction.local_edges {
                 fresh.add_edge(edge.clone())?;
             }
-            facts.insert(
-                file_path.clone(),
-                super::invalidator::encode_facts(&extraction)?,
-            );
+            facts.insert(file_path.clone(), FileFacts::encode(&extraction, &hash)?);
             pending_calls.extend(extraction.pending_calls);
             if !extraction.imports.is_empty() {
                 imports_by_file.insert(file_path.clone(), extraction.imports);
@@ -499,7 +496,7 @@ fn apply_rebuild_chunks(
     files: &[String],
     fresh: &MemoryGraph,
     hashes: &BTreeMap<String, String>,
-    facts: &BTreeMap<String, String>,
+    facts: &BTreeMap<String, FileFacts>,
     edges: &[CodeEdge],
     chunk_size: usize,
     mut commit: impl FnMut(&WriteBatch) -> Result<WriteReport, EngineError>,
@@ -546,8 +543,7 @@ fn apply_rebuild_chunks(
                 }
             }
             if let Some(hash) = hashes.get(file_path) {
-                batch.set_meta(file_hash_key(file_path), hash.clone());
-                batch.set_meta(super::invalidator::facts_key(file_path), &facts[file_path]);
+                facts[file_path].stage(&mut batch, file_path, hash);
             }
         }
         for edge in &edges_by_chunk[chunk_index] {

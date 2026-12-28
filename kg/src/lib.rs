@@ -18,8 +18,8 @@ pub mod testing;
 pub use engine::{
     ChangeStatus, DEFAULT_GRAPH_FILE, DEFAULT_REBUILD_CHUNK_SIZE, DEFAULT_STORE_DIR,
     DiscoveryOptions, Engine, EngineConfig, EngineError, EnrichmentReport, FileChange, FileStatus,
-    FileUpdateReport, HookEvent, HookFailure, HookReport, HookRequest, IndexReport,
-    META_FILE_HASH_PREFIX, VcsKind, discover_changed_files, discover_changes,
+    FileUpdateReport, HookEvent, HookFailure, HookReport, HookRequest, IndexReport, InventoryEntry,
+    InventoryReport, META_FILE_HASH_PREFIX, VcsKind, discover_changed_files, discover_changes,
     discover_source_files, discover_source_files_with_options, file_hash_key,
     normalize_relative_path, parse_changed_paths, parse_git_status, run_hook,
 };

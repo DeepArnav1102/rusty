@@ -191,8 +191,31 @@ impl From<McpFormatArg> for OutputFormat {
 /// Query subcommands exposed by `kg query`.
 #[derive(Subcommand)]
 enum QueryCommands {
+    /// Show one definition's location and signature
+    Symbol {
+        /// Symbol URI, qualified name, or unique name
+        symbol: String,
+        /// Target repository path
+        #[arg(short, long, default_value = ".")]
+        path: PathBuf,
+        /// Store directory, relative to the repository unless absolute
+        #[arg(long, default_value = ".kg")]
+        store_dir: PathBuf,
+        /// Select an exact URI from an ambiguous lookup
+        #[arg(long)]
+        pick: Option<String>,
+        /// Return just one metadata field instead of the signature
+        #[arg(long, value_parser = ["uri", "doc", "span"])]
+        field: Option<String>,
+        /// Compact or llm for one line; json for the complete symbol
+        #[arg(long, value_enum)]
+        format: Option<FormatArg>,
+    },
     /// Show everything within k hops of a symbol
     Neighborhood {
+        /// Show named paths or directed edges with declaration locations
+        #[arg(long, value_parser = ["named"], conflicts_with = "format")]
+        view: Option<String>,
         /// Symbol URI, qualified name, or unique name
         symbol: String,
         /// Target repository path
@@ -223,10 +246,45 @@ enum QueryCommands {
         #[arg(long)]
         all: bool,
     },
-    /// Reverse dependency report with an explainable risk level
+    /// List direct callers grouped by file (CALLS edges only)
+    Callers {
+        /// Symbol URI, qualified name, or unique name
+        symbol: String,
+        /// Show test names (default) or only their declaration locations
+        #[arg(long, value_parser = ["named", "locations"], conflicts_with = "expand")]
+        tests: Option<String>,
+        /// Snapshot printed by --tests locations
+        #[arg(long, requires = "expand")]
+        snapshot: Option<String>,
+        /// Expand a test declaration from that snapshot (repeatable)
+        #[arg(long, value_name = "FILE:LINE", requires = "snapshot")]
+        expand: Vec<String>,
+        /// Target repository path
+        #[arg(short, long, default_value = ".")]
+        path: PathBuf,
+        /// Store directory, relative to the repository unless absolute
+        #[arg(long, default_value = ".kg")]
+        store_dir: PathBuf,
+        /// Select an exact URI from an ambiguous lookup
+        #[arg(long)]
+        pick: Option<String>,
+        /// Node limit including the root
+        #[arg(long, default_value_t = 500)]
+        max_nodes: usize,
+    },
+    /// Reverse dependency report for one or more symbols
     Impact {
         /// Symbol URI, qualified name, or unique name
         symbol: String,
+        /// Additional explicit roots for a merged impact report
+        #[arg(conflicts_with_all = ["pick", "all"])]
+        additional: Vec<String>,
+        /// Group direct and indirect dependents by file
+        #[arg(long, value_parser = ["named"], conflicts_with = "format")]
+        view: Option<String>,
+        /// Include risk and reasons in the named view
+        #[arg(long, requires = "view")]
+        risk: bool,
         /// Target repository path
         #[arg(short, long, default_value = ".")]
         path: PathBuf,
@@ -254,6 +312,15 @@ enum QueryCommands {
     },
     /// Summarize languages, modules, core types, and entrypoints
     Overview {
+        /// Inventory lists only language counts and executable entrypoints
+        #[arg(long, default_value = "full", value_parser = ["full", "inventory"])]
+        view: String,
+        /// Inventory entrypoints per page (1-200)
+        #[arg(long, default_value_t = 50)]
+        max_entries: usize,
+        /// Skip this many inventory entrypoints
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
         /// Target repository path
         #[arg(short, long, default_value = ".")]
         path: PathBuf,
@@ -263,12 +330,15 @@ enum QueryCommands {
         /// Maximum modules to list (hard cap 200)
         #[arg(long, default_value_t = 20)]
         max_modules: usize,
-        /// Output format (default: markdown)
+        /// Output format (default: markdown for full, compact for inventory)
         #[arg(long, value_enum)]
         format: Option<FormatArg>,
     },
     /// Find the shortest call path between two symbols
     Callchain {
+        /// Show ordered names and declaration lines
+        #[arg(long, value_parser = ["named"], conflicts_with = "format")]
+        view: Option<String>,
         /// Starting symbol
         #[arg(long)]
         from: String,
@@ -625,7 +695,35 @@ fn run_export_command(
 
 fn run_query_command(command: QueryCommands) -> Result<i32> {
     match command {
+        QueryCommands::Symbol {
+            symbol,
+            path,
+            store_dir,
+            pick,
+            field,
+            format,
+        } => {
+            let engine = match open_query_engine(&path, &store_dir) {
+                Ok(engine) => engine,
+                Err(code) => return Ok(code),
+            };
+            let result = engine
+                .query()
+                .resolve_symbol(pick.as_deref().unwrap_or(&symbol))
+                .and_then(|symbol| {
+                    symbol
+                        .render_lookup(format.map(Into::into).unwrap_or_default(), field.as_deref())
+                });
+            match result {
+                Ok(text) => {
+                    print!("{text}");
+                    Ok(0)
+                }
+                Err(error) => Ok(report_query_error(error)),
+            }
+        }
         QueryCommands::Neighborhood {
+            view,
             symbol,
             path,
             store_dir,
@@ -666,6 +764,10 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
                 query.neighborhood(target, opts)
             };
             match result {
+                Ok(report) if view.is_some() => {
+                    print!("{}", report.render_named());
+                    Ok(0)
+                }
                 Ok(report) => {
                     print_query_output(
                         QueryOutput::Neighborhood(&report),
@@ -680,8 +782,39 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
                 Err(error) => Ok(report_query_error(error)),
             }
         }
+        QueryCommands::Callers {
+            symbol,
+            tests,
+            snapshot,
+            expand,
+            path,
+            store_dir,
+            pick,
+            max_nodes,
+        } => {
+            let engine = match open_query_engine(&path, &store_dir) {
+                Ok(engine) => engine,
+                Err(code) => return Ok(code),
+            };
+            match engine.query_callers(
+                pick.as_deref().unwrap_or(&symbol),
+                max_nodes,
+                tests.as_deref() == Some("locations"),
+                snapshot.as_deref(),
+                &expand,
+            ) {
+                Ok(text) => {
+                    print!("{text}");
+                    Ok(0)
+                }
+                Err(error) => Ok(report_query_error(error)),
+            }
+        }
         QueryCommands::Impact {
             symbol,
+            additional,
+            view,
+            risk,
             path,
             store_dir,
             depth,
@@ -709,9 +842,16 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
             let result = if all {
                 query.blast_radius_all(target, opts)
             } else {
-                query.blast_radius(target, opts)
+                let targets = std::iter::once(target)
+                    .chain(additional.iter().map(String::as_str))
+                    .collect::<Vec<_>>();
+                query.blast_radius_many(&targets, opts)
             };
             match result {
+                Ok(report) if view.is_some() => {
+                    print!("{}", report.render_named(risk));
+                    Ok(0)
+                }
                 Ok(report) => {
                     print_query_output(
                         QueryOutput::Impact(&report),
@@ -729,6 +869,9 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
         QueryCommands::Overview {
             path,
             store_dir,
+            view,
+            max_entries,
+            offset,
             max_modules,
             format,
         } => {
@@ -736,6 +879,14 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
                 Ok(engine) => engine,
                 Err(code) => return Ok(code),
             };
+            if view == "inventory" {
+                let report = engine.inventory(offset, max_entries)?;
+                print!(
+                    "{}",
+                    report.render(format.map(Into::into).unwrap_or_default())?
+                );
+                return Ok(0);
+            }
             match engine.query().overview(OverviewOptions { max_modules }) {
                 Ok(report) => {
                     print_query_output(
@@ -752,6 +903,7 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
             }
         }
         QueryCommands::Callchain {
+            view,
             from,
             to,
             path,
@@ -769,6 +921,10 @@ fn run_query_command(command: QueryCommands) -> Result<i32> {
                 max_paths,
             };
             match engine.query().callchain(&from, &to, opts) {
+                Ok(report) if view.is_some() => {
+                    print!("{}", report.render_named());
+                    Ok(0)
+                }
                 Ok(report) => {
                     print_query_output(
                         QueryOutput::Callchain(&report),

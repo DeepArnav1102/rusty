@@ -8,7 +8,7 @@ use super::tree_sitter_adapter::{
     LanguageSyntax, TreeSitterAdapter, collapse_whitespace, extension_of, node_text,
 };
 
-const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts"];
+pub(super) const EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts"];
 
 /// TypeScript / TSX ingestion backend.
 ///

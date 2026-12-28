@@ -27,6 +27,11 @@ pub trait LanguageSyntax: Send + Sync {
     /// Canonical language name recorded on every node.
     fn language_name(&self) -> &'static str;
 
+    /// False also covers languages and attributes we cannot classify.
+    fn is_test_callable(&self, _node: Node<'_>, _source: &str) -> bool {
+        false
+    }
+
     /// Adjust a definition kind after scope analysis (for example
     /// `__init__` becomes a constructor).
     fn refine_kind(&self, kind: NodeKind, _name: &str, _node: Node<'_>, _source: &str) -> NodeKind {
@@ -330,6 +335,7 @@ fn parse_source(
     .with_visibility(Visibility::Public);
 
     let mut nodes = vec![file_node];
+    let mut test_uris = Vec::new();
     let mut built: Vec<BuiltDefinition> = Vec::new();
     let mut seen_uris: HashSet<SymbolUri> = HashSet::new();
     let mut def_index_by_node_id: HashMap<usize, usize> = HashMap::new();
@@ -456,6 +462,9 @@ fn parse_source(
             node = node.with_docstring(docstring);
         }
 
+        if kind.is_callable() && syntax.is_test_callable(definition.node, source) {
+            test_uris.push(node.uri().to_string());
+        }
         def_index_by_node_id.insert(definition.node.id(), built.len());
         built.push(BuiltDefinition {
             node,
@@ -666,6 +675,7 @@ fn parse_source(
 
     Ok(RawExtractedFile {
         nodes,
+        test_uris,
         local_edges,
         pending_calls,
         imports,

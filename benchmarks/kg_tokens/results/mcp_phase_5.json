@@ -1,0 +1,1325 @@
+{
+  "revision": "b4c762980f9e2ea57a313cd9535697e3086dbc7f",
+  "binary_sha256": "2ff4e98c35cee6bc1563d445916f39e7b5f29a6072f60a3c2892f6578efbee23",
+  "tree_sha256": "013351a7968ef7e3dc36456857e132b084f2265a5d82af33eea16a41817095e7",
+  "setup": [
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "init"
+      ],
+      "stdout": "Initialized knowledge graph at /tmp/opencode/tmpcr3z0zdp/indexed/rusty/.rusty/kg\nInitialized empty Rusty repository in .rusty\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        418.514015
+      ]
+    },
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "graph",
+        "index"
+      ],
+      "stdout": "Indexed 153 file(s), removed 0: 5548 nodes, 14451 edges, 13314 calls linked, 371 imports linked\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        5731.650321
+      ]
+    },
+    {
+      "argv": [
+        "/mnt/projects/git-rust/rusty/target/release/rusty",
+        "graph",
+        "status",
+        "--json"
+      ],
+      "stdout": "{\"active\":true,\"stale\":true,\"last_commit\":null,\"head\":null,\"snapshot_kind\":\"worktree\",\"storage_schema_version\":3,\"excluded_blobs\":{},\"pending_paths\":0,\"failures\":{},\"schema_version\":1,\"kg_dir\":\"/tmp/opencode/tmpcr3z0zdp/indexed/rusty/.rusty/kg\"}\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        10.470674
+      ]
+    }
+  ],
+  "suite": "rusty-navigation-v1",
+  "before_sha256": "c42c967684403febfb461d9bb7788e62d18a4825c71e7c302de7e22ce2991c26",
+  "tiktoken": "0.14.0",
+  "encoding": "o200k_base",
+  "reference": [
+    {
+      "argv": [
+        "rg",
+        "--files",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "-g",
+        "*.py"
+      ],
+      "stdout": "benchmarks/diff/run_benchmark.py\nbenchmarks/kg_tokens/run_benchmark.py\nkg/benches/indexing.rs\nkg/benches/query.rs\nkg/examples/phase4_smoke.rs\nkg/examples/phase5_5_foundation.rs\nkg/examples/phase5_incremental.rs\nkg/examples/phase6_query.rs\nkg/examples/phase7_mcp.rs\nkg/examples/phase8_memory.rs\nkg/fuzz/fuzz_targets/codec.rs\nkg/fuzz/fuzz_targets/mcp_framing.rs\nkg/fuzz/fuzz_targets/uri.rs\nkg/src/engine/config.rs\nkg/src/engine/enrich.rs\nkg/src/engine/error.rs\nkg/src/engine/generation.rs\nkg/src/engine/indexer.rs\nkg/src/engine/invalidator.rs\nkg/src/engine/lock.rs\nkg/src/engine/mod.rs\nkg/src/engine/vcs_hook.rs\nkg/src/graph/edge.rs\nkg/src/graph/error.rs\nkg/src/graph/memory.rs\nkg/src/graph/mod.rs\nkg/src/lib.rs\nkg/src/main.rs\nkg/src/mcp/mod.rs\nkg/src/mcp/protocol.rs\nkg/src/mcp/server.rs\nkg/src/mcp/snapshot.rs\nkg/src/mcp/tools.rs\nkg/src/model/edge.rs\nkg/src/model/mod.rs\nkg/src/model/node.rs\nkg/src/model/uri.rs\nkg/src/parser/error.rs\nkg/src/parser/go.rs\nkg/src/parser/language.rs\nkg/src/parser/mod.rs\nkg/src/parser/python.rs\nkg/src/parser/rust.rs\nkg/src/parser/tree_sitter_adapter.rs\nkg/src/parser/typescript.rs\nkg/src/persistence/codec.rs\nkg/src/persistence/mod.rs\nkg/src/query/blast_radius.rs\nkg/src/query/callchain.rs\nkg/src/query/error.rs\nkg/src/query/export.rs\nkg/src/query/mod.rs\nkg/src/query/neighborhood.rs\nkg/src/query/overview.rs\nkg/src/query/serializers.rs\nkg/src/query/source.rs\nkg/src/query/symbol.rs\nkg/src/repository.rs\nkg/src/resolver/error.rs\nkg/src/resolver/heuristics.rs\nkg/src/resolver/linker.rs\nkg/src/resolver/mod.rs\nkg/src/resolver/scope.rs\nkg/src/storage/db.rs\nkg/src/storage/error.rs\nkg/src/storage/mod.rs\nkg/src/storage/reader.rs\nkg/src/storage/schema.rs\nkg/src/storage/transaction.rs\nkg/src/testing.rs\nkg/tests/crash_consistency.rs\nkg/tests/fuzz_smoke.rs\nkg/tests/mcp_stdio.rs\nkg/tests/phase3_regressions.rs\nkg/tests/properties.rs\nkg/tests/schema_migration.rs\nscripts/check_examples.py\nscripts/check_upgrade.py\nsrc/add.rs\nsrc/auth.rs\nsrc/bin/rty.rs\nsrc/blame.rs\nsrc/branch.rs\nsrc/checkout.rs\nsrc/cli.rs\nsrc/clone.rs\nsrc/codegraph/bench.rs\nsrc/codegraph/changes.rs\nsrc/codegraph/config.rs\nsrc/codegraph/hooks.rs\nsrc/codegraph/merge.rs\nsrc/codegraph/mod.rs\nsrc/codegraph/symbols.rs\nsrc/commit.rs\nsrc/diff/binary.rs\nsrc/diff/changeset.rs\nsrc/diff/differ.rs\nsrc/diff/ir.rs\nsrc/diff/mod.rs\nsrc/diff/renderer.rs\nsrc/diff/semantic.rs\nsrc/fetch.rs\nsrc/fsck.rs\nsrc/ignore/mod.rs\nsrc/ignore/tests.rs\nsrc/ignore/walk.rs\nsrc/index.rs\nsrc/lib.rs\nsrc/log.rs\nsrc/main.rs\nsrc/merge.rs\nsrc/objects.rs\nsrc/path_check.rs\nsrc/pull.rs\nsrc/push.rs\nsrc/rebase.rs\nsrc/remote.rs\nsrc/repository.rs\nsrc/reset/apply.rs\nsrc/reset/mod.rs\nsrc/reset/plan.rs\nsrc/reset/recover.rs\nsrc/reset/validate.rs\nsrc/rm.rs\nsrc/stash.rs\nsrc/state/index.rs\nsrc/state/lock.rs\nsrc/state/mod.rs\nsrc/state/operation/preflight.rs\nsrc/state/operation.rs\nsrc/state/refs.rs\nsrc/state/repository.rs\nsrc/state/revision.rs\nsrc/state/roots.rs\nsrc/state/transaction.rs\nsrc/state/worktree.rs\nsrc/status.rs\nsrc/test.rs\nsrc/tree.rs\nsrc/tui/app.rs\nsrc/tui/capture.rs\nsrc/tui/mod.rs\nsrc/tui/state.rs\nsrc/tui/theme.rs\nsrc/tui/ui.rs\ntest.rs\ntests/cli.rs\ntests/codegraph.rs\ntests/diff.rs\ntests/ignore.rs\ntests/phase0.rs\ntests/phase1.rs\ntests/support/repo.rs\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        7.938719
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "^(pub )?fn (main|run)\\("
+      ],
+      "stdout": "kg/examples/phase4_smoke.rs:5:fn main() -> Result<(), Box<dyn std::error::Error>> {\nkg/examples/phase5_5_foundation.rs:23:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase5_incremental.rs:24:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase6_query.rs:26:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase7_mcp.rs:25:fn main() -> Result<(), Box<dyn Error>> {\nkg/examples/phase8_memory.rs:19:fn main() -> Result<(), Box<dyn Error>> {\nkg/src/engine/invalidator.rs:366:fn main() {\nkg/src/engine/invalidator.rs:533:fn main() {\nkg/src/main.rs:364:fn main() -> anyhow::Result<()> {\nkg/src/resolver/linker.rs:1191:fn run() {\nkg/src/resolver/linker.rs:1254:fn main() {\nkg/src/resolver/linker.rs:1304:fn run() {\nkg/src/resolver/linker.rs:1467:fn run() {\nkg/src/resolver/linker.rs:1540:fn run() {\nsrc/bin/rty.rs:1:fn main() -> anyhow::Result<()> {\nsrc/lib.rs:42:pub fn run() -> Result<()> {\nsrc/main.rs:1:fn main() -> anyhow::Result<()> {\nsrc/test.rs:1:fn main(){\ntest.rs:1:fn main(){\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        13.700555
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "^\\s*(pub(\\([^)]*\\))? )?fn create_commit\\s*\\("
+      ],
+      "stdout": "src/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        14.869278
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(create_commit)\\s*\\("
+      ],
+      "stdout": "src/codegraph/bench.rs:3188:        let base = crate::commit::create_commit(&repo_path, \"bench base\".to_string())?;\nsrc/codegraph/bench.rs:3238:        let target = crate::commit::create_commit(&repo_path, \"bench target\".to_string())?;\nsrc/codegraph/bench.rs:3268:        let base = crate::commit::create_commit(&repo_path, \"bench base\".to_string())?;\nsrc/codegraph/bench.rs:3278:        let ours = crate::commit::create_commit(&repo_path, \"bench ours\".to_string())?;\nsrc/codegraph/bench.rs:3294:        let theirs = crate::commit::create_commit(&repo_path, \"bench theirs\".to_string())?;\nsrc/codegraph/changes.rs:251:        let commit_hash = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:502:        let commit = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:519:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:524:        crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:561:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:607:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:616:        let second = crate::commit::create_commit(&repo_path, \"add bad\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:645:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:656:        let second = crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:745:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:761:        let second = crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:863:        let first = crate::commit::create_commit(&repo_path, \"first\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:881:        let second = crate::commit::create_commit(&repo_path, \"second\".to_string()).unwrap();\nsrc/codegraph/hooks.rs:923:        let a = crate::commit::create_commit(&repo, \"A\".into()).unwrap();\nsrc/codegraph/hooks.rs:934:        let b = crate::commit::create_commit(&repo, \"B\".into()).unwrap();\nsrc/codegraph/hooks.rs:953:        let c = crate::commit::create_commit(&repo, \"C\".into()).unwrap();\nsrc/codegraph/merge.rs:1139:        crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1148:        crate::commit::create_commit(&repo_path, \"main changes save\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1157:        crate::commit::create_commit(&repo_path, \"feature changes caller\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1193:        let base = crate::commit::create_commit(&repo, \"base\".into()).unwrap();\nsrc/codegraph/merge.rs:1202:        let ours = crate::commit::create_commit(&repo, \"excluded\".into()).unwrap();\nsrc/codegraph/merge.rs:1227:        let commit_hash = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1250:        let base = crate::commit::create_commit(&repo_path, \"base\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1260:            crate::commit::create_commit(&repo_path, \"ours modifies save\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1270:            crate::commit::create_commit(&repo_path, \"theirs adds caller\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1296:        let base = crate::commit::create_commit(&repo_path, \"base\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1306:            crate::commit::create_commit(&repo_path, \"ours calls helper\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1311:            crate::commit::create_commit(&repo_path, \"theirs deletes helper\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1332:        crate::commit::create_commit(&repo_path, \"base\".to_string()).unwrap();\nsrc/codegraph/merge.rs:1337:        let feature_head = crate::commit::create_commit(&repo_path, \"feature\".to_string()).unwrap();\nsrc/codegraph/mod.rs:1090:        let c1 = crate::commit::create_commit(&repo_path, \"initial\".to_string()).unwrap();\nsrc/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {\nsrc/lib.rs:109:            let hash = commit::create_commit(&repo_path, message)?;\nsrc/merge.rs:801:        create_commit(repo_path, msg.to_string()).unwrap()\nsrc/tui/app.rs:647:        let (res, out) = capture_stdout(|| crate::commit::create_commit(&repo_path, msg));\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        14.813056
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/codegraph/bench.rs:3188 src/codegraph/bench.rs:3238 src/codegraph/bench.rs:3268 src/codegraph/bench.rs:3278 src/codegraph/bench.rs:3294 src/codegraph/changes.rs:251 src/codegraph/hooks.rs:502 src/codegraph/hooks.rs:519 src/codegraph/hooks.rs:524 src/codegraph/hooks.rs:561 src/codegraph/hooks.rs:607 src/codegraph/hooks.rs:616 src/codegraph/hooks.rs:645 src/codegraph/hooks.rs:656 src/codegraph/hooks.rs:745 src/codegraph/hooks.rs:761 src/codegraph/hooks.rs:863 src/codegraph/hooks.rs:881 src/codegraph/hooks.rs:923 src/codegraph/hooks.rs:934 src/codegraph/hooks.rs:953 src/codegraph/merge.rs:1139 src/codegraph/merge.rs:1148 src/codegraph/merge.rs:1157 src/codegraph/merge.rs:1193 src/codegraph/merge.rs:1202 src/codegraph/merge.rs:1227 src/codegraph/merge.rs:1250 src/codegraph/merge.rs:1260 src/codegraph/merge.rs:1270 src/codegraph/merge.rs:1296 src/codegraph/merge.rs:1306 src/codegraph/merge.rs:1311 src/codegraph/merge.rs:1332 src/codegraph/merge.rs:1337 src/codegraph/mod.rs:1090 src/lib.rs:109 src/merge.rs:801 src/tui/app.rs:647",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/codegraph/bench.rs",
+        "src/codegraph/changes.rs",
+        "src/codegraph/hooks.rs",
+        "src/codegraph/merge.rs",
+        "src/codegraph/mod.rs",
+        "src/lib.rs",
+        "src/merge.rs",
+        "src/tui/app.rs"
+      ],
+      "stdout": "src/codegraph/bench.rs:3174:CatchUpFixture:    fn new(files: usize, functions: usize) -> Result<Self> {\nsrc/codegraph/bench.rs:3257:MergeFixture:    fn new(files: usize, functions: usize) -> Result<Self> {\nsrc/codegraph/changes.rs:242:tests:    fn verify_tree_manifest_detects_drift_and_matches_when_synced() {\nsrc/codegraph/hooks.rs:497:tests:    fn commit_indexes_new_files_and_advances_cursor() {\nsrc/codegraph/hooks.rs:514:tests:    fn checkout_moves_graph_to_the_target_tree() {\nsrc/codegraph/hooks.rs:557:tests:    fn empty_diff_recovers_drifted_manifest_before_stamping() {\nsrc/codegraph/hooks.rs:603:tests:    fn non_utf8_commit_marks_stale_and_advances_cursor() {\nsrc/codegraph/hooks.rs:641:tests:    fn rebase_cherry_pick_and_tag_hooks_reconcile_to_target_commit() {\nsrc/codegraph/hooks.rs:738:tests:    fn create_gap_repo(\nsrc/codegraph/hooks.rs:859:tests:    fn chunked_catch_up_advances_cursor_and_stays_stale_for_non_utf8() {\nsrc/codegraph/hooks.rs:918:tests:    fn switching_targets_drops_partial_additions_and_relinks_late_definitions() {\nsrc/codegraph/merge.rs:1128:tests:    fn merge_warns_and_syncs_then_abort_rebuilds() {\nsrc/codegraph/merge.rs:1189:tests:    fn strict_precheck_rejects_incomplete_coverage_even_when_cursor_matches() {\nsrc/codegraph/merge.rs:1223:tests:    fn scratch_engine_rejects_unsafe_hash_and_cleans_up_on_drop() {\nsrc/codegraph/merge.rs:1245:tests:    fn theirs_new_caller_of_ours_modified_is_reported() {\nsrc/codegraph/merge.rs:1290:tests:    fn theirs_deleted_symbol_ours_new_call_is_reported() {\nsrc/codegraph/merge.rs:1327:tests:    fn fast_forward_on_merge_applied_reconciles_to_commit() {\nsrc/codegraph/mod.rs:1082:tests:    fn status_report_reflects_synced_and_stale_and_serializes_json() {\nsrc/lib.rs:42::pub fn run() -> Result<()> {\nsrc/merge.rs:771:tests:    fn write_and_commit(\nsrc/tui/app.rs:632:App:    pub fn run_commit(&mut self, message: &str) {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        263.914757
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "^\\s*(pub(\\([^)]*\\))? )?fn validate_worktree_path\\s*\\("
+      ],
+      "stdout": "src/path_check.rs:109:pub fn validate_worktree_path(path: &str) -> Result<()> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        11.508655
+      ]
+    },
+    {
+      "argv": [
+        "sed",
+        "-n",
+        "109,/^}/p",
+        "src/path_check.rs"
+      ],
+      "stdout": "pub fn validate_worktree_path(path: &str) -> Result<()> {\n    validate_rel_path(path)?;\n    if path\n        .split('/')\n        .any(|p| p.eq_ignore_ascii_case(\".rusty\") || p.eq_ignore_ascii_case(\".git\"))\n    {\n        bail!(\"unsafe path \\\"{path}\\\": targets repository metadata (.rusty or .git)\");\n    }\n    Ok(())\n}\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        159.947074
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "^\\s*(pub(\\([^)]*\\))? )?fn validate_rel_path\\s*\\("
+      ],
+      "stdout": "src/path_check.rs:105:pub fn validate_rel_path(path: &str) -> Result<()> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        37.385338
+      ]
+    },
+    {
+      "argv": [
+        "sed",
+        "-n",
+        "105,/^}/p",
+        "src/path_check.rs"
+      ],
+      "stdout": "pub fn validate_rel_path(path: &str) -> Result<()> {\n    validate_ref_path(path)\n}\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        4.782242
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "^\\s*(pub(\\([^)]*\\))? )?fn validate_ref_path\\s*\\("
+      ],
+      "stdout": "src/path_check.rs:85:pub fn validate_ref_path(name: &str) -> Result<()> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        35.089096
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(similarity_ratio)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:369:                let score = similarity_ratio(old, new);\nsrc/diff/mod.rs:412:fn similarity_ratio(old: &[String], new: &[String]) -> usize {\nsrc/diff/mod.rs:536:        assert_eq!(similarity_ratio(&old, &same), 100);\nsrc/diff/mod.rs:537:        assert_eq!(similarity_ratio(&old, &half), 66);\nsrc/diff/mod.rs:538:        assert_eq!(similarity_ratio(&old, &none), 0);\nsrc/diff/mod.rs:539:        assert_eq!(similarity_ratio(&[], &[]), 100);\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        21.448466
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:369 src/diff/mod.rs:536 src/diff/mod.rs:537 src/diff/mod.rs:538 src/diff/mod.rs:539",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:291::fn apply_renames(\nsrc/diff/mod.rs:530:tests:    fn similarity_ratio_scores_common_lines() {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        19.200206
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-n",
+        "^#\\[cfg\\(test\\)\\]",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "516:#[cfg(test)]\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        15.398744
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(apply_renames)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:104:    let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);\nsrc/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:579:        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);\nsrc/diff/mod.rs:608:        let (changed, renames) = apply_renames(\nsrc/diff/mod.rs:633:        let (changed, renames) = apply_renames(\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        17.977634
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:104 src/diff/mod.rs:579 src/diff/mod.rs:608 src/diff/mod.rs:633",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:58::pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\nsrc/diff/mod.rs:573:tests:    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {\nsrc/diff/mod.rs:592:tests:    fn similarity_rename_pairs_edited_file() {\nsrc/diff/mod.rs:623:tests:    fn similarity_rename_respects_threshold() {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        7.617239
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(build_diff)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:51:    let diff = build_diff(repo_path, args)?;\nsrc/diff/mod.rs:58:pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        17.430567
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:51",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:50::pub fn run_diff(repo_path: &Path, args: &DiffArgs, out: &mut dyn Write) -> Result<()> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        7.201474
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(load_text_lines)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:348:            old_lines.insert(di, load_text_lines(from, repo_path, old_path));\nsrc/diff/mod.rs:354:            new_lines.insert(ai, load_text_lines(to, repo_path, new_path));\nsrc/diff/mod.rs:401:fn load_text_lines(side: &Side, repo_path: &Path, path: &str) -> Option<Vec<String>> {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        13.614719
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:348 src/diff/mod.rs:354",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:291::fn apply_renames(\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        10.653449
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(apply_renames)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:104:    let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);\nsrc/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:579:        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);\nsrc/diff/mod.rs:608:        let (changed, renames) = apply_renames(\nsrc/diff/mod.rs:633:        let (changed, renames) = apply_renames(\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        17.615227
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:104 src/diff/mod.rs:579 src/diff/mod.rs:608 src/diff/mod.rs:633",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:58::pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\nsrc/diff/mod.rs:573:tests:    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {\nsrc/diff/mod.rs:592:tests:    fn similarity_rename_pairs_edited_file() {\nsrc/diff/mod.rs:623:tests:    fn similarity_rename_respects_threshold() {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        7.651042
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(load_text_lines|normalize_ws)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:348:            old_lines.insert(di, load_text_lines(from, repo_path, old_path));\nsrc/diff/mod.rs:354:            new_lines.insert(ai, load_text_lines(to, repo_path, new_path));\nsrc/diff/mod.rs:401:fn load_text_lines(side: &Side, repo_path: &Path, path: &str) -> Option<Vec<String>> {\nsrc/diff/mod.rs:462:        let old_norm: Vec<_> = old_lines.iter().map(|l| normalize_ws(l)).collect();\nsrc/diff/mod.rs:463:        let new_norm: Vec<_> = new_lines.iter().map(|l| normalize_ws(l)).collect();\nsrc/diff/mod.rs:508:fn normalize_ws(line: &str) -> String {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        16.089545
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:348 src/diff/mod.rs:354 src/diff/mod.rs:462 src/diff/mod.rs:463",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:291::fn apply_renames(\nsrc/diff/mod.rs:433::fn text_file(\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        9.336033
+      ]
+    },
+    {
+      "argv": [
+        "rg",
+        "-nH",
+        "--sort",
+        "path",
+        "-g",
+        "*.rs",
+        "\\b(apply_renames|text_file)\\s*\\("
+      ],
+      "stdout": "src/diff/mod.rs:104:    let (changed, renames) = apply_renames(args, repo_path, &from_side, &to_side, changed);\nsrc/diff/mod.rs:165:            let mut file = text_file(path, old_bytes, new_bytes, args, status, old_hash, new_hash)?;\nsrc/diff/mod.rs:291:fn apply_renames(\nsrc/diff/mod.rs:433:fn text_file(\nsrc/diff/mod.rs:579:        let (_, pairs) = apply_renames(&rename_args(50), &repo, &old, &new, changed);\nsrc/diff/mod.rs:608:        let (changed, renames) = apply_renames(\nsrc/diff/mod.rs:633:        let (changed, renames) = apply_renames(\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        14.954344
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "-v",
+        "sites=src/diff/mod.rs:104 src/diff/mod.rs:165 src/diff/mod.rs:579 src/diff/mod.rs:608 src/diff/mod.rs:633",
+        "BEGIN{n=split(sites,a,\" \");for(i=1;i<=n;i++)site[a[i]]=1}\n FNR==1{owner=\"\";scope=\"\"}\n /^(impl|mod) [[:alnum:]_]+ \\{/{scope=$2}\n /^}/{scope=\"\"}\n /^[[:space:]]*(pub(\\([^)]*\\))? )?fn [[:alnum:]_]+[[:space:]]*\\(/{owner=FILENAME \":\" FNR \":\" scope \":\" $0}\n (FILENAME \":\" FNR) in site && !seen[owner]++{print owner}",
+        "src/diff/mod.rs"
+      ],
+      "stdout": "src/diff/mod.rs:58::pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {\nsrc/diff/mod.rs:573:tests:    fn lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order() {\nsrc/diff/mod.rs:592:tests:    fn similarity_rename_pairs_edited_file() {\nsrc/diff/mod.rs:623:tests:    fn similarity_rename_respects_threshold() {\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        8.80936
+      ]
+    },
+    {
+      "argv": [
+        "awk",
+        "FNR==1 {start=0; prev=\"\"}\n        prev==\"#[cfg(test)]\" && /^mod tests \\{/ {start=FNR}\n        start && /^}/ {print FILENAME \":\" start \":\" FNR; start=0}\n        {prev=$0}",
+        "src/codegraph/bench.rs",
+        "src/codegraph/changes.rs",
+        "src/codegraph/hooks.rs",
+        "src/codegraph/merge.rs",
+        "src/codegraph/mod.rs",
+        "src/lib.rs",
+        "src/merge.rs",
+        "src/tui/app.rs"
+      ],
+      "stdout": "src/codegraph/bench.rs:4105:4366\nsrc/codegraph/changes.rs:149:316\nsrc/codegraph/hooks.rs:424:1048\nsrc/codegraph/merge.rs:840:1357\nsrc/codegraph/mod.rs:1007:1128\nsrc/merge.rs:725:1207\n",
+      "stderr": "",
+      "exit": 0,
+      "ms": [
+        15.297755
+      ]
+    }
+  ],
+  "before": {
+    "discovery": {
+      "summary": {
+        "calls": 2,
+        "request_tokens": 69,
+        "response_tokens": 1584,
+        "text_tokens": 0,
+        "ms": 4.841746
+      },
+      "log": [
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"rusty-bench\",\"version\":\"1\"}}}\n",
+          "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"tools\":{}},\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"kg\",\"version\":\"0.1.0\"}}}\n",
+          "request_tokens": 48,
+          "response_tokens": 48,
+          "text_tokens": 0,
+          "ms": 4.36494
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+          "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[{\"description\":\"Summarize repository shape: file and symbol counts, languages, modules, core types, and entrypoints. Call this first to orient before narrower queries.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"format\":{\"default\":\"llm\",\"description\":\"Output format. Prefer llm or compact for prompts and json for programmatic use.\",\"enum\":[\"compact\",\"llm\",\"json\"],\"type\":\"string\"},\"if_state\":{\"description\":\"State returned for this exact tool and argument set; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_modules\":{\"default\":20,\"description\":\"Maximum modules to list.\",\"maximum\":100,\"minimum\":1,\"type\":\"integer\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"},\"name\":\"kg_get_overview\"},{\"description\":\"Show the callers, callees, and related symbols within k hops of one symbol. Use this before reading files to understand local structure.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"cursor\":{\"description\":\"Pagination cursor returned by a truncated response (e.g. 'offset:20').\",\"type\":\"string\"},\"depth\":{\"default\":2,\"description\":\"Maximum number of hops.\",\"maximum\":5,\"minimum\":1,\"type\":\"integer\"},\"direction\":{\"default\":\"both\",\"description\":\"Traverse incoming edges, outgoing edges, or both.\",\"enum\":[\"callers\",\"callees\",\"both\"],\"type\":\"string\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format. Prefer llm or compact for prompts and json for programmatic use.\",\"enum\":[\"compact\",\"llm\",\"json\",\"mermaid\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum nodes to include in the response.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"symbol\":{\"description\":\"Symbol URI, qualified name (Linker::link), or unique name (link).\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_query_neighborhood\"},{\"description\":\"Report direct and transitive dependents of a symbol, the files affected, and an explainable risk level. Use before changing a widely used function or type.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"cursor\":{\"description\":\"Pagination cursor returned by a truncated response (e.g. 'offset:20').\",\"type\":\"string\"},\"depth\":{\"default\":8,\"description\":\"Maximum reverse hops.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"markdown\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"include_structural\":{\"default\":false,\"description\":\"Include Contains and MemberOf edges in reverse traversal.\",\"type\":\"boolean\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum dependents to include.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_blast_radius\"},{\"description\":\"List the direct callers of one symbol with file and line locations. Use for a quick 'who calls this?' check.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_results\":{\"default\":100,\"description\":\"Maximum callers to list.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_find_callers\"},{\"description\":\"Find the shortest call path(s) from one symbol to another. Use to explain how two pieces of code are connected.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"mermaid\"],\"type\":\"string\"},\"from\":{\"description\":\"Starting symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_depth\":{\"default\":8,\"description\":\"Maximum hops to search.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"max_paths\":{\"default\":1,\"description\":\"Maximum shortest paths to return.\",\"maximum\":5,\"minimum\":1,\"type\":\"integer\"},\"to\":{\"description\":\"Target symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[\"from\",\"to\"],\"type\":\"object\"},\"name\":\"kg_callchain\"},{\"description\":\"Look up a symbol's URI, kind, file, span and bounded source-derived signature and docstring.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_get_symbol\"},{\"description\":\"Compute merged blast radius for symbols in changed files or an explicit symbol list. Use after edits or before committing.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"depth\":{\"default\":4,\"description\":\"Maximum reverse hops per symbol.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"markdown\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum dependents to include.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"paths\":{\"description\":\"Changed repository-relative file paths.\",\"items\":{\"type\":\"string\"},\"maxItems\":1000,\"type\":\"array\"},\"symbols\":{\"description\":\"Explicit changed symbol URIs, qualified names, or short IDs.\",\"items\":{\"type\":\"string\"},\"maxItems\":1000,\"type\":\"array\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"},\"name\":\"kg_diff_impact\"}]}}\n",
+          "request_tokens": 21,
+          "response_tokens": 1536,
+          "text_tokens": 0,
+          "ms": 0.476806
+        }
+      ]
+    },
+    "cold": {
+      "summary": {
+        "calls": 8,
+        "request_tokens": 318,
+        "response_tokens": 2785,
+        "text_tokens": 2396,
+        "ms": 663.399817
+      },
+      "log": [
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_overview\",\"arguments\":{}}}\n",
+          "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":706},\"content\":[{\"text\":\"state: 7550da858c615c7a144152d170712e798275c44ebaac90e7f773db0f9d3d033d (stale=true)\\noverview rusty: 153f 5548n 14451e\\nLANGS: rust(149), python(4)\\nMODULES: src/codegraph/bench.rs(416s/192in), src/cli.rs(224s/0in), kg/src/model/node.rs(152s/125in), src/tui/app.rs(146s/166in), kg/src/main.rs(124s/13in), src/state/operation.rs(119s/153in), kg/src/resolver/linker.rs(108s/102in), kg/src/storage/db.rs(104s/284in), kg/src/engine/vcs_hook.rs(100s/83in), kg/src/query/serializers.rs(98s/142in), kg/src/query/mod.rs(90s/556in), src/rebase.rs(88s/95in), kg/src/engine/mod.rs(87s/326in), src/blame.rs(80s/77in), src/codegraph/mod.rs(80s/48in), src/diff/ir.rs(77s/2in), kg/src/mcp/tools.rs(76s/150in), src/reset/plan.rs(69s/40in), src/codegraph/config.rs(67s/119in), kg/src/resolver/scope.rs(66s/624in)\\nENTRY: run(benchmarks/diff/run_benchmark.py:143), main(benchmarks/diff/run_benchmark.py:442), main(benchmarks/kg_tokens/run_benchmark.py:481), main(kg/examples/phase4_smoke.rs:5), main(kg/examples/phase5_5_foundation.rs:23), main(kg/examples/phase5_incremental.rs:24), main(kg/examples/phase6_query.rs:26), main(kg/examples/phase7_mcp.rs:25), main(kg/examples/phase8_memory.rs:19), engine_config(kg/src/main.rs:12), from(kg/src/main.rs:182), from(kg/src/main.rs:327), init_tracing(kg/src/main.rs:343), main(kg/src/main.rs:364), run_export_command(kg/src/main.rs:583), run_query_command(kg/src/main.rs:626), open_query_engine(kg/src/main.rs:788), parse_edge_kinds(kg/src/main.rs:810), print_query_output(kg/src/main.rs:826), report_query_error(kg/src/main.rs:834), print_stats(kg/src/main.rs:860), test_cli_parses_hook_command(kg/src/main.rs:887), test_cli_parses_index_update_and_remove(kg/src/main.rs:925), test_cli_status_stats_flag(kg/src/main.rs:971), test_cli_parses_query_neighborhood_flags(kg/src/main.rs:980), test_cli_parses_query_impact_flags(kg/src/main.rs:1032), test_cli_parses_query_overview_defaults(kg/src/main.rs:1070), test_cli_parses_query_callchain_flags(kg/src/main.rs:1089), test_cli_parses_export_flags(kg/src/main.rs:1130), test_cli_export_defaults_to_json_without_caps(kg/src/main.rs:1167), test_query_argument_conversions_are_stable(kg/src/main.rs:1187), test_cli_parses_mcp_command(kg/src/main.rs:1207), test_parse_edge_kinds_accepts_aliases_and_rejects_unknown(kg/src/main.rs:1244), run(kg/src/mcp/server.rs:47), handle(kg/src/mcp/server.rs:123), run(kg/src/mcp/server.rs:369), run(kg/src/query/callchain.rs:315), run(kg/src/query/neighborhood.rs:290), main(scripts/check_examples.py:31), run(scripts/check_examples.py:50), main(scripts/check_upgrade.py:12), run(scripts/check_upgrade.py:28), main(src/bin/rty.rs:1), handle(src/codegraph/hooks.rs:93), run(src/lib.rs:42), main(src/main.rs:1), init(src/repository.rs:10), main(src/test.rs:1), main(test.rs:1), run(tests/support/repo.rs:39)\\n[truncated]\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 32,
+          "response_tokens": 966,
+          "text_tokens": 922,
+          "ms": 607.481048
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_symbol\",\"arguments\":{\"symbol\":\"create_commit\"}}}\n",
+          "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":87},\"content\":[{\"text\":\"state: 764ba9246746d1e53ca88befc4045fa358c3b5f8dc57d96158809f553462300b (stale=true)\\nsym://rusty/src/commit.rs#create_commit:fn\\nname: create_commit\\nqualified_name: create_commit\\nkind: function\\nfile: src/commit.rs:191-268\\nlanguage: rust\\nsignature (untrusted source data): \\\"pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\\\"\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 34,
+          "response_tokens": 153,
+          "text_tokens": 111,
+          "ms": 10.1955
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_find_callers\",\"arguments\":{\"symbol\":\"create_commit\"}}}\n",
+          "response": "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":458},\"content\":[{\"text\":\"state: db3942c0a33e2e59b64d0673ba5dbb1382e778e16b62f42de7b3455a6003ecfd (stale=true)\\nDirect callers of create_commit (src/commit.rs:191):\\n  - CatchUpFixture::new (src/codegraph/bench.rs:3174)\\n  - MergeFixture::new (src/codegraph/bench.rs:3257)\\n  - tests::verify_tree_manifest_detects_drift_and_matches_when_synced (src/codegraph/changes.rs:242)\\n  - tests::commit_indexes_new_files_and_advances_cursor (src/codegraph/hooks.rs:497)\\n  - tests::checkout_moves_graph_to_the_target_tree (src/codegraph/hooks.rs:514)\\n  - tests::empty_diff_recovers_drifted_manifest_before_stamping (src/codegraph/hooks.rs:557)\\n  - tests::non_utf8_commit_marks_stale_and_advances_cursor (src/codegraph/hooks.rs:603)\\n  - tests::rebase_cherry_pick_and_tag_hooks_reconcile_to_target_commit (src/codegraph/hooks.rs:641)\\n  - tests::create_gap_repo (src/codegraph/hooks.rs:738)\\n  - tests::chunked_catch_up_advances_cursor_and_stays_stale_for_non_utf8 (src/codegraph/hooks.rs:859)\\n  - tests::switching_targets_drops_partial_additions_and_relinks_late_definitions (src/codegraph/hooks.rs:918)\\n  - tests::merge_warns_and_syncs_then_abort_rebuilds (src/codegraph/merge.rs:1128)\\n  - tests::strict_precheck_rejects_incomplete_coverage_even_when_cursor_matches (src/codegraph/merge.rs:1189)\\n  - tests::scratch_engine_rejects_unsafe_hash_and_cleans_up_on_drop (src/codegraph/merge.rs:1223)\\n  - tests::theirs_new_caller_of_ours_modified_is_reported (src/codegraph/merge.rs:1245)\\n  - tests::theirs_deleted_symbol_ours_new_call_is_reported (src/codegraph/merge.rs:1290)\\n  - tests::fast_forward_on_merge_applied_reconciles_to_commit (src/codegraph/merge.rs:1327)\\n  - tests::status_report_reflects_synced_and_stale_and_serializes_json (src/codegraph/mod.rs:1082)\\n  - run (src/lib.rs:42)\\n  - tests::write_and_commit (src/merge.rs:771)\\n  - App::run_commit (src/tui/app.rs:632)\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 35,
+          "response_tokens": 604,
+          "text_tokens": 541,
+          "ms": 15.274148
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_query_neighborhood\",\"arguments\":{\"symbol\":\"validate_worktree_path\",\"depth\":2,\"direction\":\"callees\"}}}\n",
+          "response": "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":98},\"content\":[{\"text\":\"state: 170e19e59646cd5fe15b758ed0284d03a3b379e67216e024cedb3ce4d3a391a6 (stale=true)\\nneighborhood validate_worktree_path [sym:dd7b6aa7] (3n, 2e):\\nN sym:dd7b6aa7 validate_worktree_path src/path_check.rs:109\\nN sym:bdd05eb7 validate_ref_path src/path_check.rs:85\\nN sym:4cfc73d5 validate_rel_path src/path_check.rs:105\\nE sym:4cfc73d5 -CALLS-> sym:bdd05eb7\\nE sym:dd7b6aa7 -CALLS-> sym:4cfc73d5\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 46,
+          "response_tokens": 208,
+          "text_tokens": 167,
+          "ms": 8.957074
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_callchain\",\"arguments\":{\"from\":\"run_diff\",\"to\":\"similarity_ratio\"}}}\n",
+          "response": "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":71},\"content\":[{\"text\":\"state: 01a7b6c3c5e2524664a284c0b8b650e2c5a062f5405c08b44b83fb7003cbd988 (stale=true)\\ncallchain run_diff -> similarity_ratio (1 path(s)):\\n1: run_diff(src/diff/mod.rs:50) -> build_diff(src/diff/mod.rs:58) -> apply_renames(src/diff/mod.rs:291) -> similarity_ratio(src/diff/mod.rs:412)\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 40,
+          "response_tokens": 152,
+          "text_tokens": 109,
+          "ms": 7.371886
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"format\":\"compact\"}}}\n",
+          "response": "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":146},\"content\":[{\"text\":\"state: 0dec5a7fe10ab58c60704533b6a5d21a925dac6e9213d74f4e9553123c1cb9d5 (stale=true)\\nIMPACT: sym://rusty/src/diff/mod.rs#load_text_lines:fn\\nRISK: low\\nREASONS:\\n  - 1 direct callers (0-2)\\nDIRECT CALLERS (1):\\n  - apply_renames (src/diff/mod.rs:291)\\nTRANSITIVE DEPENDENTS (4):\\n  - build_diff (src/diff/mod.rs:58)\\n  - tests::lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order (src/diff/mod.rs:573)\\n  - tests::similarity_rename_pairs_edited_file (src/diff/mod.rs:592)\\n  - tests::similarity_rename_respects_threshold (src/diff/mod.rs:623)\\nFILES (1):\\n  - src/diff/mod.rs\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 44,
+          "response_tokens": 261,
+          "text_tokens": 208,
+          "ms": 4.463416
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"format\":\"compact\"}}}\n",
+          "response": "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":146},\"content\":[{\"text\":\"state: 0dec5a7fe10ab58c60704533b6a5d21a925dac6e9213d74f4e9553123c1cb9d5 (stale=true)\\nIMPACT: sym://rusty/src/diff/mod.rs#load_text_lines:fn\\nRISK: low\\nREASONS:\\n  - 1 direct callers (0-2)\\nDIRECT CALLERS (1):\\n  - apply_renames (src/diff/mod.rs:291)\\nTRANSITIVE DEPENDENTS (4):\\n  - build_diff (src/diff/mod.rs:58)\\n  - tests::lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order (src/diff/mod.rs:573)\\n  - tests::similarity_rename_pairs_edited_file (src/diff/mod.rs:592)\\n  - tests::similarity_rename_respects_threshold (src/diff/mod.rs:623)\\nFILES (1):\\n  - src/diff/mod.rs\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 44,
+          "response_tokens": 261,
+          "text_tokens": 208,
+          "ms": 4.819049
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"normalize_ws\",\"depth\":2,\"format\":\"compact\"}}}\n",
+          "response": "{\"id\":8,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":84},\"content\":[{\"text\":\"state: 17b279f414d82da4129dc915f263bed4c13174288cd7afbb80696e67a4824084 (stale=true)\\nIMPACT: sym://rusty/src/diff/mod.rs#normalize_ws:fn\\nRISK: low\\nREASONS:\\n  - 1 direct callers (0-2)\\nDIRECT CALLERS (1):\\n  - text_file (src/diff/mod.rs:433)\\nTRANSITIVE DEPENDENTS (1):\\n  - build_diff (src/diff/mod.rs:58)\\nFILES (1):\\n  - src/diff/mod.rs\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 43,
+          "response_tokens": 180,
+          "text_tokens": 130,
+          "ms": 4.837696
+        }
+      ]
+    },
+    "repeat": {
+      "summary": {
+        "calls": 8,
+        "request_tokens": 648,
+        "response_tokens": 812,
+        "text_tokens": 16,
+        "ms": 65.402935
+      },
+      "log": [
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_overview\",\"arguments\":{\"if_state\":\"7550da858c615c7a144152d170712e798275c44ebaac90e7f773db0f9d3d033d\"}}}\n",
+          "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"7550da858c615c7a144152d170712e798275c44ebaac90e7f773db0f9d3d033d\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 69,
+          "response_tokens": 99,
+          "text_tokens": 2,
+          "ms": 6.208331
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_symbol\",\"arguments\":{\"symbol\":\"create_commit\",\"if_state\":\"764ba9246746d1e53ca88befc4045fa358c3b5f8dc57d96158809f553462300b\"}}}\n",
+          "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"764ba9246746d1e53ca88befc4045fa358c3b5f8dc57d96158809f553462300b\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 72,
+          "response_tokens": 98,
+          "text_tokens": 2,
+          "ms": 4.704369
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_find_callers\",\"arguments\":{\"symbol\":\"create_commit\",\"if_state\":\"db3942c0a33e2e59b64d0673ba5dbb1382e778e16b62f42de7b3455a6003ecfd\"}}}\n",
+          "response": "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"db3942c0a33e2e59b64d0673ba5dbb1382e778e16b62f42de7b3455a6003ecfd\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 79,
+          "response_tokens": 104,
+          "text_tokens": 2,
+          "ms": 4.794324
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_query_neighborhood\",\"arguments\":{\"symbol\":\"validate_worktree_path\",\"depth\":2,\"direction\":\"callees\",\"if_state\":\"170e19e59646cd5fe15b758ed0284d03a3b379e67216e024cedb3ce4d3a391a6\"}}}\n",
+          "response": "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"170e19e59646cd5fe15b758ed0284d03a3b379e67216e024cedb3ce4d3a391a6\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 87,
+          "response_tokens": 101,
+          "text_tokens": 2,
+          "ms": 8.872427
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_callchain\",\"arguments\":{\"from\":\"run_diff\",\"to\":\"similarity_ratio\",\"if_state\":\"01a7b6c3c5e2524664a284c0b8b650e2c5a062f5405c08b44b83fb7003cbd988\"}}}\n",
+          "response": "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"01a7b6c3c5e2524664a284c0b8b650e2c5a062f5405c08b44b83fb7003cbd988\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 86,
+          "response_tokens": 106,
+          "text_tokens": 2,
+          "ms": 8.979074
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"format\":\"compact\",\"if_state\":\"0dec5a7fe10ab58c60704533b6a5d21a925dac6e9213d74f4e9553123c1cb9d5\"}}}\n",
+          "response": "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"0dec5a7fe10ab58c60704533b6a5d21a925dac6e9213d74f4e9553123c1cb9d5\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 88,
+          "response_tokens": 104,
+          "text_tokens": 2,
+          "ms": 10.825189
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"format\":\"compact\",\"if_state\":\"0dec5a7fe10ab58c60704533b6a5d21a925dac6e9213d74f4e9553123c1cb9d5\"}}}\n",
+          "response": "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"0dec5a7fe10ab58c60704533b6a5d21a925dac6e9213d74f4e9553123c1cb9d5\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 88,
+          "response_tokens": 104,
+          "text_tokens": 2,
+          "ms": 11.107906
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"normalize_ws\",\"depth\":2,\"format\":\"compact\",\"if_state\":\"17b279f414d82da4129dc915f263bed4c13174288cd7afbb80696e67a4824084\"}}}\n",
+          "response": "{\"id\":8,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":29},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false,\"structuredContent\":{\"stale\":true,\"state\":\"17b279f414d82da4129dc915f263bed4c13174288cd7afbb80696e67a4824084\",\"token_estimate\":29,\"unchanged\":true}}}\n",
+          "request_tokens": 79,
+          "response_tokens": 96,
+          "text_tokens": 2,
+          "ms": 9.911315
+        }
+      ]
+    }
+  },
+  "after": {
+    "discovery": {
+      "summary": {
+        "calls": 2,
+        "request_tokens": 69,
+        "response_tokens": 1840,
+        "text_tokens": 0,
+        "ms": 16.671811
+      },
+      "log": [
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"rusty-bench\",\"version\":\"1\"}}}\n",
+          "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"tools\":{}},\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"kg\",\"version\":\"0.1.0\"}}}\n",
+          "request_tokens": 48,
+          "response_tokens": 48,
+          "text_tokens": 0,
+          "ms": 15.178535
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+          "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[{\"description\":\"Summarize repository shape: file and symbol counts, languages, modules, core types, and entrypoints. Call this first to orient before narrower queries.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"format\":{\"default\":\"llm\",\"description\":\"Output format. Prefer llm or compact for prompts and json for programmatic use.\",\"enum\":[\"compact\",\"llm\",\"json\"],\"type\":\"string\"},\"if_state\":{\"description\":\"State returned for this exact tool and argument set; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_entries\":{\"maximum\":200,\"minimum\":1,\"type\":\"integer\"},\"max_modules\":{\"default\":20,\"description\":\"Maximum modules to list.\",\"maximum\":100,\"minimum\":1,\"type\":\"integer\"},\"offset\":{\"minimum\":0,\"type\":\"integer\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"description\":\"Language counts and executable roots. Omit format and max_modules.\",\"enum\":[\"inventory\"],\"type\":\"string\"}},\"required\":[],\"type\":\"object\"},\"name\":\"kg_get_overview\"},{\"description\":\"Show callers, callees and related symbols. Use view=named instead of format/cursor for short paths.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"cursor\":{\"description\":\"Pagination cursor returned by a truncated response (e.g. 'offset:20').\",\"type\":\"string\"},\"depth\":{\"default\":2,\"description\":\"Maximum number of hops.\",\"maximum\":5,\"minimum\":1,\"type\":\"integer\"},\"direction\":{\"default\":\"both\",\"description\":\"Traverse incoming edges, outgoing edges, or both.\",\"enum\":[\"callers\",\"callees\",\"both\"],\"type\":\"string\"},\"edges\":{\"description\":\"With named view, follow CALLS only.\",\"enum\":[\"calls\"],\"type\":\"string\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format. Prefer llm or compact for prompts and json for programmatic use.\",\"enum\":[\"compact\",\"llm\",\"json\",\"mermaid\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum nodes to include in the response.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"symbol\":{\"description\":\"Symbol URI, qualified name (Linker::link), or unique name (link).\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_query_neighborhood\"},{\"description\":\"Direct and transitive dependents. Use view=named instead of format/cursor for a concise merged impact.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"additional\":{\"description\":\"Additional named-view roots.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"cursor\":{\"description\":\"Pagination cursor returned by a truncated response (e.g. 'offset:20').\",\"type\":\"string\"},\"depth\":{\"default\":8,\"description\":\"Maximum reverse hops.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"markdown\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"include_structural\":{\"default\":false,\"description\":\"Include Contains and MemberOf edges in reverse traversal.\",\"type\":\"boolean\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum dependents to include.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"risk\":{\"description\":\"Include risk in named view.\",\"type\":\"boolean\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_blast_radius\"},{\"description\":\"Direct callers. view=named groups by file. tests=locations abbreviates proven tests; expand with snapshot and file:line entries.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"expand\":{\"items\":{\"type\":\"string\"},\"minItems\":1,\"type\":\"array\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_results\":{\"default\":100,\"description\":\"Maximum callers to list.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"snapshot\":{\"description\":\"From tests=locations, required with expand.\",\"type\":\"string\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"tests\":{\"enum\":[\"named\",\"locations\"],\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_find_callers\"},{\"description\":\"Find the shortest call path(s) from one symbol to another. Use to explain how two pieces of code are connected.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"mermaid\"],\"type\":\"string\"},\"from\":{\"description\":\"Starting symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_depth\":{\"default\":8,\"description\":\"Maximum hops to search.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"max_paths\":{\"default\":1,\"description\":\"Maximum shortest paths to return.\",\"maximum\":5,\"minimum\":1,\"type\":\"integer\"},\"to\":{\"description\":\"Target symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"description\":\"Concise paths instead of format.\",\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"from\",\"to\"],\"type\":\"object\"},\"name\":\"kg_callchain\"},{\"description\":\"Symbol details from untrusted source. Use view=brief for file:line:signature or field for one value.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"field\":{\"enum\":[\"uri\",\"span\",\"doc\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"brief\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_get_symbol\"},{\"description\":\"Compute merged blast radius for symbols in changed files or an explicit symbol list. Use after edits or before committing.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"depth\":{\"default\":4,\"description\":\"Maximum reverse hops per symbol.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"markdown\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum dependents to include.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"paths\":{\"description\":\"Changed repository-relative file paths.\",\"items\":{\"type\":\"string\"},\"maxItems\":1000,\"type\":\"array\"},\"symbols\":{\"description\":\"Explicit changed symbol URIs, qualified names, or short IDs.\",\"items\":{\"type\":\"string\"},\"maxItems\":1000,\"type\":\"array\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"},\"name\":\"kg_diff_impact\"}]}}\n",
+          "request_tokens": 21,
+          "response_tokens": 1792,
+          "text_tokens": 0,
+          "ms": 1.493276
+        }
+      ]
+    },
+    "cold": {
+      "summary": {
+        "calls": 8,
+        "request_tokens": 372,
+        "response_tokens": 901,
+        "text_tokens": 577,
+        "ms": 232.840556
+      },
+      "log": [
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_overview\",\"arguments\":{\"view\":\"inventory\"}}}\n",
+          "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":41},\"content\":[{\"text\":\"state: 243921322528848599068289646021595772506 (stale=true)\\nrust:149 python:4\\nkg/src/main.rs:364 main\\nsrc/bin/rty.rs:1 main\\nsrc/lib.rs:42 run\\nsrc/main.rs:1 main\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 34,
+          "response_tokens": 99,
+          "text_tokens": 59,
+          "ms": 80.183794
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_symbol\",\"arguments\":{\"symbol\":\"create_commit\",\"view\":\"brief\"}}}\n",
+          "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":38},\"content\":[{\"text\":\"state: 209459119546102165501865736256914151543 (stale=true)\\nsrc/commit.rs:191:pub fn create_commit(repo_path: &Path, message: String) -> Result<String>\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 38,
+          "response_tokens": 87,
+          "text_tokens": 46,
+          "ms": 14.690764
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_find_callers\",\"arguments\":{\"symbol\":\"create_commit\",\"tests\":\"locations\"}}}\n",
+          "response": "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":108},\"content\":[{\"text\":\"state: 210266944605019446975526245612929658814 (stale=true)\\nsrc/codegraph/bench.rs:3174 CatchUpFixture::new,3257 MergeFixture::new\\nsrc/lib.rs:42 run\\nsrc/tui/app.rs:632 App::run_commit\\ntests (locations only) --snapshot 074779855029382396190200039928\\nsrc/codegraph/changes.rs:242\\nsrc/codegraph/hooks.rs:497,514,557,603,641,738,859,918\\nsrc/codegraph/merge.rs:1128,1189,1223,1245,1290,1327\\nsrc/codegraph/mod.rs:1082\\nsrc/merge.rs:771\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 39,
+          "response_tokens": 194,
+          "text_tokens": 153,
+          "ms": 19.069603
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_find_callers\",\"arguments\":{\"symbol\":\"create_commit\",\"snapshot\":\"074779855029382396190200039928\",\"expand\":[\"src/codegraph/hooks.rs:738\",\"src/codegraph/merge.rs:1128\"]}}}\n",
+          "response": "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":47},\"content\":[{\"text\":\"state: 243807196448880768561733121519181215410 (stale=true)\\nsrc/codegraph/hooks.rs:738 tests::create_gap_repo\\nsrc/codegraph/merge.rs:1128 tests::merge_warns_and_syncs_then_abort_rebuilds\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 69,
+          "response_tokens": 97,
+          "text_tokens": 57,
+          "ms": 15.207589
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_query_neighborhood\",\"arguments\":{\"symbol\":\"validate_worktree_path\",\"depth\":2,\"direction\":\"callees\",\"edges\":\"calls\",\"view\":\"named\"}}}\n",
+          "response": "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":39},\"content\":[{\"text\":\"state: 259383701312370401873011767249924925127 (stale=true)\\nsrc/path_check.rs: validate_worktree_path:109 -> validate_rel_path:105 -> validate_ref_path:85\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 54,
+          "response_tokens": 85,
+          "text_tokens": 45,
+          "ms": 13.947931
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_callchain\",\"arguments\":{\"from\":\"run_diff\",\"to\":\"similarity_ratio\",\"view\":\"named\"}}}\n",
+          "response": "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":38},\"content\":[{\"text\":\"state: 118095618101870853718144278360331224200 (stale=true)\\nsrc/diff/mod.rs: run_diff:50 -> build_diff:58 -> apply_renames:291 -> similarity_ratio:412\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 44,
+          "response_tokens": 89,
+          "text_tokens": 49,
+          "ms": 41.574208
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"view\":\"named\"}}}\n",
+          "response": "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":75},\"content\":[{\"text\":\"state: 086468821326867330498759644920237444101 (stale=true)\\nsrc/diff/mod.rs\\ndirect:291 apply_renames\\nindirect:58 build_diff,573 tests::lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order,592 tests::similarity_rename_pairs_edited_file,623 tests::similarity_rename_respects_threshold\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 44,
+          "response_tokens": 123,
+          "text_tokens": 82,
+          "ms": 19.527831
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"view\":\"named\",\"additional\":[\"normalize_ws\"]}}}\n",
+          "response": "{\"id\":8,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":79},\"content\":[{\"text\":\"state: 229582042298583166906380858573843679746 (stale=true)\\nsrc/diff/mod.rs\\ndirect:291 apply_renames,433 text_file\\nindirect:58 build_diff,573 tests::lazy_worktree_reads_detect_changes_and_pair_duplicate_hashes_in_order,592 tests::similarity_rename_pairs_edited_file,623 tests::similarity_rename_respects_threshold\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 50,
+          "response_tokens": 127,
+          "text_tokens": 86,
+          "ms": 28.638836
+        }
+      ]
+    },
+    "repeat": {
+      "summary": {
+        "calls": 8,
+        "request_tokens": 508,
+        "response_tokens": 328,
+        "text_tokens": 16,
+        "ms": 187.52083199999998
+      },
+      "log": [
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_overview\",\"arguments\":{\"view\":\"inventory\",\"if_state\":\"243921322528848599068289646021595772506\"}}}\n",
+          "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 51,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 26.23874
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_symbol\",\"arguments\":{\"symbol\":\"create_commit\",\"view\":\"brief\",\"if_state\":\"209459119546102165501865736256914151543\"}}}\n",
+          "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 55,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 20.833305
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_find_callers\",\"arguments\":{\"symbol\":\"create_commit\",\"tests\":\"locations\",\"if_state\":\"210266944605019446975526245612929658814\"}}}\n",
+          "response": "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 56,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 17.748625
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_find_callers\",\"arguments\":{\"symbol\":\"create_commit\",\"snapshot\":\"074779855029382396190200039928\",\"expand\":[\"src/codegraph/hooks.rs:738\",\"src/codegraph/merge.rs:1128\"],\"if_state\":\"243807196448880768561733121519181215410\"}}}\n",
+          "response": "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 86,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 22.209387
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_query_neighborhood\",\"arguments\":{\"symbol\":\"validate_worktree_path\",\"depth\":2,\"direction\":\"callees\",\"edges\":\"calls\",\"view\":\"named\",\"if_state\":\"259383701312370401873011767249924925127\"}}}\n",
+          "response": "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 71,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 23.32573
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_callchain\",\"arguments\":{\"from\":\"run_diff\",\"to\":\"similarity_ratio\",\"view\":\"named\",\"if_state\":\"118095618101870853718144278360331224200\"}}}\n",
+          "response": "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 61,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 35.551167
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"view\":\"named\",\"if_state\":\"086468821326867330498759644920237444101\"}}}\n",
+          "response": "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 61,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 22.1598
+        },
+        {
+          "request": "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_blast_radius\",\"arguments\":{\"symbol\":\"load_text_lines\",\"depth\":2,\"view\":\"named\",\"additional\":[\"normalize_ws\"],\"if_state\":\"229582042298583166906380858573843679746\"}}}\n",
+          "response": "{\"id\":8,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":3},\"content\":[{\"text\":\"unchanged\",\"type\":\"text\"}],\"isError\":false}}\n",
+          "request_tokens": 67,
+          "response_tokens": 41,
+          "text_tokens": 2,
+          "ms": 19.454078
+        }
+      ]
+    }
+  },
+  "snapshot_check": [
+    {
+      "request": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"rusty-bench\",\"version\":\"1\"}}}\n",
+      "response": "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"tools\":{}},\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"kg\",\"version\":\"0.1.0\"}}}\n",
+      "request_tokens": 48,
+      "response_tokens": 48,
+      "text_tokens": 0,
+      "ms": 3.136641
+    },
+    {
+      "request": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
+      "response": "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"tools\":[{\"description\":\"Summarize repository shape: file and symbol counts, languages, modules, core types, and entrypoints. Call this first to orient before narrower queries.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"format\":{\"default\":\"llm\",\"description\":\"Output format. Prefer llm or compact for prompts and json for programmatic use.\",\"enum\":[\"compact\",\"llm\",\"json\"],\"type\":\"string\"},\"if_state\":{\"description\":\"State returned for this exact tool and argument set; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_entries\":{\"maximum\":200,\"minimum\":1,\"type\":\"integer\"},\"max_modules\":{\"default\":20,\"description\":\"Maximum modules to list.\",\"maximum\":100,\"minimum\":1,\"type\":\"integer\"},\"offset\":{\"minimum\":0,\"type\":\"integer\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"description\":\"Language counts and executable roots. Omit format and max_modules.\",\"enum\":[\"inventory\"],\"type\":\"string\"}},\"required\":[],\"type\":\"object\"},\"name\":\"kg_get_overview\"},{\"description\":\"Show callers, callees and related symbols. Use view=named instead of format/cursor for short paths.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"cursor\":{\"description\":\"Pagination cursor returned by a truncated response (e.g. 'offset:20').\",\"type\":\"string\"},\"depth\":{\"default\":2,\"description\":\"Maximum number of hops.\",\"maximum\":5,\"minimum\":1,\"type\":\"integer\"},\"direction\":{\"default\":\"both\",\"description\":\"Traverse incoming edges, outgoing edges, or both.\",\"enum\":[\"callers\",\"callees\",\"both\"],\"type\":\"string\"},\"edges\":{\"description\":\"With named view, follow CALLS only.\",\"enum\":[\"calls\"],\"type\":\"string\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format. Prefer llm or compact for prompts and json for programmatic use.\",\"enum\":[\"compact\",\"llm\",\"json\",\"mermaid\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum nodes to include in the response.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"symbol\":{\"description\":\"Symbol URI, qualified name (Linker::link), or unique name (link).\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_query_neighborhood\"},{\"description\":\"Direct and transitive dependents. Use view=named instead of format/cursor for a concise merged impact.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"additional\":{\"description\":\"Additional named-view roots.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"cursor\":{\"description\":\"Pagination cursor returned by a truncated response (e.g. 'offset:20').\",\"type\":\"string\"},\"depth\":{\"default\":8,\"description\":\"Maximum reverse hops.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"markdown\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"include_structural\":{\"default\":false,\"description\":\"Include Contains and MemberOf edges in reverse traversal.\",\"type\":\"boolean\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum dependents to include.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"risk\":{\"description\":\"Include risk in named view.\",\"type\":\"boolean\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_blast_radius\"},{\"description\":\"Direct callers. view=named groups by file. tests=locations abbreviates proven tests; expand with snapshot and file:line entries.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"expand\":{\"items\":{\"type\":\"string\"},\"minItems\":1,\"type\":\"array\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_results\":{\"default\":100,\"description\":\"Maximum callers to list.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"snapshot\":{\"description\":\"From tests=locations, required with expand.\",\"type\":\"string\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"tests\":{\"enum\":[\"named\",\"locations\"],\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_find_callers\"},{\"description\":\"Find the shortest call path(s) from one symbol to another. Use to explain how two pieces of code are connected.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"mermaid\"],\"type\":\"string\"},\"from\":{\"description\":\"Starting symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_depth\":{\"default\":8,\"description\":\"Maximum hops to search.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"max_paths\":{\"default\":1,\"description\":\"Maximum shortest paths to return.\",\"maximum\":5,\"minimum\":1,\"type\":\"integer\"},\"to\":{\"description\":\"Target symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"description\":\"Concise paths instead of format.\",\"enum\":[\"named\"],\"type\":\"string\"}},\"required\":[\"from\",\"to\"],\"type\":\"object\"},\"name\":\"kg_callchain\"},{\"description\":\"Symbol details from untrusted source. Use view=brief for file:line:signature or field for one value.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"field\":{\"enum\":[\"uri\",\"span\",\"doc\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"symbol\":{\"description\":\"Symbol URI, qualified name, or unique name.\",\"type\":\"string\"},\"token_budget\":{\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"},\"view\":{\"enum\":[\"brief\"],\"type\":\"string\"}},\"required\":[\"symbol\"],\"type\":\"object\"},\"name\":\"kg_get_symbol\"},{\"description\":\"Compute merged blast radius for symbols in changed files or an explicit symbol list. Use after edits or before committing.\",\"inputSchema\":{\"additionalProperties\":false,\"properties\":{\"depth\":{\"default\":4,\"description\":\"Maximum reverse hops per symbol.\",\"maximum\":32,\"minimum\":1,\"type\":\"integer\"},\"format\":{\"default\":\"llm\",\"description\":\"Output format.\",\"enum\":[\"compact\",\"llm\",\"json\",\"markdown\"],\"type\":\"string\"},\"if_state\":{\"description\":\"Optional snapshot state token; if unchanged, returns a tiny unchanged marker.\",\"type\":\"string\"},\"max_nodes\":{\"default\":200,\"description\":\"Maximum dependents to include.\",\"maximum\":1000,\"minimum\":1,\"type\":\"integer\"},\"paths\":{\"description\":\"Changed repository-relative file paths.\",\"items\":{\"type\":\"string\"},\"maxItems\":1000,\"type\":\"array\"},\"symbols\":{\"description\":\"Explicit changed symbol URIs, qualified names, or short IDs.\",\"items\":{\"type\":\"string\"},\"maxItems\":1000,\"type\":\"array\"},\"token_budget\":{\"default\":4096,\"description\":\"Approximate response token budget (4 bytes per token).\",\"maximum\":196608,\"minimum\":256,\"type\":\"integer\"}},\"required\":[],\"type\":\"object\"},\"name\":\"kg_diff_impact\"}]}}\n",
+      "request_tokens": 21,
+      "response_tokens": 1792,
+      "text_tokens": 0,
+      "ms": 0.534076
+    },
+    {
+      "request": "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_symbol\",\"arguments\":{\"view\":\"brief\",\"symbol\":\"summarize\"}}}\n",
+      "response": "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":42},\"content\":[{\"text\":\"state: 291198934342475587576076652178420318421 (stale=true)\\nsrc/diff/binary.rs:15:pub fn summarize(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> BinarySummary\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+      "request_tokens": 39,
+      "response_tokens": 100,
+      "text_tokens": 60,
+      "ms": 5.442521
+    },
+    {
+      "request": "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"kg_get_symbol\",\"arguments\":{\"view\":\"brief\",\"symbol\":\"summarize\",\"if_state\":\"291198934342475587576076652178420318421\"}}}\n",
+      "response": "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"_meta\":{\"token_estimate\":42},\"content\":[{\"text\":\"state: 068275548708224646437982024994550466582 (stale=true)\\nsrc/diff/binary.rs:16:pub fn summarize(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> BinarySummary\\n\",\"type\":\"text\"}],\"isError\":false}}\n",
+      "request_tokens": 56,
+      "response_tokens": 100,
+      "text_tokens": 60,
+      "ms": 5.082908
+    }
+  ],
+  "held_out": {
+    "reexport": {
+      "expected": [
+        "src/state/repository.rs:80"
+      ],
+      "actual": [
+        "src/state/repository.rs:80"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 49,
+        "graph": 23
+      },
+      "saved_tokens": 26,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "pub use .*Repository;|impl Repository|fn lock_for_recovery\\(",
+              "src/state"
+            ],
+            "exit": 0,
+            "stdout": "src/state/mod.rs:11:pub use repository::Repository;\nsrc/state/repository.rs:17:impl Repository {\nsrc/state/repository.rs:80:    pub fn lock_for_recovery(&self) -> Result<RepoLock> {\n",
+            "stderr": "",
+            "tokens": 49
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "symbol",
+              "Repository::lock_for_recovery"
+            ],
+            "exit": 0,
+            "stdout": "src/state/repository.rs:80:pub fn lock_for_recovery(&self) -> Result<RepoLock>\n",
+            "stderr": "",
+            "tokens": 23
+          }
+        ]
+      }
+    },
+    "macro": {
+      "expected": [
+        "src/state/repository.rs:129",
+        "src/state/repository.rs:154"
+      ],
+      "actual": [
+        "src/stash.rs:181",
+        "src/stash.rs:212"
+      ],
+      "correct": false,
+      "tokens": {
+        "source": 143,
+        "graph": 15
+      },
+      "saved_tokens": null,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn test_|assert_eq!\\(|repo\\.current_branch_name\\(",
+              "src/state/repository.rs"
+            ],
+            "exit": 0,
+            "stdout": "src/state/repository.rs:129:    fn test_repository_context_and_symbolic_ref() {\nsrc/state/repository.rs:136:        assert_eq!(\nsrc/state/repository.rs:137:            repo.current_branch_name().unwrap(),\nsrc/state/repository.rs:140:        assert_eq!(\nsrc/state/repository.rs:145:        assert_eq!(\nsrc/state/repository.rs:154:    fn test_repository_detached_head() {\nsrc/state/repository.rs:165:        assert_eq!(repo.current_branch_name().unwrap(), None);\nsrc/state/repository.rs:166:        assert_eq!(repo.current_symbolic_ref().unwrap(), None);\nsrc/state/repository.rs:167:        assert_eq!(\n",
+            "stderr": "",
+            "tokens": 143
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "callers",
+              "Repository::current_branch_name"
+            ],
+            "exit": 0,
+            "stdout": "src/stash.rs:181 current_branch_label,212 push_stash\n",
+            "stderr": "",
+            "tokens": 15
+          }
+        ],
+        "repair": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn test_|assert_eq!\\(|repo\\.current_branch_name\\(",
+              "src/state/repository.rs"
+            ],
+            "exit": 0,
+            "stdout": "src/state/repository.rs:129:    fn test_repository_context_and_symbolic_ref() {\nsrc/state/repository.rs:136:        assert_eq!(\nsrc/state/repository.rs:137:            repo.current_branch_name().unwrap(),\nsrc/state/repository.rs:140:        assert_eq!(\nsrc/state/repository.rs:145:        assert_eq!(\nsrc/state/repository.rs:154:    fn test_repository_detached_head() {\nsrc/state/repository.rs:165:        assert_eq!(repo.current_branch_name().unwrap(), None);\nsrc/state/repository.rs:166:        assert_eq!(repo.current_symbolic_ref().unwrap(), None);\nsrc/state/repository.rs:167:        assert_eq!(\n",
+            "stderr": "",
+            "tokens": 143
+          }
+        ]
+      },
+      "with_source_repair_tokens": 158
+    },
+    "receiver": {
+      "expected": [
+        "src/state/repository.rs:19"
+      ],
+      "actual": [
+        "src/state/repository.rs:19"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 101,
+        "graph": 16
+      },
+      "saved_tokens": 85,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "impl (Repository|IgnoreEngine)|fn discover\\(",
+              "src"
+            ],
+            "exit": 0,
+            "stdout": "src/ignore/mod.rs:163:impl IgnoreEngine {\nsrc/ignore/walk.rs:6:impl IgnoreEngine {\nsrc/ignore/walk.rs:8:    pub fn discover(&mut self, start: &Path) -> Result<Vec<String>> {\nsrc/state/repository.rs:17:impl Repository {\nsrc/state/repository.rs:19:    pub fn discover() -> Result<Self> {\nsrc/state/roots.rs:207:pub fn discover(repo: &Repository) -> Roots {\n",
+            "stderr": "",
+            "tokens": 101
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "symbol",
+              "Repository::discover"
+            ],
+            "exit": 0,
+            "stdout": "src/state/repository.rs:19:pub fn discover() -> Result<Self>\n",
+            "stderr": "",
+            "tokens": 16
+          }
+        ]
+      }
+    },
+    "closure": {
+      "expected": [
+        "src/diff/semantic.rs:138"
+      ],
+      "actual": [
+        "src/diff/semantic.rs:138"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 97,
+        "graph": 13
+      },
+      "saved_tokens": 84,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn annotate\\(|parse_symbols\\(",
+              "src/diff"
+            ],
+            "exit": 0,
+            "stdout": "src/diff/semantic.rs:93:    fn parse_symbols(\nsrc/diff/semantic.rs:138:    pub fn annotate(\nsrc/diff/semantic.rs:154:            .map(|s| parse_symbols(registry, repo_name, old_path, s))\nsrc/diff/semantic.rs:157:            .map(|s| parse_symbols(registry, repo_name, path, s))\nsrc/diff/semantic.rs:324:    pub fn annotate(\n",
+            "stderr": "",
+            "tokens": 97
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "callers",
+              "parse_symbols"
+            ],
+            "exit": 0,
+            "stdout": "src/diff/semantic.rs:138 imp::annotate\n",
+            "stderr": "",
+            "tokens": 13
+          }
+        ]
+      }
+    },
+    "ambiguous": {
+      "expected": [
+        "src/diff/binary.rs:10"
+      ],
+      "actual": [
+        "src/diff/binary.rs:10"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 61,
+        "graph": 115
+      },
+      "saved_tokens": -54,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn is_binary\\(",
+              "src"
+            ],
+            "exit": 0,
+            "stdout": "src/diff/binary.rs:10:pub fn is_binary(bytes: &[u8]) -> bool {\nsrc/merge.rs:689:fn is_binary(data: &[u8]) -> bool {\nsrc/rebase.rs:1194:fn is_binary(data: &[u8]) -> bool {\n",
+            "stderr": "",
+            "tokens": 61
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "symbol",
+              "is_binary"
+            ],
+            "exit": 1,
+            "stdout": "",
+            "stderr": "Error: `is_binary` matches 3 symbols:\n  sym://rusty/src/diff/binary.rs#is_binary:fn   src/diff/binary.rs:10\n  sym://rusty/src/merge.rs#is_binary:fn   src/merge.rs:689\n  sym://rusty/src/rebase.rs#is_binary:fn   src/rebase.rs:1194\nUse --pick <uri> or a qualified name.\n",
+            "tokens": 93
+          },
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "symbol",
+              "is_binary",
+              "--pick",
+              "sym://rusty/src/diff/binary.rs#is_binary:fn"
+            ],
+            "exit": 0,
+            "stdout": "src/diff/binary.rs:10:pub fn is_binary(bytes: &[u8]) -> bool\n",
+            "stderr": "",
+            "tokens": 22
+          }
+        ]
+      }
+    },
+    "engine_chain": {
+      "expected": [
+        "kg/src/engine/mod.rs:388",
+        "kg/src/engine/mod.rs:444"
+      ],
+      "actual": [
+        "kg/src/engine/mod.rs:388",
+        "kg/src/engine/mod.rs:444"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 113,
+        "graph": 46
+      },
+      "saved_tokens": 67,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn apply_path\\(|metadata.is_file\\(\\).*self\\.|fn update_file\\(",
+              "kg/src/engine"
+            ],
+            "exit": 0,
+            "stdout": "kg/src/engine/invalidator.rs:91:pub(crate) fn update_file(\nkg/src/engine/mod.rs:388:    pub fn apply_path(&mut self, path: impl AsRef<Path>) -> Result<FileUpdateReport, EngineError> {\nkg/src/engine/mod.rs:393:            Ok(metadata) if metadata.is_file() => self.update_file(&relative),\nkg/src/engine/mod.rs:444:    pub fn update_file(&mut self, path: impl AsRef<Path>) -> Result<FileUpdateReport, EngineError> {\n",
+            "stderr": "",
+            "tokens": 113
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "-g",
+              "*.rs",
+              "metadata.is_file\\(\\).*self\\.",
+              "kg/src/engine"
+            ],
+            "exit": 0,
+            "stdout": "kg/src/engine/mod.rs:393:            Ok(metadata) if metadata.is_file() => self.update_file(&relative),\n",
+            "stderr": "",
+            "tokens": 25
+          },
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "callchain",
+              "--from",
+              "Engine::apply_path",
+              "--to",
+              "Engine::update_file",
+              "--view",
+              "named"
+            ],
+            "exit": 0,
+            "stdout": "kg/src/engine/mod.rs: Engine::apply_path:388 -> Engine::update_file:444\n",
+            "stderr": "",
+            "tokens": 21
+          }
+        ]
+      }
+    },
+    "engine_callers": {
+      "expected": [
+        "kg/src/engine/vcs_hook.rs:395",
+        "kg/src/engine/vcs_hook.rs:769"
+      ],
+      "actual": [
+        "kg/src/engine/vcs_hook.rs:395",
+        "kg/src/engine/vcs_hook.rs:769"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 106,
+        "graph": 47
+      },
+      "saved_tokens": 59,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn discover_changes\\(|parse_git_status\\(|fn test_parse_git_status",
+              "kg/src/engine"
+            ],
+            "exit": 0,
+            "stdout": "kg/src/engine/vcs_hook.rs:313:pub fn parse_git_status(input: &str) -> Vec<FileChange> {\nkg/src/engine/vcs_hook.rs:395:pub fn discover_changes(\nkg/src/engine/vcs_hook.rs:474:    Ok(parse_git_status(&stdout))\nkg/src/engine/vcs_hook.rs:769:    fn test_parse_git_status_handles_add_modify_delete_rename() {\nkg/src/engine/vcs_hook.rs:770:        let changes = parse_git_status(\n",
+            "stderr": "",
+            "tokens": 106
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "callers",
+              "parse_git_status"
+            ],
+            "exit": 0,
+            "stdout": "kg/src/engine/vcs_hook.rs:395 discover_changes,769 tests::test_parse_git_status_handles_add_modify_delete_rename\nkg/tests/fuzz_smoke.rs:102 uri_and_vcs_parsers_survive_random_text\n",
+            "stderr": "",
+            "tokens": 47
+          }
+        ]
+      }
+    },
+    "changed_snapshot": {
+      "expected": [
+        "src/diff/binary.rs:16"
+      ],
+      "actual": [
+        "src/diff/binary.rs:16"
+      ],
+      "correct": true,
+      "tokens": {
+        "source": 39,
+        "graph": 39
+      },
+      "saved_tokens": 0,
+      "commands": {
+        "source": [
+          {
+            "argv": [
+              "rg",
+              "-nH",
+              "--sort",
+              "path",
+              "-g",
+              "*.rs",
+              "fn summarize\\(",
+              "src/diff"
+            ],
+            "exit": 0,
+            "stdout": "src/diff/binary.rs:16:pub fn summarize(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> BinarySummary {\n",
+            "stderr": "",
+            "tokens": 39
+          }
+        ],
+        "graph": [
+          {
+            "argv": [
+              "/mnt/projects/git-rust/rusty/target/release/rusty",
+              "graph",
+              "query",
+              "symbol",
+              "summarize"
+            ],
+            "exit": 0,
+            "stdout": "src/diff/binary.rs:16:pub fn summarize(path: &str, old: Option<&[u8]>, new: Option<&[u8]>) -> BinarySummary\n",
+            "stderr": "",
+            "tokens": 39
+          }
+        ]
+      }
+    }
+  }
+}
