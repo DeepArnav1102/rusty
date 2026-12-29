@@ -1,37 +1,50 @@
 mod add;
 mod auth;
+mod bisect;
 mod blame;
 mod branch;
 mod checkout;
+mod cherry_pick;
+mod clean;
 mod cli;
 mod clone;
 mod codegraph;
 mod commit;
+mod config;
 mod diff;
 mod fetch;
 mod fsck;
+mod grep;
 mod ignore;
 mod index;
 mod log;
 mod merge;
+mod mv;
 mod objects;
 mod path_check;
 mod pull;
 mod push;
 mod rebase;
+mod reflog;
 mod remote;
 mod repository;
 mod reset;
+mod restore;
+mod revert;
 mod rm;
+mod show;
 mod stash;
 mod state;
 mod status;
+mod switch;
+mod tag;
 mod tree;
 mod tui;
 
 use anyhow::Result;
 use clap::Parser;
 use cli::{Cli, Commands};
+use state::Repository;
 use std::path::PathBuf;
 
 fn find_repo_path() -> Result<PathBuf> {
@@ -58,6 +71,59 @@ pub fn run() -> Result<()> {
     };
 
     match cmd {
+        Commands::Switch { create, branch } => switch::switch(&find_repo_path()?, &branch, create)?,
+        Commands::Tag {
+            delete,
+            name,
+            revision,
+        } => tag::tag(&find_repo_path()?, delete, name, revision)?,
+        Commands::Config {
+            unset, key, value, ..
+        } => config::config(&find_repo_path()?, unset, key, value)?,
+        Commands::Show { object } => show::show(&find_repo_path()?, &object)?,
+        Commands::Grep {
+            line_number,
+            ignore_case,
+            cached,
+            pattern,
+        } => {
+            let repo = Repository::discover()?;
+            grep::grep(&repo, line_number, ignore_case, cached, &pattern)?
+        }
+        Commands::Restore {
+            source,
+            staged,
+            worktree,
+            paths,
+        } => {
+            let repo = Repository::discover()?;
+            restore::restore(&repo, source, staged, worktree || !staged, paths)?
+        }
+        Commands::Mv {
+            source,
+            destination,
+        } => {
+            let repo = Repository::discover()?;
+            mv::move_file(&repo, &source, &destination)?
+        }
+        Commands::Clean {
+            dry_run,
+            force,
+            directories,
+        } => {
+            let repo = Repository::discover()?;
+            clean::clean(&repo, force && !dry_run, directories)?
+        }
+        Commands::CherryPick { revision } => {
+            cherry_pick::cherry_pick(&find_repo_path()?, &revision)?
+        }
+        Commands::Revert { revision } => revert::revert(&find_repo_path()?, &revision)?,
+        Commands::Reflog => reflog::reflog(&find_repo_path()?)?,
+        Commands::Bisect {
+            action,
+            revision,
+            good,
+        } => bisect::bisect(&find_repo_path()?, &action, revision, good)?,
         Commands::Tui => {
             tui::run_tui()?;
         }

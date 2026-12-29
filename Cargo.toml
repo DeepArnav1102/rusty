@@ -11,6 +11,7 @@ default = ["knowledge-graph"]
 knowledge-graph = ["dep:kg"]
 
 [dependencies]
+diffy = "0.5"
 anyhow = "1.0.104"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4.3"

@@ -20,6 +20,87 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
+    /// Switch to an existing branch or create one from HEAD
+    Switch {
+        #[arg(short, long)]
+        create: bool,
+        branch: String,
+    },
+    /// List, create or delete lightweight tags
+    Tag {
+        #[arg(short, long, requires = "name", conflicts_with = "revision")]
+        delete: bool,
+        name: Option<String>,
+        revision: Option<String>,
+    },
+    /// Read, list, set or remove a repository setting
+    Config {
+        #[arg(long, conflicts_with = "key")]
+        list: bool,
+        #[arg(long, requires="key", conflicts_with_all=["get","value"])]
+        unset: bool,
+        #[arg(long, requires = "key", conflicts_with = "value")]
+        get: bool,
+        key: Option<String>,
+        value: Option<String>,
+    },
+    /// Show a commit or print a file at REV:path
+    Show {
+        #[arg(default_value = "HEAD")]
+        object: String,
+    },
+    /// Search tracked text files for a literal string
+    Grep {
+        #[arg(short = 'n', long)]
+        line_number: bool,
+        #[arg(short = 'i', long)]
+        ignore_case: bool,
+        #[arg(long)]
+        cached: bool,
+        pattern: String,
+    },
+    /// Restore selected files from the index or a revision
+    Restore {
+        #[arg(short = 's', long)]
+        source: Option<String>,
+        #[arg(short = 'S', long)]
+        staged: bool,
+        #[arg(short = 'W', long)]
+        worktree: bool,
+        #[arg(required = true)]
+        paths: Vec<String>,
+    },
+    /// Move a tracked file and its index entry
+    Mv {
+        source: String,
+        destination: String,
+    },
+    /// Preview untracked files; -f removes them
+    Clean {
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        #[arg(short, long)]
+        force: bool,
+        #[arg(short = 'd')]
+        directories: bool,
+    },
+    /// Apply the changes of one non-merge commit
+    CherryPick {
+        revision: String,
+    },
+    /// Commit the inverse of a non-merge commit
+    Revert {
+        revision: String,
+    },
+    /// Inspect recorded branch and HEAD changes
+    Reflog,
+    /// Find a regression along first-parent history
+    Bisect {
+        #[arg(value_parser=["start","good","bad","reset","log"])]
+        action: String,
+        revision: Option<String>,
+        good: Option<String>,
+    },
     /// Launch interactive Terminal UI dashboard
     Tui,
     Init,

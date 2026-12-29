@@ -28,6 +28,12 @@ impl Roots {
 
     fn metadata(&mut self, name: &str, data: &[u8]) -> Result<()> {
         match name {
+            "BISECT_STATE" => {
+                let state: crate::bisect::BisectState = serde_json::from_slice(data)?;
+                for hash in [state.original, state.testing, state.good, state.bad] {
+                    self.commit(name, &hash)?;
+                }
+            }
             "index" => {
                 let index = parse_index_bytes(data)?;
                 index.validate()?;
@@ -208,6 +214,7 @@ pub fn discover(repo: &Repository) -> Roots {
     let mut roots = Roots::default();
     for name in [
         "HEAD",
+        "BISECT_STATE",
         "index",
         "MERGE_HEAD",
         "MERGE_STATE",

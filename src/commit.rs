@@ -188,6 +188,23 @@ fn current_unix_timestamp() -> Option<u64> {
         .map(|d| d.as_secs())
 }
 
+/// Publish the immutable object before a caller's transaction advances the branch.
+pub(crate) fn store_commit(
+    repo_path: &Path,
+    tree: String,
+    message: String,
+    parents: Vec<String>,
+) -> Result<String> {
+    let commit = StoredCommit {
+        tree,
+        message,
+        parents,
+        author: resolve_commit_author(repo_path),
+        timestamp: current_unix_timestamp(),
+    };
+    crate::objects::publish(repo_path, "commits", &serde_json::to_vec(&commit)?)
+}
+
 pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
     let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Commit)?;
 
@@ -240,17 +257,7 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
         }
     }
 
-    let commit = StoredCommit {
-        tree: tree_hash,
-        message,
-        parents,
-        author: resolve_commit_author(repo_path),
-        timestamp: current_unix_timestamp(),
-    };
-
-    let data = serde_json::to_vec(&commit)?;
-
-    let commit_hash = crate::objects::publish(repo_path, "commits", &data)?;
+    let commit_hash = store_commit(repo_path, tree_hash, message, parents)?;
     let mut tx = crate::state::transaction::Transaction::new(repo_path, "commit");
     tx.metadata(branch, &commit_hash);
     if merge_head.is_some() {
