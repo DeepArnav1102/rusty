@@ -1,8 +1,28 @@
-use anyhow::Result;
+use crate::path_check::{safe_join, validate_worktree_path};
+use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::codegraph;
+use crate::{
+    codegraph, commit,
+    state::{self, Repository, lock, revision::resolve_revision},
+    tree,
+};
+
+pub(crate) type Files = std::collections::BTreeMap<String, String>;
+
+pub(crate) fn resolve(p: &Path, rev: &str) -> Result<String> {
+    Ok(resolve_revision(p, rev)?.commit_id)
+}
+
+pub(crate) fn snapshot(p: &Path, id: &str) -> Result<Files> {
+    tree::load_tree_files(p, &commit::get_commit(p, id)?.tree)
+}
+
+pub(crate) fn write_lock(p: &Path) -> Result<lock::RepoLock> {
+    lock::begin(p, lock::Mutation::Normal)
+}
+
 use crate::state::index::write_bytes_atomic;
 
 pub const FORMAT: &[u8] = b"rusty-v1\n";
@@ -104,4 +124,40 @@ pub fn get_head_commit(repo_path: &Path) -> Result<Option<String>> {
     } else {
         Ok(None)
     }
+}
+
+pub(crate) fn check_ref_name(name: &str) -> Result<()> {
+    validate_worktree_path(name)?;
+    ensure!(
+        !name.contains("..")
+            && !name.contains("@{")
+            && !name.contains([' ', '~', '^', '?', '*', '['])
+            && !name.ends_with('.')
+            && !name
+                .split('/')
+                .any(|s| s.starts_with('.') || s.ends_with(".lock")),
+        "Invalid ref: {name}"
+    );
+    ensure!(!name.starts_with('-'), "Invalid branch name");
+    state::refs::validate_branch_ref(&format!("refs/heads/{name}"))?;
+    Ok(())
+}
+
+pub(crate) fn current_branch_ref(p: &Path) -> Result<String> {
+    state::Repository::from_path(p)?
+        .current_symbolic_ref()?
+        .context("HEAD is detached")
+}
+
+pub(crate) fn relative_path(repo: &Repository, raw: &str) -> Result<String> {
+    let absolute = std::env::current_dir()?.join(raw);
+    let rel = absolute
+        .strip_prefix(&repo.root)?
+        .to_str()
+        .context("Non UTF-8 path")?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    if !rel.is_empty() {
+        safe_join(&repo.root, &rel)?;
+    }
+    Ok(rel)
 }

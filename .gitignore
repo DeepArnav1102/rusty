@@ -20,6 +20,7 @@ target/
 !README.md
 !/BENCHMARK.md
 !/RELEASE.md
+!/docs/COMMAND_INVENTORY.md
 !/kg/CHANGELOG.md
 !/src/diff/DIFF_MANUAL_TESTING.md
 /md/
