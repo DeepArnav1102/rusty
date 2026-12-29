@@ -83,9 +83,8 @@ impl KgConfig {
     /// `repo_path` is the `.rusty` directory, matching the rest of Rusty.
     pub fn load(repo_path: &Path) -> Self {
         let path = repo_path.join("config");
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+        let text = match crate::config::effective(repo_path) {
+            Ok(value) => value.to_string(),
             Err(error) => {
                 eprintln!(
                     "warning: could not read {}: {error}; using default knowledge-graph settings",

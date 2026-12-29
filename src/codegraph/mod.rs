@@ -98,9 +98,9 @@ impl Default for BenchOptions {
 /// `result_files` are the clean merged paths, `conflict_paths` are the paths
 /// left with conflict markers, and any `ours_files` entry missing from both was
 /// deleted by the merge.
-pub fn changed_paths(
-    ours_files: &BTreeMap<String, String>,
-    result_files: &BTreeMap<String, String>,
+pub fn changed_paths<T>(
+    ours_files: &BTreeMap<String, T>,
+    result_files: &BTreeMap<String, T>,
     conflict_paths: &[String],
 ) -> Vec<String> {
     let result: BTreeSet<String> = result_files

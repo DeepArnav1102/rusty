@@ -5,7 +5,7 @@
 //! `HEAD` when the stash was created:
 //!
 //! * `index_files`    — the staging index at stash time
-//! * `worktree_files` — the tracked working-tree files at stash time
+//! * `worktree_files` — tracked working files and optionally untracked files
 //! * `base_commit`    — HEAD at stash time (used for diffing/showing)
 //!
 //! File contents are stored as ordinary content-addressed blobs in the normal
@@ -29,12 +29,13 @@ use crate::diff::renderer::{ColorChoice, DiffFormat, build_renderer};
 use crate::index::{Index, IndexEntry};
 use crate::objects;
 use crate::path_check::{safe_join, validate_object_hash};
+use crate::repository::Files;
 use crate::state::Repository;
 use crate::state::index::write_bytes_atomic;
 use crate::state::lock::{Mutation, begin};
 use crate::state::transaction::Transaction;
 use crate::state::worktree::read_blob;
-use crate::tree::load_tree_files;
+use crate::tree::load_tree_entries;
 
 const STASH_SCHEMA_VERSION: u32 = 1;
 const STASH_FILE: &str = "stashes.json";
@@ -57,6 +58,8 @@ impl Default for StashStore {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StashEntry {
+    #[serde(default)]
+    kept_index: bool,
     message: String,
     #[serde(default)]
     branch: Option<String>,
@@ -64,10 +67,52 @@ pub(crate) struct StashEntry {
     pub(crate) base_commit: Option<String>,
     #[serde(default)]
     created_at_unix_secs: u64,
-    #[serde(default)]
-    pub(crate) index_files: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) worktree_files: BTreeMap<String, String>,
+    #[serde(default, with = "stash_files")]
+    pub(crate) index_files: Files,
+    #[serde(default, with = "stash_files")]
+    pub(crate) worktree_files: Files,
+}
+
+// Keep the original hash-only representation for ordinary files and old stashes.
+mod stash_files {
+    use super::*;
+    use serde::ser::SerializeMap;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedFile {
+        Plain(String),
+        Entry(IndexEntry),
+    }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Files, D::Error> {
+        let files = BTreeMap::<String, SavedFile>::deserialize(d)?;
+        Ok(files
+            .into_iter()
+            .map(|(path, file)| {
+                let entry = match file {
+                    SavedFile::Plain(blob_hash) => IndexEntry {
+                        blob_hash,
+                        executable: false,
+                    },
+                    SavedFile::Entry(entry) => entry,
+                };
+                (path, entry)
+            })
+            .collect())
+    }
+
+    pub fn serialize<S: serde::Serializer>(files: &Files, s: S) -> Result<S::Ok, S::Error> {
+        let mut map = s.serialize_map(Some(files.len()))?;
+        for (path, entry) in files {
+            if entry.executable {
+                map.serialize_entry(path, entry)?;
+            } else {
+                map.serialize_entry(path, &entry.blob_hash)?;
+            }
+        }
+        map.end()
+    }
 }
 
 fn stash_store_path(repo_path: &Path) -> std::path::PathBuf {
@@ -103,9 +148,9 @@ pub(crate) fn parse_store(data: &[u8]) -> Result<StashStore> {
         if let Some(hash) = &entry.base_commit {
             validate_object_hash(hash)?;
         }
-        for (path, hash) in entry.index_files.iter().chain(&entry.worktree_files) {
+        for (path, file) in entry.index_files.iter().chain(&entry.worktree_files) {
             crate::path_check::validate_worktree_path(path)?;
-            validate_object_hash(hash)?;
+            validate_object_hash(&file.blob_hash)?;
         }
     }
     Ok(store)
@@ -116,11 +161,11 @@ fn save_store(repo_path: &Path, store: &StashStore) -> Result<()> {
     write_bytes_atomic(&stash_store_path(repo_path), &data)
 }
 
-fn head_files(repo_path: &Path, base_commit: Option<&str>) -> Result<BTreeMap<String, String>> {
+fn head_files(repo_path: &Path, base_commit: Option<&str>) -> Result<Files> {
     match base_commit {
         Some(commit_hash) => {
             let commit = get_commit(repo_path, commit_hash)?;
-            load_tree_files(repo_path, &commit.tree)
+            load_tree_entries(repo_path, &commit.tree)
         }
         None => Ok(BTreeMap::new()),
     }
@@ -134,14 +179,10 @@ fn store_blob(repo_path: &Path, bytes: &[u8]) -> Result<String> {
 ///
 /// Only paths that are tracked (present in HEAD or in the index) are included.
 /// Untracked files are intentionally left alone, matching `git stash`.
-fn capture_worktree(
-    repo_path: &Path,
-    root: &Path,
-    paths: &BTreeSet<String>,
-) -> Result<BTreeMap<String, String>> {
+fn capture_worktree(repo_path: &Path, root: &Path, tracked: &Files) -> Result<Files> {
     let mut files = BTreeMap::new();
 
-    for rel_path in paths {
+    for (rel_path, entry) in tracked {
         let full = safe_join(root, rel_path)?;
         match fs::symlink_metadata(&full) {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -159,7 +200,13 @@ fn capture_worktree(
                 let bytes = fs::read(&full)
                     .with_context(|| format!("Failed to read '{}'", full.display()))?;
                 let hash = store_blob(repo_path, &bytes)?;
-                files.insert(rel_path.clone(), hash);
+                files.insert(
+                    rel_path.clone(),
+                    IndexEntry {
+                        blob_hash: hash,
+                        executable: crate::index::executable(&meta).unwrap_or(entry.executable),
+                    },
+                );
             }
             Ok(_) => {
                 bail!("Refusing to stash special file '{}'", rel_path);
@@ -209,7 +256,12 @@ fn default_stash_message(repo_path: &Path, head_commit: Option<&str>) -> String 
     }
 }
 
-fn push_stash(repo_path: &Path, custom_message: Option<&str>) -> Result<()> {
+fn push_stash(
+    repo_path: &Path,
+    custom_message: Option<&str>,
+    include_untracked: bool,
+    keep_index: bool,
+) -> Result<()> {
     if crate::merge::is_merge_in_progress(repo_path) {
         bail!(
             "Cannot stash while a merge is in progress. Commit the merge or abort it first \
@@ -227,18 +279,31 @@ fn push_stash(repo_path: &Path, custom_message: Option<&str>) -> Result<()> {
     for item in index.entries.values() {
         objects::verify(repo_path, "blobs", &item.blob_hash)?;
     }
-    let index_files: BTreeMap<String, String> = index
-        .entries
-        .iter()
-        .map(|(path, entry)| (path.clone(), entry.blob_hash.clone()))
-        .collect();
+    let mut tracked = head.clone();
+    tracked.extend(index.entries.clone());
+    let mut extra = Vec::new();
+    if include_untracked {
+        for path in crate::status::collect_status(repo_path, false)?.untracked {
+            if !tracked.contains_key(&path) && !crate::clean::protected_untracked(&repo, &path)? {
+                extra.push(path);
+            }
+        }
+    }
+    let mut worktree_files = capture_worktree(repo_path, &repo.root, &tracked)?;
+    for path in &extra {
+        let file = safe_join(&repo.root, path)?;
+        let meta = fs::symlink_metadata(&file)?;
+        anyhow::ensure!(meta.is_file(), "Expected regular file: {path}");
+        worktree_files.insert(
+            path.clone(),
+            IndexEntry {
+                blob_hash: store_blob(repo_path, &fs::read(file)?)?,
+                executable: crate::index::executable(&meta).unwrap_or(false),
+            },
+        );
+    }
 
-    let mut tracked_paths: BTreeSet<String> = head.keys().cloned().collect();
-    tracked_paths.extend(index_files.keys().cloned());
-
-    let worktree_files = capture_worktree(repo_path, &repo.root, &tracked_paths)?;
-
-    if index_files == head && worktree_files == head {
+    if index.entries == head && worktree_files == head {
         println!("No local changes to save");
         return Ok(());
     }
@@ -254,11 +319,12 @@ fn push_stash(repo_path: &Path, custom_message: Option<&str>) -> Result<()> {
         .unwrap_or(0);
 
     let entry = StashEntry {
+        kept_index: keep_index,
         message: message.clone(),
         branch: branch.clone(),
         base_commit: head_commit.clone(),
         created_at_unix_secs,
-        index_files: index_files.clone(),
+        index_files: index.entries,
         worktree_files,
     };
 
@@ -266,7 +332,20 @@ fn push_stash(repo_path: &Path, custom_message: Option<&str>) -> Result<()> {
     store.stashes.insert(0, entry);
     let mut tx = Transaction::new(repo_path, "stash push");
     tx.json(STASH_FILE, &store)?;
-    tx.tree(&head)?;
+    let saved = &store.stashes[0];
+    if keep_index {
+        for (path, file) in &saved.index_files {
+            tx.file(path, Some(file));
+        }
+    } else {
+        tx.tree(&head)?;
+    }
+    for path in tracked.keys() {
+        tx.expect_file(path, saved.worktree_files.get(path).cloned());
+    }
+    for path in extra {
+        tx.remove_tracked(&path, saved.worktree_files.get(&path));
+    }
     tx.commit()?;
 
     println!("Saved working directory and index state {}", message);
@@ -326,7 +405,7 @@ fn select_entry<'a>(
     Ok((index, entry))
 }
 
-fn disk_hash(root: &Path, rel_path: &str) -> Result<Option<String>> {
+fn disk_entry(root: &Path, rel_path: &str, fallback: bool) -> Result<Option<IndexEntry>> {
     let full = safe_join(root, rel_path)?;
     match fs::symlink_metadata(&full) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -335,7 +414,10 @@ fn disk_hash(root: &Path, rel_path: &str) -> Result<Option<String>> {
         Ok(meta) if meta.is_file() => {
             let bytes =
                 fs::read(&full).with_context(|| format!("Failed to read '{}'", full.display()))?;
-            Ok(Some(objects::hash_bytes(&bytes)))
+            Ok(Some(IndexEntry {
+                blob_hash: objects::hash_bytes(&bytes),
+                executable: crate::index::executable(&meta).unwrap_or(fallback),
+            }))
         }
         Ok(meta) if meta.is_dir() => Ok(None),
         Ok(_) => bail!("Refusing to modify special file '{}'", rel_path),
@@ -359,11 +441,6 @@ fn restore_entry(
 ) -> Result<()> {
     let base = head_files(repo_path, entry.base_commit.as_deref())?;
     let current_index = Index::load(repo_path)?;
-    let current_index_files: BTreeMap<String, String> = current_index
-        .entries
-        .iter()
-        .map(|(path, e)| (path.clone(), e.blob_hash.clone()))
-        .collect();
 
     // Paths whose index or working-tree state the stash changes.
     let index_affected: BTreeSet<String> = base
@@ -372,12 +449,15 @@ fn restore_entry(
         .filter(|path| base.get(*path) != entry.index_files.get(*path))
         .cloned()
         .collect();
-    let worktree_affected: BTreeSet<String> = base
+    let mut worktree_affected: BTreeSet<String> = base
         .keys()
         .chain(entry.worktree_files.keys())
         .filter(|path| base.get(*path) != entry.worktree_files.get(*path))
         .cloned()
         .collect();
+    if entry.kept_index {
+        worktree_affected.extend(index_affected.iter().cloned());
+    }
 
     // Preflight both index and worktree before mutating anything. Apply is
     // allowed when a path is still at the stash base or already matches the
@@ -385,7 +465,7 @@ fn restore_entry(
     for path in &index_affected {
         let base_hash = base.get(path);
         let target_hash = entry.index_files.get(path);
-        let current_hash = current_index_files.get(path);
+        let current_hash = current_index.entries.get(path);
         if current_hash != base_hash && current_hash != target_hash {
             bail!(
                 "Cannot apply stash: local staged changes to '{}' would be overwritten",
@@ -397,21 +477,29 @@ fn restore_entry(
     for path in &worktree_affected {
         let base_hash = base.get(path);
         let target_hash = entry.worktree_files.get(path);
-        let current_hash = disk_hash(root, path)?;
-        if current_hash.as_ref() != base_hash && current_hash.as_ref() != target_hash {
+        let current_hash = disk_entry(
+            root,
+            path,
+            current_index
+                .entries
+                .get(path)
+                .is_some_and(|e| e.executable),
+        )?;
+        let kept = entry.kept_index && current_hash.as_ref() == entry.index_files.get(path);
+        if !kept && current_hash.as_ref() != base_hash && current_hash.as_ref() != target_hash {
             bail!(
                 "Cannot apply stash: local changes to '{}' would be overwritten",
                 path
             );
         }
+        tx.expect_file(path, current_hash);
     }
 
     // Ensure every blob needed by the restore is readable before touching the
     // worktree, so a corrupt/missing object cannot leave a partial apply.
     for path in &worktree_affected {
-        if let Some(hash) = entry.worktree_files.get(path) {
-            validate_object_hash(hash)?;
-            read_blob(repo_path, hash)?;
+        if let Some(file) = entry.worktree_files.get(path) {
+            read_blob(repo_path, &file.blob_hash)?;
         }
     }
 
@@ -419,22 +507,12 @@ fn restore_entry(
         tx.file(path, entry.worktree_files.get(path));
     }
 
-    let mut updated_index = Index::new();
-    // Preserve entries for paths the stash does not touch, then apply the
-    // stash's index state for the affected paths.
-    for (path, hash) in &current_index_files {
-        updated_index.entries.insert(
-            path.clone(),
-            IndexEntry {
-                blob_hash: hash.clone(),
-            },
-        );
-    }
+    let mut updated_index = current_index;
     for path in &index_affected {
         match entry.index_files.get(path) {
-            Some(hash) => {
-                objects::verify(repo_path, "blobs", hash)?;
-                updated_index.add(path.clone(), hash.clone());
+            Some(file) => {
+                objects::verify(repo_path, "blobs", &file.blob_hash)?;
+                updated_index.entries.insert(path.clone(), file.clone());
             }
             None => updated_index.remove(path),
         }
@@ -515,11 +593,11 @@ fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
 
     let mut files = Vec::new();
     for path in paths {
-        let old_hash = base.get(&path);
-        let new_hash = target.get(&path);
-        if old_hash == new_hash {
+        if base.get(&path) == target.get(&path) {
             continue;
         }
+        let old_hash = base.get(&path).map(|e| &e.blob_hash);
+        let new_hash = target.get(&path).map(|e| &e.blob_hash);
 
         let old_bytes = old_hash
             .map(|hash| read_blob(repo_path, hash))
@@ -534,12 +612,14 @@ fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
             _ => FileStatus::Modified,
         };
 
-        if old_bytes.as_deref().is_some_and(is_binary)
+        let mut file = if old_bytes.as_deref().is_some_and(is_binary)
             || new_bytes.as_deref().is_some_and(is_binary)
         {
-            files.push(FileDiff {
+            FileDiff {
                 path: path.clone(),
                 status,
+                old_mode: None,
+                new_mode: None,
                 old_hash: old_hash.cloned(),
                 new_hash: new_hash.cloned(),
                 binary: Some(summarize(&path, old_bytes.as_deref(), new_bytes.as_deref())),
@@ -547,26 +627,30 @@ fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
                 added_lines: 0,
                 deleted_lines: 0,
                 semantic: None,
-            });
-            continue;
-        }
+            }
+        } else {
+            let old_refs = crate::diff::to_lines(old_bytes.as_deref().unwrap_or_default())?;
+            let new_refs = crate::diff::to_lines(new_bytes.as_deref().unwrap_or_default())?;
 
-        let old_refs = crate::diff::to_lines(old_bytes.as_deref().unwrap_or_default())?;
-        let new_refs = crate::diff::to_lines(new_bytes.as_deref().unwrap_or_default())?;
-
-        let algorithm = effective_algorithm(DiffAlgorithm::Myers, &path, false);
-        let differ = resolve(algorithm);
-        let ops = differ.diff(&old_refs, &new_refs);
-        files.push(ops_to_file_diff(
-            &path,
-            &old_refs,
-            &new_refs,
-            &ops,
-            3,
-            old_hash.map(String::as_str),
-            new_hash.map(String::as_str),
-            status,
-        ));
+            let algorithm = effective_algorithm(DiffAlgorithm::Myers, &path, false);
+            let differ = resolve(algorithm);
+            let ops = differ.diff(&old_refs, &new_refs);
+            ops_to_file_diff(
+                &path,
+                &old_refs,
+                &new_refs,
+                &ops,
+                3,
+                old_hash.map(String::as_str),
+                new_hash.map(String::as_str),
+                status,
+            )
+        };
+        file.set_modes(
+            base.get(&path).map(|e| e.executable),
+            target.get(&path).map(|e| e.executable),
+        );
+        files.push(file);
     }
 
     let total_added = files.iter().map(|f| f.added_lines).sum();
@@ -643,14 +727,21 @@ pub fn run_stash(
     repo_path: &Path,
     message: Option<String>,
     command: Option<StashCommands>,
+    include_untracked: bool,
+    keep_index: bool,
 ) -> Result<()> {
+    anyhow::ensure!(
+        !(include_untracked || keep_index)
+            || matches!(command, None | Some(StashCommands::Push { .. })),
+        "--include-untracked and --keep-index require stash push"
+    );
     match command {
-        None => push_stash(repo_path, message.as_deref()),
+        None => push_stash(repo_path, message.as_deref(), include_untracked, keep_index),
         Some(StashCommands::Push {
             message: sub_message,
         }) => {
             let msg = sub_message.as_deref().or(message.as_deref());
-            push_stash(repo_path, msg)
+            push_stash(repo_path, msg, include_untracked, keep_index)
         }
         Some(StashCommands::List) => list_stashes(repo_path),
         Some(StashCommands::Pop { stash }) => apply_stash(repo_path, stash.as_deref(), true),
@@ -684,6 +775,7 @@ mod tests {
 
         let mut store = StashStore::default();
         store.stashes.push(StashEntry {
+            kept_index: false,
             message: "first".to_string(),
             branch: Some("main".to_string()),
             base_commit: None,

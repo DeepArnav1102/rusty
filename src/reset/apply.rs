@@ -430,6 +430,7 @@ mod tests {
         let old_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: old_blob.clone(),
                 object_type: "blob".to_string(),
@@ -438,6 +439,7 @@ mod tests {
         let new_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: new_blob.clone(),
                 object_type: "blob".to_string(),
@@ -468,6 +470,7 @@ mod tests {
 
     fn plan(fixture: &Fixture, with_index: bool, with_worktree: bool) -> ResetPlan {
         ResetPlan {
+            executables: Default::default(),
             operation_id: "apply-test-op".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -586,6 +589,7 @@ mod tests {
     fn attached_ref_reset_moves_branch_and_writes_recovery_record() {
         let fixture = fixture();
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-attached".to_string(),
             target_commit: fixture.old_commit.clone(),
             destinations: ResetDestinations {
@@ -641,6 +645,7 @@ mod tests {
         write_detached_head(&fixture.repo, Some(&fixture.new_commit)).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-detached".to_string(),
             target_commit: fixture.old_commit.clone(),
             destinations: ResetDestinations {
@@ -675,6 +680,7 @@ mod tests {
     fn ref_drift_after_plan_is_rejected_without_mutation() {
         let fixture = fixture();
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-drift".to_string(),
             target_commit: fixture.old_commit.clone(),
             destinations: ResetDestinations {
@@ -724,6 +730,7 @@ mod tests {
         write_recovery_record(&fixture.repo, &previous).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-noop".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -757,6 +764,7 @@ mod tests {
         let fixture = fixture();
         let nested_blob = write_blob(&fixture.repo.rusty_dir, b"nested");
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "transition-file-to-dir".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -815,6 +823,7 @@ mod tests {
         index.save(&fixture.repo.rusty_dir).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "transition-dir-to-file".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {

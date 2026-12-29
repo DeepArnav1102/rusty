@@ -159,16 +159,23 @@ pub fn build_diff(repo_path: &Path, args: &DiffArgs) -> Result<Diff> {
                 }
             };
 
-            if old_bytes.is_some_and(is_binary) || (!shared && new_bytes.is_some_and(is_binary)) {
-                return Ok(Some(binary_file(path, old_bytes, new_bytes, status)));
+            let mut file = if old_bytes.is_some_and(is_binary)
+                || (!shared && new_bytes.is_some_and(is_binary))
+            {
+                binary_file(path, old_bytes, new_bytes, status)
+            } else {
+                text_file(path, old_bytes, new_bytes, args, status, old_hash, new_hash)?
+            };
+            file.set_modes(from_side.executable(old_path), to_side.executable(path));
+            if file.binary.is_some() || file.mode_only() {
+                return Ok(Some(file));
             }
-            let mut file = text_file(path, old_bytes, new_bytes, args, status, old_hash, new_hash)?;
 
             // A whitespace-only modification ignored via `-w` yields no hunks;
             // omit it from the changeset entirely (matches `git diff -w`).
             if args.ignore_whitespace
                 && file.hunks.is_empty()
-                && file.binary.is_none()
+                && file.old_mode == file.new_mode
                 && !matches!(
                     file.status,
                     FileStatus::Added | FileStatus::Deleted | FileStatus::Renamed { .. }
@@ -486,6 +493,8 @@ fn binary_file(path: &str, old: Option<&[u8]>, new: Option<&[u8]>, status: FileS
     FileDiff {
         path: path.to_string(),
         status,
+        old_mode: None,
+        new_mode: None,
         old_hash: summary.old_hash.clone(),
         new_hash: summary.new_hash.clone(),
         binary: Some(summary),
@@ -563,7 +572,13 @@ mod tests {
                 .iter()
                 .map(|(path, body)| {
                     std::fs::write(root.join(path), body).unwrap();
-                    ((*path).to_string(), objects::hash_bytes(body.as_bytes()))
+                    (
+                        (*path).to_string(),
+                        crate::index::IndexEntry {
+                            blob_hash: objects::hash_bytes(body.as_bytes()),
+                            executable: false,
+                        },
+                    )
                 })
                 .collect(),
         }

@@ -1,10 +1,9 @@
 //! Resolving the two sides of a diff and computing the set of changed paths.
 //!
 //! A "side" is a commit-ish (hash/branch/HEAD), the staging index, or the
-//! working tree. Each side maps repository-relative paths to hashes. Only
+//! working tree. Each side maps repository-relative paths to hashes and modes. Only
 //! changed files or rename candidates need their contents materialized.
 
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::ops::Deref;
@@ -13,9 +12,11 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
 
+use crate::index::{Index, IndexEntry, executable};
+use crate::repository::Files;
 use crate::state::revision::resolve_revision;
 use crate::state::worktree::blob_path;
-use crate::tree::load_tree_files;
+use crate::tree::load_tree_entries;
 
 /// Blobs at or above this size are memory-mapped instead of read into a fresh
 /// buffer. Mapping avoids a second buffer while checking the digest.
@@ -75,26 +76,26 @@ pub fn read_blob_source(repo_path: &Path, blob_hash: &str) -> Result<BlobSource>
     Ok(source)
 }
 
-/// One side of a diff: a mapping of path -> blob hash, plus byte access.
+/// One side of a diff: tracked file entries plus byte access.
 #[derive(Debug, Clone)]
 pub enum Side {
     /// A committed tree.
     Tree {
         #[allow(dead_code)]
         tree_hash: String,
-        files: BTreeMap<String, String>,
+        files: Files,
     },
     /// The staging index.
     Index {
-        files: BTreeMap<String, String>,
+        files: Files,
     },
     Worktree {
-        files: BTreeMap<String, String>,
+        files: Files,
     },
 }
 
 impl Side {
-    fn files(&self) -> &BTreeMap<String, String> {
+    fn files(&self) -> &Files {
         match self {
             Side::Tree { files, .. } | Side::Index { files } | Side::Worktree { files } => files,
         }
@@ -102,7 +103,11 @@ impl Side {
 
     /// Expected content hash for `path`, including worktree discoveries.
     pub fn blob_hash(&self, path: &str) -> Option<&str> {
-        self.files().get(path).map(String::as_str)
+        self.files().get(path).map(|e| e.blob_hash.as_str())
+    }
+
+    pub fn executable(&self, path: &str) -> Option<bool> {
+        self.files().get(path).map(|e| e.executable)
     }
 
     /// Read byte content for `path`, memory-mapping object-store blobs when
@@ -110,19 +115,22 @@ impl Side {
     pub fn source(&self, repo_path: &Path, path: &str) -> Result<BlobSource> {
         match self {
             Side::Tree { files, .. } | Side::Index { files } => {
-                let hash = files
+                let entry = files
                     .get(path)
                     .with_context(|| format!("path '{path}' not present on side"))?;
-                read_blob_source(repo_path, hash)
+                read_blob_source(repo_path, &entry.blob_hash)
             }
             Side::Worktree { files } => {
                 let expected = files
                     .get(path)
                     .with_context(|| format!("path '{path}' not present on side"))?;
                 let root = repo_path.parent().context("missing worktree root")?;
-                let bytes = std::fs::read(crate::path_check::safe_join(root, path)?)?;
+                let disk_path = crate::path_check::safe_join(root, path)?;
+                let bytes = std::fs::read(&disk_path)?;
                 anyhow::ensure!(
-                    crate::objects::hash_bytes(&bytes) == *expected,
+                    crate::objects::hash_bytes(&bytes) == expected.blob_hash
+                        && executable(&disk_path.metadata()?)
+                            .is_none_or(|x| x == expected.executable),
                     "worktree file '{path}' changed during diff; retry"
                 );
                 Ok(BlobSource::Owned(bytes))
@@ -174,21 +182,15 @@ pub fn load_side(
 ) -> Result<Side> {
     match spec {
         TreeSpec::Tree(tree_hash) => {
-            let files = load_tree_files(repo_path, tree_hash)?;
+            let files = load_tree_entries(repo_path, tree_hash)?;
             Ok(Side::Tree {
                 tree_hash: tree_hash.clone(),
                 files,
             })
         }
-        TreeSpec::Index => {
-            let index = crate::index::Index::load(repo_path)?;
-            let files: BTreeMap<String, String> = index
-                .entries
-                .iter()
-                .map(|(p, e)| (p.clone(), e.blob_hash.clone()))
-                .collect();
-            Ok(Side::Index { files })
-        }
+        TreeSpec::Index => Ok(Side::Index {
+            files: Index::load(repo_path)?.entries,
+        }),
         TreeSpec::Worktree => {
             let repo_root = repo_path
                 .parent()
@@ -198,7 +200,7 @@ pub fn load_side(
         }
         TreeSpec::Commit(spec) => {
             let commit = resolve_revision(repo_path, spec)?.commit;
-            let files = load_tree_files(repo_path, &commit.tree)?;
+            let files = load_tree_entries(repo_path, &commit.tree)?;
             Ok(Side::Tree {
                 tree_hash: commit.tree,
                 files,
@@ -209,25 +211,30 @@ pub fn load_side(
 
 /// Discover untracked files as status does. Probe tracked paths separately
 /// because discovery can prune an entire ignored directory.
-fn walk_worktree(
-    repo: &Path,
-    root: &Path,
-    include: &impl Fn(&str) -> bool,
-) -> Result<BTreeMap<String, String>> {
+fn walk_worktree(repo: &Path, root: &Path, include: &impl Fn(&str) -> bool) -> Result<Files> {
     use crate::ignore::{IgnoreConfig, IgnoreEngine};
     let mut ignore = IgnoreEngine::load(root, &IgnoreConfig::load(repo));
     let mut paths = std::collections::BTreeSet::from_iter(ignore.discover(root)?);
-    paths.extend(crate::index::Index::load(repo)?.entries.into_keys());
+    let index = Index::load(repo)?;
+    paths.extend(index.entries.keys().cloned());
     if let Some(head) = crate::repository::get_head_commit(repo)? {
         let tree = crate::commit::get_commit(repo, &head)?.tree;
-        paths.extend(load_tree_files(repo, &tree)?.into_keys());
+        paths.extend(load_tree_entries(repo, &tree)?.into_keys());
     }
-    let mut files = BTreeMap::new();
+    let mut files = Files::new();
     for rel in paths.into_iter().filter(|p| include(p)) {
         let path = crate::path_check::safe_join(root, &rel)?;
         match path.metadata() {
             Ok(meta) if meta.is_file() => {
-                files.insert(rel, crate::objects::hash_file(&path)?);
+                let executable = executable(&meta)
+                    .unwrap_or_else(|| index.entries.get(&rel).is_some_and(|e| e.executable));
+                files.insert(
+                    rel,
+                    IndexEntry {
+                        blob_hash: crate::objects::hash_file(&path)?,
+                        executable,
+                    },
+                );
             }
             Ok(_) => continue,
             Err(e)
@@ -270,19 +277,19 @@ impl ChangedPaths {
     }
 }
 
-/// Compare any two sides by path and blob hash.
+/// Compare any two sides by path, blob hash and executable bit.
 pub fn diff_object_sides(old: &Side, new: &Side, include: &impl Fn(&str) -> bool) -> ChangedPaths {
     let old_map = old.files();
     let new_map = new.files();
 
     let mut changed = ChangedPaths::default();
-    for (path, old_hash) in old_map {
+    for (path, old_entry) in old_map {
         if !include(path) {
             continue;
         }
         match new_map.get(path) {
             None => changed.deleted.push(path.clone()),
-            Some(new_hash) if new_hash != old_hash => changed.modified.push(path.clone()),
+            Some(new_entry) if new_entry != old_entry => changed.modified.push(path.clone()),
             Some(_) => {}
         }
     }

@@ -22,6 +22,7 @@ mod merge;
 mod mv;
 mod objects;
 mod path_check;
+mod prompt;
 mod pull;
 mod push;
 mod rebase;
@@ -69,17 +70,51 @@ pub fn run() -> Result<()> {
         Some(cmd) => cmd,
         None => Commands::Tui,
     };
+    if !matches!(
+        &cmd,
+        Commands::Init { .. }
+            | Commands::Fsck { .. }
+            | Commands::HashObject { .. }
+            | Commands::Gc(_)
+            | Commands::Prune(_)
+            | Commands::Log(_)
+            | Commands::Tag { .. }
+            | Commands::Config(_)
+            | Commands::Show { .. }
+            | Commands::RevParse { .. }
+            | Commands::Branch(_)
+            | Commands::WriteTree { .. }
+    ) && let Ok(repo) = Repository::discover()
+    {
+        anyhow::ensure!(
+            repo.root != repo.rusty_dir,
+            "Command requires a working tree (bare repository)"
+        );
+    }
 
     match cmd {
-        Commands::Switch { create, branch } => switch::switch(&find_repo_path()?, &branch, create)?,
+        Commands::Gc(args) | Commands::Prune(args) => fsck::collect(&find_repo_path()?, args)?,
+        Commands::Switch {
+            create,
+            detach,
+            target,
+        } => {
+            switch::switch(
+                &find_repo_path()?,
+                create.as_deref(),
+                detach,
+                target.as_deref(),
+            )?;
+        }
         Commands::Tag {
             delete,
+            message,
+            notes,
             name,
             revision,
-        } => tag::tag(&find_repo_path()?, delete, name, revision)?,
-        Commands::Config {
-            unset, key, value, ..
-        } => config::config(&find_repo_path()?, unset, key, value)?,
+            ..
+        } => tag::tag(&find_repo_path()?, delete, name, revision, message, notes)?,
+        Commands::Config(args) => config::config(args)?,
         Commands::Show { object } => show::show(&find_repo_path()?, &object)?,
         Commands::Grep {
             line_number,
@@ -90,35 +125,52 @@ pub fn run() -> Result<()> {
             let repo = Repository::discover()?;
             grep::grep(&repo, line_number, ignore_case, cached, &pattern)?
         }
-        Commands::Restore {
-            source,
-            staged,
-            worktree,
-            paths,
-        } => {
-            let repo = Repository::discover()?;
-            restore::restore(&repo, source, staged, worktree || !staged, paths)?
-        }
+        Commands::Restore(args) => restore::restore(&Repository::discover()?, args)?,
         Commands::Mv {
-            source,
-            destination,
-        } => {
-            let repo = Repository::discover()?;
-            mv::move_file(&repo, &source, &destination)?
-        }
-        Commands::Clean {
-            dry_run,
+            paths,
             force,
-            directories,
+            dry_run,
+        } => mv::move_files(&Repository::discover()?, paths, force, dry_run)?,
+        Commands::Clean(args) => clean::clean(&Repository::discover()?, args)?,
+        Commands::CherryPick(args) => cherry_pick::run(&find_repo_path()?, args, false)?,
+        Commands::Revert {
+            revision,
+            resume,
+            abort,
+        } => cherry_pick::run(
+            &find_repo_path()?,
+            cli::ReplayArgs {
+                revision,
+                resume,
+                abort,
+                skip: false,
+            },
+            true,
+        )?,
+        Commands::Reflog => reflog::reflog(&find_repo_path()?)?,
+        Commands::RevParse {
+            short,
+            show_toplevel,
+            revisions,
         } => {
             let repo = Repository::discover()?;
-            clean::clean(&repo, force && !dry_run, directories)?
+            if show_toplevel {
+                println!("{}", repo.root.display());
+            } else {
+                let ids = revisions
+                    .iter()
+                    .map(|rev| {
+                        let id = repository::resolve(&repo.rusty_dir, rev)?;
+                        if short {
+                            state::revision::abbreviate(&repo.rusty_dir, &id)
+                        } else {
+                            Ok(id)
+                        }
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                println!("{}", ids.join("\n"));
+            }
         }
-        Commands::CherryPick { revision } => {
-            cherry_pick::cherry_pick(&find_repo_path()?, &revision)?
-        }
-        Commands::Revert { revision } => revert::revert(&find_repo_path()?, &revision)?,
-        Commands::Reflog => reflog::reflog(&find_repo_path()?)?,
         Commands::Bisect {
             action,
             revision,
@@ -128,60 +180,78 @@ pub fn run() -> Result<()> {
             tui::run_tui()?;
         }
 
-        Commands::Init => {
-            repository::init()?;
-        }
-
-        Commands::HashObject { file } => {
-            let repo_path = find_repo_path()?;
-            let _guard = state::lock::begin(&repo_path, state::lock::Mutation::Normal)?;
-
-            let hash = objects::hash_objects(&PathBuf::from(file), &repo_path)?;
+        Commands::Init {
+            directory,
+            initial_branch,
+            bare,
+        } => repository::initialize(&directory, &initial_branch, bare)?,
+        Commands::HashObject {
+            file,
+            hash_only,
+            kind,
+            ..
+        } => {
+            let hash = objects::hash_input(file, &kind, hash_only)?;
 
             println!("Hash = {}", hash);
         }
 
-        Commands::Add { file, force } => {
+        Commands::Add(args) => add::add(&Repository::discover()?, args)?,
+
+        Commands::Status {
+            ignored,
+            short,
+            branch,
+            json,
+        } => {
             let repo_path = find_repo_path()?;
 
-            add::add_file(&PathBuf::from(file), &repo_path, force)?;
+            status::check_status(&repo_path, ignored, short, branch, json)?;
         }
 
-        Commands::Status { ignored } => {
+        Commands::CheckIgnore {
+            verbose,
+            mut paths,
+            stdin,
+            json,
+            non_matching,
+        } => {
             let repo_path = find_repo_path()?;
-
-            status::check_status(&repo_path, ignored)?;
-        }
-
-        Commands::CheckIgnore { verbose, paths } => {
-            let repo_path = find_repo_path()?;
-
-            if !ignore::check_ignore(&repo_path, &paths, verbose)? {
+            if stdin {
+                paths = std::io::stdin().lines().collect::<std::io::Result<_>>()?;
+            }
+            if !ignore::check_ignore(&repo_path, &paths, verbose, json, non_matching)? {
                 std::process::exit(1);
             }
         }
 
-        Commands::WriteTree => {
+        Commands::WriteTree { prefix } => {
             let repo_path = find_repo_path()?;
             let _guard = state::lock::begin(&repo_path, state::lock::Mutation::Stage)?;
 
-            let hash = tree::write_tree(&repo_path)?;
+            let hash = if let Some(prefix) = prefix {
+                tree::write_subtree(&repo_path, &prefix)?
+            } else {
+                tree::write_tree(&repo_path)?
+            };
 
             println!("Root tree: {}", hash);
         }
 
-        Commands::Commit { message } => {
+        Commands::Commit(args) => {
             let repo_path = find_repo_path()?;
 
-            let hash = commit::create_commit(&repo_path, message)?;
+            let hash = commit::run(&repo_path, args)?;
 
             println!("Created commit: {}", hash);
         }
 
-        Commands::Log => {
-            let repo_path = find_repo_path()?;
-
-            log::show_log(&repo_path)?;
+        Commands::Log(args) => {
+            anyhow::ensure!(
+                !args.paths.is_empty() || !std::env::args_os().any(|arg| arg == "--"),
+                "Expected at least one path after --"
+            );
+            log::show_log(&find_repo_path()?, args)?;
         }
 
         Commands::Push => {
@@ -282,28 +352,30 @@ pub fn run() -> Result<()> {
                 }
             }
         }
-        Commands::Checkout { branch } => {
-            let repo_path = find_repo_path()?;
-
-            checkout::checkout(&repo_path, &branch)?;
-        }
-        Commands::Rm {
-            cached,
-            recursive,
-            path,
+        Commands::Checkout {
+            branch,
+            detach,
+            target,
+            paths,
         } => {
-            let repo_path = find_repo_path()?;
-
-            if cached {
-                if recursive {
-                    rm::rm_cached_recursive(&path, &repo_path)?;
-                } else {
-                    rm::rm_cached(&path, &repo_path)?;
-                }
+            let repo = Repository::discover()?;
+            if paths.is_empty() {
+                // Clap discards the separator when no path follows it.
+                anyhow::ensure!(
+                    !std::env::args_os().any(|arg| arg == "--"),
+                    "Expected at least one path after --"
+                );
+                checkout::run(
+                    &repo.rusty_dir,
+                    branch.as_deref(),
+                    detach,
+                    target.as_deref(),
+                )?;
             } else {
-                anyhow::bail!("only 'rm --cached' is currently supported");
+                restore::checkout_paths(&repo, target, paths)?;
             }
         }
+        Commands::Rm(args) => rm::remove(&Repository::discover()?, args)?,
         Commands::Merge {
             branch,
             abort,
@@ -319,27 +391,7 @@ pub fn run() -> Result<()> {
                 anyhow::bail!("Usage: rusty merge <branch> | rusty merge --abort");
             }
         }
-        Commands::Branch { name, remote, all } => {
-            let repo_path = find_repo_path()?;
-
-            if remote && all {
-                anyhow::bail!("Use either --remote or --all, not both");
-            }
-
-            if name.is_some() && (remote || all) {
-                anyhow::bail!("Branch creation cannot be combined with --remote or --all");
-            }
-
-            match name {
-                Some(name) => {
-                    branch::create_branch(&repo_path, &name)?;
-                }
-
-                None => {
-                    branch::list_branches(&repo_path, remote, all)?;
-                }
-            }
-        }
+        Commands::Branch(args) => branch::run(&Repository::discover()?, args)?,
         Commands::Pull => {
             let repo_path = find_repo_path()?;
 
@@ -547,11 +599,17 @@ pub fn run() -> Result<()> {
             };
             blame::run_blame(&repo_path, &options)?;
         }
-        Commands::Stash { message, command } => {
+        Commands::Stash {
+            message,
+            command,
+            include_untracked,
+            keep_index,
+        } => {
             let repo_path = find_repo_path()?;
-            stash::run_stash(&repo_path, message, command)?;
+            stash::run_stash(&repo_path, message, command, include_untracked, keep_index)?;
         }
         Commands::Rebase {
+            interactive,
             upstream,
             onto,
             continue_rebase,
@@ -562,6 +620,7 @@ pub fn run() -> Result<()> {
         } => {
             let repo_path = find_repo_path()?;
             let options = rebase::RebaseOptions {
+                interactive,
                 upstream,
                 onto,
                 continue_rebase,

@@ -148,26 +148,62 @@ Every command works identically with `rusty` or `rty`. Pass `-g` / `--no-graph` 
 
 | Task | Command |
 |---|---|
-| Initialize a repository | `rusty init` |
-| Inspect working tree & staging | `rusty status` / `rusty status --ignored` |
-| Stage files or deletions | `rusty add <path>` / `rusty add .` / `rusty add -f <ignored>` |
-| Unstage without deleting | `rusty rm --cached <path>` |
+| Initialize a repository | `rusty init` / `rusty init -b trunk project` / `rusty init --bare store` |
+| Inspect working tree & staging | `rusty status` / `rusty status --ignored` / `rusty status -sb` / `rusty status --json` |
+| Stage selected files or directories | `rusty add src README.md` / `rusty add .` / `rusty add -f <ignored>` |
+| Stage all changes, or only tracked changes | `rusty add -A` / `rusty add -u` |
+| Select files or individual changes | `rusty add -i` / `rusty add -p src` / `rusty restore -p file` |
+| Preview staging or removal | `rusty add -nA` / `rusty rm -rn src` |
+| Delete tracked files and stage their removal | `rusty rm a.txt b.txt` / `rusty rm -r src` |
+| Stop tracking files but keep them on disk | `rusty rm --cached <path>...` |
 | Commit staged changes | `rusty commit -m "Message"` |
-| View recent history | `rusty log` |
+| Commit tracked edits or replace the last commit | `rusty commit -am "Update"` / `rusty commit --amend --no-edit` |
+| Set the author or sign with GnuPG | `rusty commit --author "Ada <ada@example.org>" -m "Update"` / `rusty commit -S -m "Release"` |
+| Compute a hash without storing bytes | `rusty hash-object --hash-only file` / `rusty hash-object --stdin --hash-only` |
+| Store a typed object or write a staged subtree | `rusty hash-object -t tree tree.json` / `rusty write-tree --prefix src/` |
+| View recent history | `rusty log` / `rusty log --oneline -n 10` |
+| Inspect branch history | `rusty log main..topic` / `rusty log --all --graph --oneline` |
+| Filter by author, message or path | `rusty log --author Ada --grep fix -n 5` / `rusty log -- file.txt` |
+| Resolve a revision or find the repository root | `rusty rev-parse HEAD` / `rusty rev-parse --short HEAD` / `rusty rev-parse --show-toplevel` |
+| Inspect an earlier HEAD | `rusty reflog` / `rusty show 'HEAD@{1}'` / `rusty rev-parse 'HEAD@{2}'` |
 | Compare changes | `rusty diff` / `rusty diff --cached` / `rusty diff --semantic` |
 | Inspect line authorship | `rusty blame -L 10,25 <file>` |
 | Audit repository integrity | `rusty fsck` / `rusty fsck --strict` |
+| Preview garbage collection | `rusty gc --dry-run` / `rusty prune -n --expire 30d` |
+
+`init` can resume an interrupted, otherwise empty layout. It refuses to overwrite existing repository data. Bare stores put metadata directly in the target directory and support object, history, ref and maintenance commands without a working tree.
+
+With no paths, `add -A`, `add -u`, `add -i` and `add -p` cover the whole repository. Pass `.` to limit selection to the current directory. `-u` skips new files. At interactive prompts use `y` to accept, `n` to skip, or `q` to cancel the batch. Patch mode offers whole-file choices for additions, deletions and binary files.
+
+`status -s` shows index and worktree changes in separate columns. `-b` and `--json` include branch information and ahead/behind counts against `origin/<branch>` when available. `--ignored` includes files matching ignore rules; tracked modifications remain visible in ordinary status.
+
+`commit` without `-m` opens `RUSTY_EDITOR` (falling back to `GIT_EDITOR`, `VISUAL`, `EDITOR` or a terminal editor). `--allow-empty` permits an unchanged tree but still requires a message. `--amend` rewrites the current tip, retaining its parents and author unless overridden. `-S` uses the default GnuPG signing key; `-S<key>` selects another.
+
+`hash-object` stores a blob by default. `--stdin` accepts binary input. `-t tree` and `-t commit` accept Rusty JSON and check references before storage. `--hash-only` works outside a repository.
+
+`rm` checks the whole selection before deleting files. It refuses to discard staged or local edits unless you pass `-f`. Recursive removal only selects tracked files. Use `--ignore-unmatch` to skip untracked paths, or `--` before filenames beginning with a dash.
+
+Plain `log` previews five commits and offers interactive search in a terminal. With options or a revision it prints all matches without prompting, unless limited by `-n`. `--author` matches a case-insensitive substring. `main..topic` shows commits reachable from `topic` but not `main`. `--graph` shows arrows from each commit to its parents.
+
+`--grep` searches the entire commit message for a case-insensitive literal substring. Use `--` before files or directories, including deleted paths. Filters apply before the count limit. For example, `rusty log -n 20 --oneline --grep fix -- src` shows up to 20 matching commits that changed `src`.
+
+`HEAD@{0}` is the current commit. `HEAD@{1}` is the previous recorded HEAD position, which can differ from the first parent `HEAD^` after a branch switch or reset. Use `rusty reflog` to see the available positions.
 
 ### Everyday commands
 
 | Task | Command |
 |---|---|
-| Switch branches or create one at HEAD | `rusty switch main` / `rusty switch -c topic` |
-| Restore from the index or unstage from HEAD | `rusty restore file` / `rusty restore --staged file` |
-| Move a tracked file and its staged entry | `rusty mv old.txt new.txt` |
+| Switch branches or create one atomically | `rusty switch main` / `rusty switch -c topic [<revision>]` / `rusty switch --detach <revision>` |
+| Restore from the index or unstage from HEAD | `rusty restore file` / `rusty restore --staged file` / `rusty checkout [<revision>] -- file` |
+| Choose a conflict side, then stage the resolution | `rusty restore --ours file` / `rusty restore --theirs file`, then `rusty add file` |
+| Move files or directories with staged entries | `rusty mv old.txt new.txt` / `rusty mv -n src docs dest/` (use `-f` to replace files) |
 | Preview untracked files or remove them | `rusty clean -n` / `rusty clean -f` (add `-d` to recurse) |
-| List, create or delete lightweight tags | `rusty tag` / `rusty tag v1 HEAD` / `rusty tag -d v1` |
+| Select files for cleanup | `rusty clean -i build/` / `rusty clean -nX -e '*.keep' build/` |
+| Explain ignored and non-matching paths | `rusty check-ignore --stdin --non-matching --json` (one path per line) |
+| List, create or delete tags | `rusty tag` / `rusty tag v1 HEAD` / `rusty tag -d v1` |
+| Annotate a release and read its message | `rusty tag -a v2 -m "Second release"` / `rusty tag -n` / `rusty show v2` |
 | Set or read a repository setting | `rusty config user.name "Ada"` / `rusty config user.name` |
+| Set a global default or check its source | `rusty config --global user.name "Ada"` / `rusty config --show-origin user.name` |
 | Inspect a commit or read a file at a revision | `rusty show HEAD` / `rusty show v1:src/main.rs` |
 | Search tracked text for a literal string | `rusty grep -in TODO` / `rusty grep --cached TODO` |
 | Undo a non-merge commit with a new commit | `rusty revert HEAD` |
@@ -175,19 +211,41 @@ Every command works identically with `rusty` or `rty`. Pass `-g` / `--no-graph` 
 | View recorded branch and HEAD changes | `rusty reflog` |
 | Find the first bad commit on a first-parent chain | `rusty bisect start <bad> <good>`, then `rusty bisect good` or `rusty bisect bad` after testing each checkout. Finish with `rusty bisect reset`. |
 
-`cherry-pick` and `revert` require a clean index and working tree. If a change conflicts, the command stops before updating files or moving the branch.
+`restore --staged file` undoes staging without changing the working file. For a committed file `rm --cached file` instead stages deletion. During rebase `--ours` selects the current base and `--theirs` selects the commit being replayed. `restore -p` targets the working file; `restore -Sp` targets the index.
+
+`clean -X` selects only ignored files; `-x` includes both ignored and ordinary untracked files. Add `-e PATTERN` to exclude matches. Explicit directory paths recurse. Preview with `-n` before using `-f`. Nested repository metadata, local graph stores and ignore rules are protected.
+
+`config` reads local settings over `~/.rustyconfig`. Use `--local` or `--global` for one scope. `--type` accepts `bool`, `int`, `path` or `string`, for example `rusty config --type=bool ignore.honor_gitignore true`.
+
+`cherry-pick` and `revert` start from a clean index and working tree. On conflict, Rusty pauses without moving the branch. It stages clean changes and keeps the local version of conflicting files when available. Run `rusty status`, resolve each listed path, and stage it with `add` or `rm`. Then run `rusty cherry-pick --continue` or `rusty revert --continue`. Unrelated staged changes stay out of the replay commit.
+
+Use `--abort` on either command to cancel, or `rusty cherry-pick --skip` to skip the pending pick. Rusty preserves unrelated edits and stops if undoing a provisional change would overwrite new work.
 
 ### Branching, Merging, Stash & Recovery
 
 | Task | Command |
 |---|---|
-| List or create branches | `rusty branch` / `rusty branch <name>` / `rusty branch -a` |
-| Switch branches | `rusty checkout <branch>` |
+| List, show, create, rename or delete branches | `rusty branch` / `rusty branch --show-current` / `rusty branch <name> [<revision>]` / `rusty branch -m <new-name>` / `rusty branch -d <name>` |
+| Switch, create, detach or restore paths | `rusty checkout <branch>` / `rusty checkout -b <name> [<revision>]` / `rusty checkout --detach <revision>` / `rusty checkout [<revision>] -- <path>...` |
 | Merge a branch | `rusty merge <branch>` / `rusty merge --abort` |
 | Save & restore dirty changes | `rusty stash` / `rusty stash pop` / `rusty stash list` |
+| Save untracked files and leave staged changes ready to commit | `rusty stash push -u --keep-index -m "draft"` |
 | Replay commits on a new base | `rusty rebase <upstream> --dry-run` / `rusty rebase <upstream>` |
+| Edit the last three commits | `rusty rebase -i HEAD~3` |
 | Reset explicitly (preview first) | `rusty reset --mixed HEAD~1 --dry-run` / `--soft` / `--hard` |
 | Undo the last ref-moving reset | `rusty recover reset --dry-run` |
+
+`branch -d` only deletes a branch already merged into `HEAD`; `-D` forces deletion of a non-current branch. `branch -m old new` renames any local branch, while `branch -m new` renames the current one. New branch names cannot start with `refs/`. Both `switch` and `checkout` accept full local references such as `refs/heads/main`.
+
+`checkout -b` and `switch -c` create and switch atomically, preserving staged and unstaged edits when creating at the current commit. `checkout <commit>` or `--detach` enters detached HEAD mode.
+
+`checkout -- <paths>` restores working files from the index. `checkout <revision> -- <paths>` restores them from a revision. Both replace the selected working files while preserving `HEAD` and all staged changes. Supply at least one path after `--`.
+
+**Interactive rebase.** The editor lists commits oldest first. Reorder the lines or change `pick` to `reword`, `squash` (combine both messages), `fixup` (keep the preceding message), or `drop`. Include each commit exactly once. Rusty validates the linear plan before checkout. `RUSTY_SEQUENCE_EDITOR` selects the plan editor; `RUSTY_EDITOR` selects the message editor. A conflict uses the usual `rebase --continue`, `--skip`, or `--abort`.
+
+**Stash.** `-u` includes non-ignored untracked files, leaving ignore rules and nested repositories in place. `--keep-index` leaves the staged versions on disk. If `stash pop` encounters a conflicting local file, the stash remains available.
+
+**Garbage collection.** `gc` and `prune` verify the loose object store before removing unreachable objects. Both default to 14 days of retention. Preview with `rusty prune --dry-run --expire 14d`; omit `--dry-run` to apply. `--expire now` removes the age grace period. Commits retained by HEAD history, refs, stashes and recovery records remain protected, as do staged blobs and dependencies of recent objects.
 
 ### Knowledge Graph & AI Context
 

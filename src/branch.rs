@@ -1,31 +1,125 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::path::Path;
 
-use crate::repository::get_head_commit;
+use crate::cli::BranchArgs;
+use crate::path_check::safe_join;
+use crate::repository::{check_ref_name, resolve, write_lock};
+use crate::state::{Repository, refs, transaction::Transaction};
+
+pub fn run(repo: &Repository, args: BranchArgs) -> Result<()> {
+    let p = &repo.rusty_dir;
+    if args.show_current {
+        if let Some(name) = repo.current_branch_name()? {
+            println!("{name}");
+        }
+        return Ok(());
+    }
+    let Some(name) = args.name else {
+        return list_branches(p, args.remote, args.all);
+    };
+    if args.rename {
+        rename(repo, &name, args.second.as_deref())
+    } else if args.delete || args.force_delete {
+        delete(repo, &name, args.force_delete)
+    } else if let Some(start) = args.second {
+        create_at(p, &name, &start)
+    } else {
+        create_branch(p, &name)
+    }
+}
+
+/// Callers hold the repository lock until the ref has been published.
+pub(crate) fn new_ref(p: &Path, branch: &str) -> Result<String> {
+    check_ref_name(branch)?;
+    ensure!(
+        !branch.starts_with("refs/"),
+        "Branch names cannot start with the reserved prefix 'refs/'"
+    );
+    let name = format!("refs/heads/{branch}");
+    ensure!(
+        !safe_join(p, &name)?.try_exists()?,
+        "Branch '{branch}' already exists"
+    );
+    Ok(name)
+}
 
 pub fn create_branch(repo_path: &Path, branch_name: &str) -> Result<()> {
-    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
-    let head_commit = get_head_commit(repo_path)?
-        .ok_or_else(|| anyhow::anyhow!("Cannot create branch: no commits yet"))?;
+    create_at(repo_path, branch_name, "HEAD")
+}
 
-    let name = format!("refs/heads/{branch_name}");
-    crate::state::refs::validate_branch_ref(&name)?;
-    let branch_path = crate::path_check::safe_join(repo_path, &name)?;
-    crate::objects::verify(repo_path, "commits", &head_commit)?;
+fn create_at(p: &Path, branch: &str, start: &str) -> Result<()> {
+    let _lock = write_lock(p)?;
+    let name = new_ref(p, branch)?;
+    ensure!(
+        Repository::from_path(p)?.current_symbolic_ref()?.as_ref() != Some(&name),
+        "Cannot replace the current branch '{branch}'"
+    );
+    let mut tx = Transaction::new(p, "branch");
+    tx.metadata(&name, resolve(p, start)?);
+    tx.commit()?;
+    println!("Created branch '{branch}'");
+    Ok(())
+}
 
-    if branch_path.exists() {
-        anyhow::bail!("Branch '{}' already exists", branch_name);
+fn rename(repo: &Repository, first: &str, second: Option<&str>) -> Result<()> {
+    let p = &repo.rusty_dir;
+    let _lock = write_lock(p)?;
+    let current = repo.current_branch_name()?;
+    let (old, new) = match second {
+        Some(new) => (first, new),
+        None => (current.as_deref().context("HEAD is detached")?, first),
+    };
+    check_ref_name(old)?;
+    let source = format!("refs/heads/{old}");
+    let dest = new_ref(p, new)?;
+    let active = current.as_deref() == Some(old);
+    ensure!(
+        current.as_deref() != Some(new),
+        "Cannot replace the current branch"
+    );
+    let mut tx = Transaction::new(p, "branch rename");
+    if let Some(tip) = refs::read_ref_value(repo, &source)? {
+        crate::commit::get_commit(p, &tip)?;
+        tx.remove(&source);
+        tx.metadata(&dest, tip);
+    } else {
+        // Before the first commit only symbolic HEAD exists.
+        ensure!(
+            active && !safe_join(p, &source)?.try_exists()?,
+            "Branch '{old}' does not exist"
+        );
     }
-
-    if let Some(parent) = branch_path.parent() {
-        fs::create_dir_all(parent)?;
+    if active {
+        tx.metadata("HEAD", format!("ref: {dest}\n"));
     }
+    tx.commit()?;
+    println!("Renamed branch '{old}' to '{new}'");
+    Ok(())
+}
 
-    crate::state::index::write_bytes_atomic(&branch_path, head_commit.as_bytes())?;
-
-    println!("Created branch '{}'", branch_name);
-
+fn delete(repo: &Repository, branch: &str, force: bool) -> Result<()> {
+    let p = &repo.rusty_dir;
+    let _lock = write_lock(p)?;
+    check_ref_name(branch)?;
+    ensure!(
+        repo.current_branch_name()?.as_deref() != Some(branch),
+        "Cannot delete the current branch '{branch}'"
+    );
+    let name = format!("refs/heads/{branch}");
+    let tip = refs::read_ref_value(repo, &name)?
+        .with_context(|| format!("Branch '{branch}' does not exist"))?;
+    if !force {
+        let head = resolve(p, "HEAD")?;
+        ensure!(
+            crate::merge::is_ancestor(p, &tip, &head)?,
+            "Branch '{branch}' is not fully merged into HEAD. Use -D to delete it anyway."
+        );
+    }
+    let mut tx = Transaction::new(p, "branch delete");
+    tx.remove(&name);
+    tx.commit()?;
+    println!("Deleted branch '{branch}' (was {tip})");
     Ok(())
 }
 

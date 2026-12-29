@@ -35,7 +35,9 @@ pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
         })
     };
 
+    crate::config::validate(&config)?;
     config["remotes"][name] = json!(url.trim_end_matches('/'));
+    crate::config::validate(&config)?;
 
     let data = serde_json::to_string_pretty(&config)?;
     crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
@@ -50,10 +52,7 @@ pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
 // ============================================================
 
 pub fn get_remote(repo_path: &Path, name: &str) -> Result<String> {
-    let config_path = crate::path_check::safe_join(repo_path, "config")?;
-
-    let data = fs::read_to_string(config_path)?;
-    let config: serde_json::Value = serde_json::from_str(&data)?;
+    let config = crate::config::effective(repo_path)?;
 
     let url = config["remotes"][name].as_str().ok_or_else(|| {
         anyhow::anyhow!(

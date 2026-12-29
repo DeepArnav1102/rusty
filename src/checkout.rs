@@ -1,65 +1,148 @@
-use anyhow::Result;
-use std::fs;
+use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
-use crate::commit::get_commit;
+use crate::branch::new_ref;
 use crate::path_check::safe_join;
-use crate::state::transaction::Transaction;
-use crate::tree::load_tree_files;
+use crate::repository::{check_ref_name, get_head_commit, resolve, snapshot, write_lock};
+use crate::state::{revision::resolve_revision, transaction::Transaction, worktree};
 
-pub fn checkout(repo_path: &Path, branch: &str) -> Result<()> {
-    let _lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
+pub(crate) enum Target<'a> {
+    Branch(&'a str),
+    BranchOrRevision(&'a str),
+    Create(&'a str, &'a str),
+    Detach(&'a str),
+}
 
-    // Unborn HEAD has an empty tree. Any entries in its index are staged.
-    let old_head = crate::repository::get_head_commit(repo_path)?;
-
-    let local_ref = format!("refs/heads/{branch}");
-    crate::state::refs::validate_branch_ref(&local_ref)?;
-    let local_branch_path = safe_join(repo_path, &local_ref)?;
-    let tracking = !local_branch_path.try_exists()?;
-    let branch_path = if tracking {
-        let remote = safe_join(repo_path, &format!("refs/remotes/origin/{branch}"))?;
-        if !remote.try_exists()? {
-            anyhow::bail!("Branch '{}' does not exist locally or on origin", branch);
-        }
-        remote
+pub fn run(p: &Path, create: Option<&str>, detach: bool, target: Option<&str>) -> Result<()> {
+    let request = if let Some(name) = create {
+        Target::Create(name, target.unwrap_or("HEAD"))
+    } else if detach {
+        Target::Detach(target.unwrap_or("HEAD"))
     } else {
-        local_branch_path
+        Target::BranchOrRevision(target.context("Expected a branch or revision")?)
     };
+    change_head(p, "checkout", request)
+}
 
-    let commit_hash = fs::read_to_string(&branch_path)?.trim().to_string();
+/// Clone and the branch picker require a branch, not a detached revision.
+pub fn checkout(p: &Path, branch: &str) -> Result<()> {
+    change_head(p, "checkout", Target::Branch(branch))
+}
 
-    if commit_hash.is_empty() {
-        anyhow::bail!("Branch '{}' has no commits", branch);
+struct Destination {
+    commit: String,
+    local_ref: Option<String>,
+    create_ref: bool,
+}
+
+fn destination(p: &Path, target: Target<'_>) -> Result<Destination> {
+    match target {
+        Target::Create(name, start) => Ok(Destination {
+            local_ref: Some(new_ref(p, name)?),
+            commit: resolve(p, start)?,
+            create_ref: true,
+        }),
+        Target::Detach(rev) => Ok(Destination {
+            commit: resolve(p, rev)?,
+            local_ref: None,
+            create_ref: false,
+        }),
+        Target::Branch(name) | Target::BranchOrRevision(name) => {
+            let branch_only = matches!(target, Target::Branch(_));
+            let revision_syntax = name.starts_with("refs/")
+                || (!branch_only
+                    && (name.eq_ignore_ascii_case("HEAD")
+                        || name.contains("@{")
+                        || name.contains(['~', '^'])));
+            if !revision_syntax {
+                let local = format!("refs/heads/{name}");
+                crate::state::refs::validate_branch_ref(&local)?;
+                if safe_join(p, &local)?.is_file() {
+                    return Ok(Destination {
+                        commit: resolve(p, &local)?,
+                        local_ref: Some(local),
+                        create_ref: false,
+                    });
+                }
+                // Preserve implicit tracking of a short branch name on origin.
+                check_ref_name(name)?;
+                let remote = format!("refs/remotes/origin/{name}");
+                if safe_join(p, &remote)?.is_file() {
+                    return Ok(Destination {
+                        local_ref: Some(new_ref(p, name)?),
+                        commit: resolve(p, &remote)?,
+                        create_ref: true,
+                    });
+                }
+                ensure!(
+                    !branch_only,
+                    "Branch '{name}' does not exist locally or on origin"
+                );
+            }
+            let rev = resolve_revision(p, name)?;
+            ensure!(
+                !branch_only || rev.ref_name.is_some(),
+                "Expected a local branch, got '{name}'"
+            );
+            Ok(Destination {
+                commit: rev.commit_id,
+                local_ref: rev.ref_name,
+                create_ref: false,
+            })
+        }
     }
+}
 
-    let commit = get_commit(repo_path, &commit_hash)?;
+pub(crate) fn change_head(p: &Path, command: &'static str, target: Target<'_>) -> Result<()> {
+    let _lock = write_lock(p)?;
+    let old = get_head_commit(p)?;
+    let creating = matches!(target, Target::Create(..));
+    let dest = destination(p, target)?;
+    let mut tx = Transaction::new(p, command);
 
-    let files = load_tree_files(repo_path, &commit.tree)?;
-
-    let head_files = match &old_head {
-        Some(hash) => load_tree_files(repo_path, &get_commit(repo_path, hash)?.tree)?,
-        None => Default::default(),
-    };
-    crate::state::worktree::ensure_clean_working_tree(repo_path, &head_files, &files)?;
-    let mut tx = Transaction::new(repo_path, "checkout");
-    tx.tree(&files)?;
-    if tracking {
-        tx.metadata(&local_ref, &commit_hash);
+    // Creating a branch at the current commit is a metadata-only operation:
+    // preserve both versions of a file with staged and unstaged edits.
+    let metadata_only = creating && old.as_ref() == Some(&dest.commit);
+    if !metadata_only {
+        let from = old
+            .as_deref()
+            .map(|id| snapshot(p, id))
+            .transpose()?
+            .unwrap_or_default();
+        let to = snapshot(p, &dest.commit)?;
+        worktree::ensure_clean_working_tree(p, &from, &to)?;
+        for path in to.keys().filter(|path| !from.contains_key(*path)) {
+            tx.expect_file(path, None);
+        }
+        for (path, entry) in from {
+            tx.expect_file(&path, Some(entry));
+        }
+        tx.tree(&to)?;
     }
-    tx.metadata("HEAD", format!("ref: {local_ref}\n"));
+    if let Some(name) = &dest.local_ref {
+        if dest.create_ref {
+            tx.metadata(name, &dest.commit);
+        }
+        tx.metadata("HEAD", format!("ref: {name}\n"));
+    } else {
+        tx.metadata("HEAD", format!("{}\n", dest.commit));
+    }
     tx.commit()?;
-    if tracking {
-        println!("Created local branch '{}' from 'origin/{}'", branch, branch);
+
+    if !metadata_only {
+        let config = crate::codegraph::requested_config(p);
+        crate::codegraph::on_checkout(p, old.as_deref(), &dest.commit, &config)?;
     }
-
-    // The working tree, index, and HEAD are already correct. A graph failure
-    // only warns by default; `kg.required` turns it into an error after the
-    // checkout has completed.
-    let config = crate::codegraph::requested_config(repo_path);
-    crate::codegraph::on_checkout(repo_path, old_head.as_deref(), &commit_hash, &config)?;
-
-    println!("Switched to branch '{}'", branch);
-
+    if let Some(name) = dest.local_ref {
+        let branch = name
+            .strip_prefix("refs/heads/")
+            .context("Expected a local branch")?;
+        if dest.create_ref && !creating {
+            println!("Created local branch '{branch}' from 'origin/{branch}'");
+        }
+        println!("Switched to branch '{branch}'");
+    } else {
+        println!("HEAD is detached at {}", dest.commit);
+    }
     Ok(())
 }

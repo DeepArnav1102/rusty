@@ -35,10 +35,21 @@ pub fn show(p: &Path, spec: &str) -> Result<()> {
     if let Some((rev, path)) = spec.split_once(':') {
         let files = snapshot(p, &resolve(p, rev)?)?;
         let blob = files.get(path).context("Path not in snapshot")?;
-        io::stdout().write_all(&worktree::read_blob(p, blob)?)?;
+        io::stdout().write_all(&worktree::read_blob(p, &blob.blob_hash)?)?;
         return Ok(());
     }
-    let id = resolve(p, spec)?;
+    let resolved = crate::state::revision::resolve_revision(p, spec)?;
+    if let Some(note) = resolved.annotation {
+        println!("tag {spec}");
+        if let Some(tagger) = note.tagger {
+            println!("Tagger: {tagger}");
+        }
+        if let Some(timestamp) = note.timestamp {
+            println!("Tagged at: {timestamp}");
+        }
+        println!("\n{}\n", note.message);
+    }
+    let id = resolved.commit_id;
     let (c, info) = commit::get_commit_details(p, &id)?;
     println!("commit {id}\ntree {}", c.tree);
     if let Some(author) = info.author {
@@ -51,8 +62,8 @@ pub fn show(p: &Path, spec: &str) -> Result<()> {
     if let Some(parent) = c.parents.first() {
         diff(p, parent, &id)?;
     } else {
-        for (name, hash) in snapshot(p, &id)? {
-            let data = worktree::read_blob(p, &hash)?;
+        for (name, entry) in snapshot(p, &id)? {
+            let data = worktree::read_blob(p, &entry.blob_hash)?;
             println!("--- /dev/null\n+++ b/{name}");
             if let Ok(text) = std::str::from_utf8(&data) {
                 println!("@@ -0,0 +1,{} @@", text.lines().count());

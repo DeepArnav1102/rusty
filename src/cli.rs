@@ -18,32 +18,294 @@ pub struct Cli {
     pub command: Option<Commands>,
 }
 
+#[derive(clap::Args, Debug, Default)]
+pub struct AddArgs {
+    /// Select files interactively
+    #[arg(short, long, conflicts_with = "patch")]
+    pub interactive: bool,
+    /// Select individual changes
+    #[arg(short, long)]
+    pub patch: bool,
+    /// Stage new, modified and deleted files (entire repository without paths)
+    #[arg(short = 'A', long, visible_alias = "A", conflicts_with = "update")]
+    pub all: bool,
+
+    /// Stage tracked changes and deletions only (entire repository without paths)
+    #[arg(short, long, visible_alias = "u")]
+    pub update: bool,
+
+    /// Add ignored files anyway
+    #[arg(short, long, visible_alias = "f")]
+    pub force: bool,
+
+    /// Preview changes without writing blobs or the index
+    #[arg(short = 'n', long, visible_alias = "n")]
+    pub dry_run: bool,
+
+    /// Files or directories to stage
+    #[arg(value_name = "PATH", required_unless_present_any = ["all", "update","interactive","patch"])]
+    pub paths: Vec<String>,
+}
+
+#[derive(clap::Args, Debug, Default)]
+pub struct RmArgs {
+    /// Remove from the index only, keeping working files
+    #[arg(short, long, visible_alias = "c")]
+    pub cached: bool,
+
+    /// Include tracked files under directories
+    #[arg(short, long, visible_alias = "r")]
+    pub recursive: bool,
+
+    /// Allow discarding staged or local changes
+    #[arg(short, long, visible_alias = "f")]
+    pub force: bool,
+
+    /// Preview removals without changing files or the index
+    #[arg(short = 'n', long, visible_alias = "n")]
+    pub dry_run: bool,
+
+    /// Succeed even if some paths are not tracked
+    #[arg(long)]
+    pub ignore_unmatch: bool,
+
+    #[arg(value_name = "PATH", required = true)]
+    pub paths: Vec<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct BranchArgs {
+    /// Branch name, or the old name when moving a named branch
+    pub name: Option<String>,
+    /// Starting revision (default HEAD), or the new name with -m
+    #[arg(requires = "name", value_name = "START_OR_NEW_NAME")]
+    pub second: Option<String>,
+    /// Print the current branch name, or nothing when detached
+    #[arg(long, group = "action", conflicts_with = "name")]
+    pub show_current: bool,
+    /// List remote branches
+    #[arg(
+        short,
+        long,
+        visible_alias = "r",
+        group = "action",
+        conflicts_with = "name"
+    )]
+    pub remote: bool,
+    /// List both local and remote branches
+    #[arg(
+        short,
+        long,
+        visible_alias = "a",
+        group = "action",
+        conflicts_with = "name"
+    )]
+    pub all: bool,
+    /// Rename the current branch (-m NEW) or a named branch (-m OLD NEW)
+    #[arg(short = 'm', long = "move", visible_aliases = ["m", "rename"], group = "action", requires = "name")]
+    pub rename: bool,
+    /// Delete a local branch fully merged into HEAD
+    #[arg(
+        short,
+        long,
+        visible_alias = "d",
+        group = "action",
+        requires = "name",
+        conflicts_with = "second"
+    )]
+    pub delete: bool,
+    /// Delete an unmerged local branch (never the current branch)
+    #[arg(
+        short = 'D',
+        long,
+        visible_alias = "D",
+        group = "action",
+        requires = "name",
+        conflicts_with = "second"
+    )]
+    pub force_delete: bool,
+}
+
+#[derive(clap::Args, Debug, Default, PartialEq)]
+pub struct LogArgs {
+    /// Stop after this many matching commits
+    #[arg(short = 'n', long, visible_alias = "n", value_name = "COUNT")]
+    pub max_count: Option<usize>,
+    /// Print a short commit ID and the first line of the message
+    #[arg(long)]
+    pub oneline: bool,
+    /// Show each commit's edges to its parents
+    #[arg(long)]
+    pub graph: bool,
+    /// Include HEAD, local branches, remote branches and tags
+    #[arg(short, long, visible_alias = "a", conflicts_with = "revision")]
+    pub all: bool,
+    /// Match a case-insensitive substring of the recorded author
+    #[arg(long)]
+    pub author: Option<String>,
+    /// Match a case-insensitive substring anywhere in the commit message
+    #[arg(long)]
+    pub grep: Option<String>,
+    /// Start at REV, or exclude ancestors of A from the history of B
+    #[arg(value_name = "REV|A..B")]
+    pub revision: Option<String>,
+    /// Only commits changing these files or directories
+    #[arg(last = true, value_name = "PATH")]
+    pub paths: Vec<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct MaintenanceArgs {
+    /// Preview eligible objects without deleting them
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Retention period, e.g. 14d, 24h, 2.weeks.ago, or now
+    #[arg(long, default_value = "14d", visible_alias = "prune")]
+    pub expire: String,
+}
+
+#[derive(clap::Args, Debug)]
+#[group(required = true, multiple = false)]
+pub struct ReplayArgs {
+    pub revision: Option<String>,
+    /// Commit the staged resolution
+    #[arg(long = "continue")]
+    pub resume: bool,
+    /// Cancel the pending operation
+    #[arg(long)]
+    pub abort: bool,
+    /// Skip the pending cherry-pick
+    #[arg(long)]
+    pub skip: bool,
+}
+
+#[derive(clap::Args, Debug, Default)]
+pub struct CommitArgs {
+    #[arg(short, long, visible_alias = "m", conflicts_with = "no_edit")]
+    pub message: Option<String>,
+    #[arg(short, long)]
+    pub all: bool,
+    #[arg(long)]
+    pub amend: bool,
+    #[arg(long, requires = "amend", conflicts_with = "edit")]
+    pub no_edit: bool,
+    #[arg(short, long)]
+    pub edit: bool,
+    #[arg(long)]
+    pub allow_empty: bool,
+    #[arg(long)]
+    pub author: Option<String>,
+    /// Sign the commit using GnuPG, optionally selecting a key
+    #[arg(short='S',long="gpg-sign",visible_alias="sign",num_args=0..=1,default_missing_value="")]
+    pub sign: Option<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct CleanArgs {
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    #[arg(short, long)]
+    pub force: bool,
+    #[arg(short = 'd', long)]
+    pub directories: bool,
+    #[arg(short, long)]
+    pub interactive: bool,
+    #[arg(short = 'x', long, conflicts_with = "only_ignored")]
+    pub include_ignored: bool,
+    #[arg(short = 'X', long)]
+    pub only_ignored: bool,
+    #[arg(short, long)]
+    pub exclude: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+#[derive(clap::Args, Debug)]
+pub struct ConfigArgs {
+    #[arg(long, conflicts_with = "key")]
+    pub list: bool,
+    #[arg(long, requires="key", conflicts_with_all=["get","value"])]
+    pub unset: bool,
+    #[arg(long, requires = "key", conflicts_with = "value")]
+    pub get: bool,
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    #[arg(long)]
+    pub local: bool,
+    #[arg(long,conflicts_with_all=["unset","value"])]
+    pub show_origin: bool,
+    #[arg(long="type",value_parser=["bool","int","string","path"],group="typed")]
+    pub kind: Option<String>,
+    #[arg(long, group = "typed")]
+    pub bool: bool,
+    #[arg(long, group = "typed")]
+    pub int: bool,
+    #[arg(long, group = "typed")]
+    pub path: bool,
+    pub key: Option<String>,
+    #[arg(allow_negative_numbers = true)]
+    pub value: Option<String>,
+}
+
+#[derive(clap::Args, Debug, Default)]
+pub struct RestoreArgs {
+    #[arg(short = 's', long)]
+    pub source: Option<String>,
+    #[arg(short = 'S', long)]
+    pub staged: bool,
+    #[arg(short = 'W', long)]
+    pub worktree: bool,
+    #[arg(short, long)]
+    pub patch: bool,
+    #[arg(long,conflicts_with_all=["source","theirs","staged"])]
+    pub ours: bool,
+    #[arg(long,conflicts_with_all=["source","staged"])]
+    pub theirs: bool,
+    #[arg(required = true)]
+    pub paths: Vec<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Switch to an existing branch or create one from HEAD
+    /// Verify repository integrity and collect expired unreachable objects
+    Gc(MaintenanceArgs),
+    /// Remove unreachable loose objects older than the retention period
+    Prune(MaintenanceArgs),
+    /// Switch to a branch or create one at an optional starting revision
     Switch {
-        #[arg(short, long)]
-        create: bool,
-        branch: String,
+        /// Create a new branch at the starting revision (default HEAD)
+        #[arg(
+            short,
+            long,
+            visible_alias = "c",
+            value_name = "NEW_BRANCH",
+            conflicts_with = "detach"
+        )]
+        create: Option<String>,
+        /// Inspect a revision without attaching to a branch
+        #[arg(short, long, visible_alias = "d")]
+        detach: bool,
+        /// Branch, or starting revision with -c or --detach
+        #[arg(required_unless_present_any = ["create", "detach"])]
+        target: Option<String>,
     },
-    /// List, create or delete lightweight tags
+    /// List, create or delete lightweight or annotated tags
     Tag {
         #[arg(short, long, requires = "name", conflicts_with = "revision")]
         delete: bool,
+        /// Create an annotated tag with a message
+        #[arg(short, long, requires = "message")]
+        annotate: bool,
+        /// Tag message (implies --annotate)
+        #[arg(short, long, requires = "name", conflicts_with = "delete")]
+        message: Option<String>,
+        /// List tags with the first line of each annotation
+        #[arg(short = 'n', long, conflicts_with = "name")]
+        notes: bool,
         name: Option<String>,
         revision: Option<String>,
     },
     /// Read, list, set or remove a repository setting
-    Config {
-        #[arg(long, conflicts_with = "key")]
-        list: bool,
-        #[arg(long, requires="key", conflicts_with_all=["get","value"])]
-        unset: bool,
-        #[arg(long, requires = "key", conflicts_with = "value")]
-        get: bool,
-        key: Option<String>,
-        value: Option<String>,
-    },
+    Config(ConfigArgs),
     /// Show a commit or print a file at REV:path
     Show {
         #[arg(default_value = "HEAD")]
@@ -60,40 +322,44 @@ pub enum Commands {
         pattern: String,
     },
     /// Restore selected files from the index or a revision
-    Restore {
-        #[arg(short = 's', long)]
-        source: Option<String>,
-        #[arg(short = 'S', long)]
-        staged: bool,
-        #[arg(short = 'W', long)]
-        worktree: bool,
-        #[arg(required = true)]
-        paths: Vec<String>,
-    },
-    /// Move a tracked file and its index entry
+    Restore(RestoreArgs),
+    /// Move files or directories and their index entries
     Mv {
-        source: String,
-        destination: String,
-    },
-    /// Preview untracked files; -f removes them
-    Clean {
-        #[arg(short = 'n', long)]
-        dry_run: bool,
         #[arg(short, long)]
         force: bool,
-        #[arg(short = 'd')]
-        directories: bool,
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        #[arg(required=true,num_args=2..)]
+        paths: Vec<String>,
     },
+    /// Preview untracked files; -f removes them
+    Clean(CleanArgs),
     /// Apply the changes of one non-merge commit
-    CherryPick {
-        revision: String,
-    },
+    CherryPick(ReplayArgs),
     /// Commit the inverse of a non-merge commit
     Revert {
-        revision: String,
+        #[arg(required_unless_present_any = ["resume", "abort"])]
+        revision: Option<String>,
+        /// Commit the staged resolution
+        #[arg(long = "continue", conflicts_with_all = ["revision", "abort"])]
+        resume: bool,
+        /// Cancel the pending revert
+        #[arg(long, conflicts_with = "revision")]
+        abort: bool,
     },
     /// Inspect recorded branch and HEAD changes
     Reflog,
+    /// Resolve revisions to commit IDs or print the repository root
+    RevParse {
+        /// Print a unique abbreviated commit ID
+        #[arg(long)]
+        short: bool,
+        /// Print the absolute path of the working tree root
+        #[arg(long, conflicts_with_all = ["short", "revisions"])]
+        show_toplevel: bool,
+        #[arg(required_unless_present = "show_toplevel", value_name = "REV")]
+        revisions: Vec<String>,
+    },
     /// Find a regression along first-parent history
     Bisect {
         #[arg(value_parser=["start","good","bad","reset","log"])]
@@ -103,18 +369,35 @@ pub enum Commands {
     },
     /// Launch interactive Terminal UI dashboard
     Tui,
-    Init,
+    Init {
+        #[arg(short = 'b', long, default_value = "main")]
+        initial_branch: String,
+        #[arg(long)]
+        bare: bool,
+        #[arg(default_value = ".")]
+        directory: std::path::PathBuf,
+    },
     HashObject {
-        file: String,
+        #[arg(required_unless_present = "stdin")]
+        file: Option<String>,
+        #[arg(long, conflicts_with = "file")]
+        stdin: bool,
+        #[arg(long, visible_alias = "no-write", conflicts_with = "write")]
+        hash_only: bool,
+        #[arg(short, long)]
+        write: bool,
+        #[arg(short='t',long="type",default_value="blob",value_parser=["blob","tree","commit"])]
+        kind: String,
     },
-    Add {
-        file: String,
-
-        /// Add ignored files anyway
-        #[arg(short, long, visible_alias = "f")]
-        force: bool,
-    },
+    /// Stage files and deletions for the next commit
+    Add(AddArgs),
     Status {
+        #[arg(short, long, conflicts_with = "json")]
+        short: bool,
+        #[arg(short, long)]
+        branch: bool,
+        #[arg(long)]
+        json: bool,
         /// Also list ignored paths and tracked files that match ignore rules
         #[arg(short, long, visible_alias = "i")]
         ignored: bool,
@@ -125,15 +408,22 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "v")]
         verbose: bool,
 
-        #[arg(required = true)]
+        #[arg(long, conflicts_with = "paths")]
+        stdin: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(short = 'n', long)]
+        non_matching: bool,
+        #[arg(required_unless_present = "stdin")]
         paths: Vec<String>,
     },
-    WriteTree,
-    Commit {
-        #[arg(short, long, visible_alias = "m")]
-        message: String,
+    WriteTree {
+        #[arg(long, visible_alias = "subtree")]
+        prefix: Option<String>,
     },
-    Log,
+    Commit(CommitArgs),
+    /// Show commit history (plain log previews five commits)
+    Log(LogArgs),
     Push,
     Fetch,
     /// Show changes between commits, the index, or the working tree
@@ -218,19 +508,23 @@ pub enum Commands {
         url: String,
         directory: Option<String>,
     },
+    /// Switch branches, inspect a revision or restore paths after --
     Checkout {
-        branch: String,
+        /// Create and switch to a new branch at the given revision (default HEAD)
+        #[arg(short = 'b', long, visible_alias = "b", value_name = "NEW_BRANCH", conflicts_with_all = ["detach", "paths"])]
+        branch: Option<String>,
+        /// Detach HEAD even if the target is a branch (default HEAD)
+        #[arg(short, long, visible_alias = "d", conflicts_with = "paths")]
+        detach: bool,
+        /// Branch or revision
+        #[arg(required_unless_present_any = ["branch", "detach", "paths"])]
+        target: Option<String>,
+        /// Restore working files from the index or a revision without changing staging
+        #[arg(last = true, value_name = "PATH")]
+        paths: Vec<String>,
     },
-    Rm {
-        #[arg(short, long, visible_alias = "c")]
-        cached: bool,
-
-        /// Remove matching paths recursively (index only)
-        #[arg(short, long, visible_alias = "r")]
-        recursive: bool,
-
-        path: String,
-    },
+    /// Remove tracked files from the index and working tree
+    Rm(RmArgs),
     Login {
         #[arg(short, long, visible_alias = "s")]
         server: Option<String>,
@@ -255,15 +549,8 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "s", value_enum)]
         semantic_check: Option<SemanticCheck>,
     },
-    Branch {
-        name: Option<String>,
-
-        #[arg(short, long, visible_alias = "r")]
-        remote: bool,
-
-        #[arg(short, long, visible_alias = "a")]
-        all: bool,
-    },
+    /// List, create, rename or delete local branches
+    Branch(BranchArgs),
     Pull,
     Fsck {
         /// Show objects that exist but are never directly referenced
@@ -380,6 +667,12 @@ pub enum Commands {
     },
     /// Save and restore uncommitted changes
     Stash {
+        /// Save non-ignored untracked files too
+        #[arg(short = 'u', long, global = true)]
+        include_untracked: bool,
+        /// Leave staged changes in the index and working tree
+        #[arg(short = 'k', long, global = true)]
+        keep_index: bool,
         /// Optional message describing the stash
         #[arg(short, long, visible_alias = "m")]
         message: Option<String>,
@@ -389,6 +682,9 @@ pub enum Commands {
     },
     /// Reapply commits on top of another base tip
     Rebase {
+        /// Edit a linear replay plan before changing the working tree
+        #[arg(short, long, conflicts_with_all = ["abort", "skip", "continue_rebase"])]
+        interactive: bool,
         /// Upstream branch or commit to rebase onto (prompts interactively if omitted)
         upstream: Option<String>,
 

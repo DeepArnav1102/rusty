@@ -28,6 +28,15 @@ impl Roots {
 
     fn metadata(&mut self, name: &str, data: &[u8]) -> Result<()> {
         match name {
+            "REPLAY_STATE" => {
+                let state: crate::cherry_pick::Pending = serde_json::from_slice(data)?;
+                refs::validate_branch_ref(&state.branch)?;
+                self.commit(name, &state.head)?;
+                self.commit(name, &state.target)?;
+            }
+            _ if name.starts_with("refs/tags/") => {
+                self.commit(name, &crate::tag::parse(std::str::from_utf8(data)?)?.target)?;
+            }
             "BISECT_STATE" => {
                 let state: crate::bisect::BisectState = serde_json::from_slice(data)?;
                 for hash in [state.original, state.testing, state.good, state.bad] {
@@ -43,7 +52,11 @@ impl Roots {
             }
             "MERGE_STATE" => {
                 let state: crate::merge::MergeState = serde_json::from_slice(data)?;
-                for conflict in state.conflicts {
+                for conflict in state
+                    .conflicts
+                    .into_iter()
+                    .chain(state.text_conflicts.into_iter().flatten())
+                {
                     crate::path_check::validate_worktree_path(&conflict.path)?;
                 }
                 self.commit(name, &state.merge_head)?;
@@ -67,12 +80,12 @@ impl Roots {
                     if let Some(base) = entry.base_commit {
                         self.commit(name, &base)?;
                     }
-                    for hash in entry
+                    for file in entry
                         .index_files
                         .values()
                         .chain(entry.worktree_files.values())
                     {
-                        self.add(name, hash, ObjectType::Blob)?;
+                        self.add(name, &file.blob_hash, ObjectType::Blob)?;
                     }
                 }
             }
@@ -219,12 +232,33 @@ pub fn discover(repo: &Repository) -> Roots {
         "MERGE_HEAD",
         "MERGE_STATE",
         "REBASE_STATE",
+        "REPLAY_STATE",
         "stashes.json",
         "refs/recover/last-reset",
         "ledger/operations.jsonl",
     ] {
         roots.read(repo, name);
     }
+    read_refs(repo, &mut roots);
+    if let Err(e) = roots.reset(repo) {
+        roots.errors.push(format!("reset journal: {e:#}"));
+    }
+    if let Err(e) = transaction::visit_backups(repo, |name, data| roots.metadata(name, data)) {
+        roots.errors.push(format!("transaction backups: {e:#}"));
+    }
+    roots
+}
+
+/// History includes named refs, not recovery records or in-progress operations.
+pub fn history_tips(repo: &Repository) -> Result<Vec<String>> {
+    let mut roots = Roots::default();
+    read_refs(repo, &mut roots);
+    ensure!(roots.errors.is_empty(), "{}", roots.errors.join("; "));
+    roots.entries.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(roots.entries.into_iter().map(|(id, _, _)| id).collect())
+}
+
+fn read_refs(repo: &Repository, roots: &mut Roots) {
     for prefix in ["refs/heads", "refs/remotes", "refs/tags"] {
         let result = (|| -> Result<()> {
             let dir = safe_join(&repo.rusty_dir, prefix)?;
@@ -250,11 +284,4 @@ pub fn discover(repo: &Repository) -> Roots {
             roots.errors.push(format!("{prefix}: {e:#}"));
         }
     }
-    if let Err(e) = roots.reset(repo) {
-        roots.errors.push(format!("reset journal: {e:#}"));
-    }
-    if let Err(e) = transaction::visit_backups(repo, |name, data| roots.metadata(name, data)) {
-        roots.errors.push(format!("transaction backups: {e:#}"));
-    }
-    roots
 }

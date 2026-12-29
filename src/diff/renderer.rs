@@ -114,26 +114,10 @@ impl Renderer for UnifiedRenderer {
 }
 
 fn render_unified_file(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::Result<()> {
-    let old_path = match &file.status {
-        FileStatus::Renamed { from } => from.clone(),
-        _ => file.path.clone(),
-    };
-    let old_label = format!("a/{}", old_path);
-    let new_label = format!("b/{}", file.path);
-
-    let (old_hdr, new_hdr) = match file.status {
-        FileStatus::Added => ("/dev/null".to_string(), new_label),
-        FileStatus::Deleted => (old_label, "/dev/null".to_string()),
-        _ => (old_label.clone(), new_label),
-    };
-
-    writeln!(out, "diff --git a/{} b/{}", old_path, file.path)?;
-    if let FileStatus::Renamed { from } = &file.status {
-        writeln!(out, "rename from {}", from)?;
-        writeln!(out, "rename to {}", file.path)?;
+    render_header(false, out, file)?;
+    if file.mode_only() {
+        return Ok(());
     }
-    writeln!(out, "--- {}", old_hdr)?;
-    writeln!(out, "+++ {}", new_hdr)?;
 
     if let Some(binary) = &file.binary {
         return render_binary(out, binary);
@@ -268,7 +252,10 @@ impl Renderer for SideBySideRenderer {
         }
         let width = 76;
         for file in &diff.files {
-            render_sbs_header(self.color, out, file)?;
+            render_header(self.color, out, file)?;
+            if file.mode_only() {
+                continue;
+            }
             if let Some(binary) = &file.binary {
                 render_binary(out, binary)?;
                 continue;
@@ -279,7 +266,7 @@ impl Renderer for SideBySideRenderer {
     }
 }
 
-fn render_sbs_header(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::Result<()> {
+fn render_header(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::Result<()> {
     let old_path = match &file.status {
         FileStatus::Renamed { from } => from.clone(),
         _ => file.path.clone(),
@@ -289,9 +276,21 @@ fn render_sbs_header(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::R
         "{}",
         bold(color, &format!("diff --git a/{} b/{}", old_path, file.path))
     )?;
+    match (file.old_mode, file.new_mode) {
+        (Some(old), Some(new)) => {
+            writeln!(out, "old mode {old}")?;
+            writeln!(out, "new mode {new}")?;
+        }
+        (None, Some(new)) => writeln!(out, "new file mode {new}")?,
+        (Some(old), None) => writeln!(out, "deleted file mode {old}")?,
+        (None, None) => {}
+    }
     if let FileStatus::Renamed { from } = &file.status {
         writeln!(out, "rename from {}", from)?;
         writeln!(out, "rename to {}", file.path)?;
+    }
+    if file.mode_only() {
+        return Ok(());
     }
     let old_label = match file.status {
         FileStatus::Added => "/dev/null".to_string(),
@@ -460,7 +459,7 @@ impl Renderer for StatRenderer {
             } else {
                 "="
             };
-            writeln!(
+            write!(
                 out,
                 "{path:width$} | {adds:4} {dels:4} {bar}{sign}",
                 path = file.path,
@@ -468,6 +467,10 @@ impl Renderer for StatRenderer {
                 adds = adds,
                 dels = dels
             )?;
+            if let (Some(old), Some(new)) = (file.old_mode, file.new_mode) {
+                write!(out, " (mode {old} => {new})")?;
+            }
+            writeln!(out)?;
         }
         writeln!(
             out,
@@ -487,7 +490,7 @@ impl Renderer for NumstatRenderer {
             return Ok(());
         }
         for file in &diff.files {
-            if file.binary.is_some() {
+            if file.binary.is_some() && !file.mode_only() {
                 writeln!(out, "-\t-\t{}", file.path)?;
             } else {
                 writeln!(
@@ -517,6 +520,8 @@ mod tests {
             files: vec![FileDiff {
                 path: "src/lib.rs".to_string(),
                 status: FileStatus::Modified,
+                old_mode: None,
+                new_mode: None,
                 old_hash: Some("a".to_string()),
                 new_hash: Some("b".to_string()),
                 binary: None,

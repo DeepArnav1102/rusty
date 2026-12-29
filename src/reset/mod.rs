@@ -219,6 +219,7 @@ mod tests {
 
     fn plan_with(conflicts: Vec<SafetyConflict>) -> plan::ResetPlan {
         plan::ResetPlan {
+            executables: Default::default(),
             operation_id: "confirm-test".to_string(),
             target_commit: "abc".to_string(),
             destinations: ResetDestinations {

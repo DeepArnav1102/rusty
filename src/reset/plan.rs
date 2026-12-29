@@ -2,14 +2,15 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::index::Index;
+use crate::index::{Index, IndexEntry};
 use crate::merge;
 use crate::path_check::{validate_object_hash, validate_worktree_path};
+use crate::repository::Files;
 use crate::state::refs::validate_branch_ref;
 use crate::state::repository::Repository;
 use crate::state::revision::resolve_revision;
 use crate::state::worktree::{PathState, inspect_path, list_files_under};
-use crate::tree::load_tree_files;
+use crate::tree::load_tree_entries;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResetRequest {
@@ -59,9 +60,15 @@ pub struct IndexUpdatePlan {
 }
 
 impl IndexUpdatePlan {
-    pub fn apply_to(&self, mut index: Index) -> Result<Index> {
+    pub fn apply_to(&self, mut index: Index, executables: &BTreeSet<String>) -> Result<Index> {
         for (path, blob_hash) in &self.entries_to_add_or_update {
-            index.add(path.clone(), blob_hash.clone());
+            index.entries.insert(
+                path.clone(),
+                IndexEntry {
+                    blob_hash: blob_hash.clone(),
+                    executable: executables.contains(path),
+                },
+            );
         }
         for path in &self.entries_to_remove {
             index.remove(path);
@@ -81,6 +88,9 @@ pub struct SafetyConflict {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResetPlan {
+    /// Both destinations use the same target modes, including on roll-forward.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub executables: BTreeSet<String>,
     pub operation_id: String,
     pub target_commit: String,
     pub destinations: ResetDestinations,
@@ -279,7 +289,7 @@ fn directory_contents_all_deleted(
     repo_root: &std::path::Path,
     dir_path: &str,
     index: &Index,
-    target_files: &BTreeMap<String, String>,
+    target_files: &Files,
     selected: &dyn Fn(&str) -> Option<usize>,
 ) -> bool {
     match list_files_under(repo_root, dir_path) {
@@ -300,7 +310,7 @@ fn filter_match(path: &str, filters: &[String], prefixes: &[String]) -> Option<u
 
 struct TargetResolution {
     commit_id: String,
-    files: BTreeMap<String, String>,
+    files: Files,
 }
 
 fn resolve_target(
@@ -334,7 +344,7 @@ fn resolve_target(
     }
 
     let resolved = resolve_revision(&repo.rusty_dir, target_spec)?;
-    let files = load_tree_files(&repo.rusty_dir, &resolved.commit.tree)?;
+    let files = load_tree_entries(&repo.rusty_dir, &resolved.commit.tree)?;
 
     Ok(TargetResolution {
         commit_id: resolved.commit_id,
@@ -383,11 +393,10 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
     // Both readers validate paths, hashes and file/directory collisions.
     let target_files = target.files;
     let current_index = Index::load(&repo.rusty_dir)?;
-    let indexed_hash = |path: &str| {
-        current_index
-            .entries
-            .get(path)
-            .map(|entry| &entry.blob_hash)
+    let matches_index = |path: &str, hash: &str, mode: Option<u32>| {
+        current_index.entries.get(path).is_some_and(|entry| {
+            entry.blob_hash == hash && mode.is_none_or(|m| entry.executable == (m & 0o100 != 0))
+        })
     };
 
     let selected = |path: &str| -> Option<usize> {
@@ -446,17 +455,21 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
     };
 
     // ── Index update plan ──────────────────────────────────────────────
+    let executables = target_files
+        .iter()
+        .filter(|(path, entry)| entry.executable && selected(path).is_some())
+        .map(|(path, _)| path.clone())
+        .collect();
     let index_update = if request.destinations.index {
         let mut entries_to_add_or_update = Vec::new();
         let mut entries_to_remove = Vec::new();
 
-        for (path, blob_hash) in &target_files {
+        for (path, entry) in &target_files {
             if selected(path).is_none() {
                 continue;
             }
-            match indexed_hash(path) {
-                Some(current_hash) if current_hash == blob_hash => {}
-                _ => entries_to_add_or_update.push((path.clone(), blob_hash.clone())),
+            if current_index.entries.get(path) != Some(entry) {
+                entries_to_add_or_update.push((path.clone(), entry.blob_hash.clone()));
             }
         }
 
@@ -474,7 +487,7 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
             entries_to_remove,
         };
         if !filters.is_empty()
-            && let Err(error) = update.apply_to(current_index.clone())
+            && let Err(error) = update.apply_to(current_index.clone(), &executables)
         {
             conflicts.push(SafetyConflict {
                 path: None,
@@ -513,7 +526,7 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
             .collect();
 
         for path in affected_paths {
-            let target_blob = target_files.get(&path).cloned();
+            let target_blob = target_files.get(&path).map(|entry| entry.blob_hash.clone());
             let path_state = match inspect_path(&repo.root, &path) {
                 Ok(state) => state,
                 Err(e) => {
@@ -605,15 +618,17 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
                         });
                     }
                 }
-                (Some(new_blob), PathState::File { hash, .. }) => {
-                    if hash != new_blob {
+                (Some(new_blob), PathState::File { hash, mode }) => {
+                    if hash != new_blob
+                        || mode.is_some_and(|m| executables.contains(&path) != (m & 0o100 != 0))
+                    {
                         if !current_index.contains(&path) {
                             conflicts.push(SafetyConflict {
                                 path: Some(path.clone()),
                                 message: "Untracked file would be overwritten by reset".to_string(),
                                 fatal: true,
                             });
-                        } else if indexed_hash(&path) != Some(&hash) {
+                        } else if !matches_index(&path, &hash, mode) {
                             conflicts.push(SafetyConflict {
                                 path: Some(path.clone()),
                                 message: "Local tracked changes would be overwritten".to_string(),
@@ -664,14 +679,14 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
                         });
                     }
                 }
-                (None, PathState::File { hash, .. }) => {
+                (None, PathState::File { hash, mode }) => {
                     if !current_index.contains(&path) {
                         conflicts.push(SafetyConflict {
                             path: Some(path.clone()),
                             message: "Untracked file would be removed".to_string(),
                             fatal: true,
                         });
-                    } else if indexed_hash(&path) != Some(&hash) {
+                    } else if !matches_index(&path, &hash, mode) {
                         conflicts.push(SafetyConflict {
                             path: Some(path.clone()),
                             message: "Modified tracked file would be deleted".to_string(),
@@ -702,6 +717,7 @@ pub fn create_plan(repo: &Repository, request: &ResetRequest) -> Result<ResetPla
     }
 
     Ok(ResetPlan {
+        executables,
         operation_id,
         target_commit: target.commit_id,
         destinations: request.destinations,
@@ -812,6 +828,7 @@ mod tests {
         let t1 = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file1.txt".to_string(),
                 object_hash: b1.clone(),
                 object_type: "blob".to_string(),
@@ -826,11 +843,13 @@ mod tests {
             &rusty_dir,
             vec![
                 TreeEntry {
+                    executable: false,
                     name: "file1.txt".to_string(),
                     object_hash: b2.clone(),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "file2.txt".to_string(),
                     object_hash: b3.clone(),
                     object_type: "blob".to_string(),
@@ -902,6 +921,7 @@ mod tests {
         let t1 = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file1.txt".to_string(),
                 object_hash: b1.clone(),
                 object_type: "blob".to_string(),
@@ -914,11 +934,13 @@ mod tests {
             &rusty_dir,
             vec![
                 TreeEntry {
+                    executable: false,
                     name: "file1.txt".to_string(),
                     object_hash: b2.clone(),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "file2.txt".to_string(),
                     object_hash: b1.clone(),
                     object_type: "blob".to_string(),
@@ -1016,11 +1038,13 @@ mod tests {
             &rusty_dir,
             vec![
                 TreeEntry {
+                    executable: false,
                     name: "a.txt".to_string(),
                     object_hash: old_a.clone(),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "b.txt".to_string(),
                     object_hash: old_b.clone(),
                     object_type: "blob".to_string(),
@@ -1030,6 +1054,7 @@ mod tests {
         let new_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "a.txt".to_string(),
                 object_hash: new_a.clone(),
                 object_type: "blob".to_string(),
@@ -1086,6 +1111,7 @@ mod tests {
         let tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: ".rusty".to_string(),
                 object_hash: blob,
                 object_type: "blob".to_string(),
@@ -1133,6 +1159,7 @@ mod tests {
         let tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "tracked.txt".to_string(),
                 object_hash: blob.clone(),
                 object_type: "blob".to_string(),

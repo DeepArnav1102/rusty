@@ -128,10 +128,12 @@ impl RepoLock {
 
 /// Policy is checked after taking the lock, before reading mutable inputs.
 pub enum Mutation {
+    Restore,
     Bisect,
     Stage,
     Commit,
     Rebase,
+    Replay,
     MergeAbort,
     Reset,
     Normal,
@@ -150,15 +152,30 @@ pub fn begin(path: &Path, action: Mutation) -> Result<RepoLock> {
             .map_err(anyhow::Error::from)
     };
     let rebase = present("REBASE_STATE")?;
-    if present("BISECT_STATE")? && !matches!(action, Mutation::Bisect) {
+    if present("BISECT_STATE")? && !matches!(action, Mutation::Bisect | Mutation::Restore) {
         bail!("Bisect in progress. Run `rusty bisect reset` first.");
     }
     let merge = present("MERGE_HEAD")?;
     let conflicts = present("MERGE_STATE")?;
+    if present("REPLAY_STATE")? {
+        anyhow::ensure!(!merge && !rebase && conflicts, "Inconsistent replay state");
+        if !matches!(
+            action,
+            Mutation::Stage | Mutation::Replay | Mutation::Restore
+        ) {
+            bail!("Cherry-pick or revert in progress. Continue or abort it first.");
+        }
+        return Ok(lock);
+    }
     if rebase && merge {
         bail!("Inconsistent operation state: both merge and rebase active");
     }
-    if rebase && !matches!(action, Mutation::Stage | Mutation::Rebase) {
+    if rebase
+        && !matches!(
+            action,
+            Mutation::Stage | Mutation::Rebase | Mutation::Restore
+        )
+    {
         bail!("Rebase in progress. Finish or abort it first.");
     }
     if !rebase && conflicts && !merge {
@@ -167,7 +184,11 @@ pub fn begin(path: &Path, action: Mutation) -> Result<RepoLock> {
     if merge
         && !matches!(
             action,
-            Mutation::Stage | Mutation::Commit | Mutation::MergeAbort | Mutation::Reset
+            Mutation::Stage
+                | Mutation::Commit
+                | Mutation::MergeAbort
+                | Mutation::Reset
+                | Mutation::Restore
         )
     {
         bail!("Merge in progress. Commit the merge or abort it first.");

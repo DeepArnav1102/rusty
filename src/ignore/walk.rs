@@ -27,6 +27,9 @@ impl IgnoreEngine {
                 if entry.depth() == 0 {
                     return true;
                 }
+                if entry.file_type().is_dir() && crate::repository::bare_layout(entry.path()) {
+                    return false;
+                }
                 let relative = match entry.path().strip_prefix(&root) {
                     Ok(path) => path.to_string_lossy().replace('\\', "/"),
                     Err(_) => return true,

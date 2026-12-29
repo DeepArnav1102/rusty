@@ -302,6 +302,7 @@ mod tests {
         let entries = files
             .iter()
             .map(|(name, hash)| TreeEntry {
+                executable: false,
                 name: (*name).to_string(),
                 object_hash: hash.clone(),
                 object_type: "blob".to_string(),

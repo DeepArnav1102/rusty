@@ -3,9 +3,10 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
-use crate::commit::{Commit, get_commit};
-use crate::repository::get_head_commit;
-use crate::tree::load_tree_files;
+use crate::cli::LogArgs;
+use crate::commit::{Commit, CommitMetadata, get_commit, get_commit_details};
+use crate::repository::{get_head_commit, resolve};
+use crate::tree::load_tree_entries;
 
 const DEFAULT_MAX_LOG_COMMITS: usize = 5;
 const MAX_DIFF_LINES_PER_FILE: usize = 40;
@@ -34,7 +35,10 @@ pub struct FileChange {
     pub new_hash: Option<String>,
 }
 
-pub fn show_log(repo_path: &Path) -> Result<()> {
+pub fn show_log(repo_path: &Path, args: LogArgs) -> Result<()> {
+    if args != LogArgs::default() {
+        return show_history(repo_path, &args);
+    }
     let start_hash = match get_head_commit(repo_path)? {
         Some(hash) => hash,
         None => {
@@ -122,8 +126,105 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn show_history(p: &Path, args: &LogArgs) -> Result<()> {
+    let mut excluded = HashSet::new();
+    let mut tips = VecDeque::new();
+    if let Some(rev) = &args.revision {
+        let tip = if let Some((left, right)) = rev.split_once("..") {
+            anyhow::ensure!(
+                rev != ".." && !rev.contains("...") && !right.contains(".."),
+                "Expected a two-dot range A..B"
+            );
+            let base = resolve(p, if left.is_empty() { "HEAD" } else { left })?;
+            let tip = resolve(p, if right.is_empty() { "HEAD" } else { right })?;
+            excluded = crate::merge::collect_ancestors(p, &base)?;
+            tip
+        } else {
+            resolve(p, rev)?
+        };
+        tips.push_back(tip);
+    } else {
+        tips.extend(get_head_commit(p)?);
+        if args.all {
+            tips.extend(crate::state::roots::history_tips(
+                &crate::state::Repository::from_path(p)?,
+            )?);
+        }
+    }
+    let author = args.author.as_ref().map(|s| s.to_lowercase());
+    let grep = args.grep.as_ref().map(|s| s.to_lowercase());
+    let repo = crate::state::Repository::from_path(p)?;
+    let paths = args
+        .paths
+        .iter()
+        .map(|raw| {
+            anyhow::ensure!(!raw.is_empty(), "Empty pathspec");
+            crate::repository::relative_path(&repo, raw)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (entries, _) = walk(p, tips, excluded, args.max_count, |commit, meta| {
+        if author.as_ref().is_some_and(|needle| {
+            !meta
+                .author
+                .as_ref()
+                .is_some_and(|s| s.to_lowercase().contains(needle))
+        }) || grep
+            .as_ref()
+            .is_some_and(|needle| !commit.message.to_lowercase().contains(needle))
+        {
+            return Ok(false);
+        }
+        Ok(paths.is_empty()
+            || get_commit_changes(p, commit)?.iter().any(|change| {
+                paths
+                    .iter()
+                    .any(|path| Path::new(&change.path).starts_with(path))
+            }))
+    })?;
+    for entry in &entries {
+        if args.graph {
+            let id = if args.oneline {
+                &entry.hash[..12]
+            } else {
+                &entry.hash
+            };
+            print!("* {id}");
+            if !entry.commit.parents.is_empty() {
+                let parents = entry
+                    .commit
+                    .parents
+                    .iter()
+                    .map(|id| &id[..12])
+                    .collect::<Vec<_>>();
+                print!(" -> {}", parents.join(", "));
+            }
+        } else if args.oneline {
+            print!("{}", &entry.hash[..12]);
+        } else {
+            print_entry(p, entry);
+            println!();
+            continue;
+        }
+        if args.oneline {
+            println!(
+                "  {}",
+                entry.commit.message.lines().next().unwrap_or_default()
+            );
+        } else {
+            println!();
+            print_details(p, entry);
+            println!();
+        }
+    }
+    Ok(())
+}
+
 fn print_entry(repo_path: &Path, entry: &LogEntry) {
     println!("commit {}", entry.hash);
+    print_details(repo_path, entry);
+}
+
+fn print_details(repo_path: &Path, entry: &LogEntry) {
     println!("       {}", entry.commit.message);
 
     if entry.commit.parents.len() > 1 {
@@ -148,42 +249,42 @@ fn print_entries(repo_path: &Path, entries: &[LogEntry]) {
 /// Computes the file-level changes introduced by `commit` compared to its first parent
 /// (or an empty tree if it is the initial commit).
 pub fn get_commit_changes(repo_path: &Path, commit: &Commit) -> Result<Vec<FileChange>> {
-    let current_files = load_tree_files(repo_path, &commit.tree)?;
+    let current_files = load_tree_entries(repo_path, &commit.tree)?;
 
-    let parent_files: BTreeMap<String, String> = match commit.parents.first() {
+    let parent_files = match commit.parents.first() {
         Some(parent_hash) => {
             let parent_commit = get_commit(repo_path, parent_hash)?;
-            load_tree_files(repo_path, &parent_commit.tree)?
+            load_tree_entries(repo_path, &parent_commit.tree)?
         }
         None => BTreeMap::new(),
     };
 
     let mut changes = Vec::new();
 
-    for (path, new_hash) in &current_files {
+    for (path, new) in &current_files {
         match parent_files.get(path) {
             None => changes.push(FileChange {
                 path: path.clone(),
                 kind: FileChangeKind::Added,
                 old_hash: None,
-                new_hash: Some(new_hash.clone()),
+                new_hash: Some(new.blob_hash.clone()),
             }),
-            Some(old_hash) if old_hash != new_hash => changes.push(FileChange {
+            Some(old) if old != new => changes.push(FileChange {
                 path: path.clone(),
                 kind: FileChangeKind::Modified,
-                old_hash: Some(old_hash.clone()),
-                new_hash: Some(new_hash.clone()),
+                old_hash: Some(old.blob_hash.clone()),
+                new_hash: Some(new.blob_hash.clone()),
             }),
             _ => {}
         }
     }
 
-    for (path, old_hash) in &parent_files {
+    for (path, old) in &parent_files {
         if !current_files.contains_key(path) {
             changes.push(FileChange {
                 path: path.clone(),
                 kind: FileChangeKind::Deleted,
-                old_hash: Some(old_hash.clone()),
+                old_hash: Some(old.blob_hash.clone()),
                 new_hash: None,
             });
         }
@@ -373,49 +474,53 @@ pub fn collect_matching_commits(
         .filter(|q| !q.is_empty())
         .map(str::to_lowercase);
 
-    let mut queue = VecDeque::new();
-    let mut visited = HashSet::new();
-    let mut results = Vec::new();
-    let mut has_more = false;
+    walk(
+        repo_path,
+        VecDeque::from([start_hash.to_string()]),
+        HashSet::new(),
+        limit,
+        |commit, _| {
+            Ok(needle
+                .as_ref()
+                .is_none_or(|q| commit.message.to_lowercase().contains(q)))
+        },
+    )
+}
 
-    queue.push_back(start_hash.to_string());
+fn walk(
+    repo_path: &Path,
+    mut queue: VecDeque<String>,
+    mut visited: HashSet<String>,
+    limit: Option<usize>,
+    matches: impl Fn(&Commit, &CommitMetadata) -> Result<bool>,
+) -> Result<(Vec<LogEntry>, bool)> {
+    let mut results = Vec::new();
 
     while let Some(current_hash) = queue.pop_front() {
-        if let Some(max) = limit {
-            if results.len() >= max {
-                has_more = true;
-                break;
-            }
-        }
-
         // Prevent visiting the same commit multiple times.
         if !visited.insert(current_hash.clone()) {
             continue;
         }
-
-        let commit = get_commit(repo_path, &current_hash)?;
-
-        let matches = match &needle {
-            Some(q) => commit.message.to_lowercase().contains(q),
-            None => true,
-        };
-
-        if matches {
+        if limit == Some(results.len()) {
+            return Ok((results, true));
+        }
+        let (commit, meta) = get_commit_details(repo_path, &current_hash)?;
+        queue.extend(
+            commit
+                .parents
+                .iter()
+                .filter(|id| !visited.contains(*id))
+                .cloned(),
+        );
+        if matches(&commit, &meta)? {
             results.push(LogEntry {
                 hash: current_hash,
-                commit: commit.clone(),
+                commit,
             });
-        }
-
-        // Always enqueue parents so older matching commits are still found.
-        for parent_hash in &commit.parents {
-            if !visited.contains(parent_hash) {
-                queue.push_back(parent_hash.clone());
-            }
         }
     }
 
-    Ok((results, has_more))
+    Ok((results, false))
 }
 
 #[cfg(test)]
@@ -513,16 +618,19 @@ mod tests {
         let tree1 = Tree {
             entries: vec![
                 TreeEntry {
+                    executable: false,
                     name: "keep.txt".to_string(),
                     object_hash: "a".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "modify.txt".to_string(),
                     object_hash: "b".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "delete.txt".to_string(),
                     object_hash: "c".repeat(64),
                     object_type: "blob".to_string(),
@@ -532,16 +640,19 @@ mod tests {
         let tree2 = Tree {
             entries: vec![
                 TreeEntry {
+                    executable: false,
                     name: "keep.txt".to_string(),
                     object_hash: "a".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "modify.txt".to_string(),
                     object_hash: "d".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "add.txt".to_string(),
                     object_hash: "e".repeat(64),
                     object_type: "blob".to_string(),
@@ -591,6 +702,7 @@ mod tests {
 
         let tree1 = Tree {
             entries: vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: b1,
                 object_type: "blob".to_string(),
@@ -598,6 +710,7 @@ mod tests {
         };
         let tree2 = Tree {
             entries: vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: b2,
                 object_type: "blob".to_string(),

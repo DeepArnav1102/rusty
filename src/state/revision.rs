@@ -9,6 +9,7 @@ use crate::repository::get_head_commit;
 /// Information about a resolved revision expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRevision {
+    pub(crate) annotation: Option<crate::tag::Annotation>,
     /// Canonical 64-hex SHA-256 commit hash
     pub commit_id: String,
     /// Symbolic reference name if resolved directly from HEAD or a branch (e.g. "refs/heads/main")
@@ -35,11 +36,13 @@ pub fn resolve_revision(repo_path: &Path, rev_str: &str) -> Result<ResolvedRevis
     let (base_spec, modifiers) = parse_modifiers(rev_str)?;
 
     // Resolve base to (commit_id, Option<ref_name>)
-    let (mut current_commit_id, mut initial_ref_name) = resolve_base_commit(repo_path, &base_spec)?;
+    let (mut current_commit_id, mut initial_ref_name, mut annotation) =
+        resolve_base_commit(repo_path, &base_spec)?;
 
     // If modifiers were applied, initial_ref_name is no longer the exact ref target
     if !modifiers.is_empty() {
         initial_ref_name = None;
+        annotation = None;
     }
 
     // Apply modifiers iteratively
@@ -81,6 +84,7 @@ pub fn resolve_revision(repo_path: &Path, rev_str: &str) -> Result<ResolvedRevis
     let final_commit = get_commit(repo_path, &current_commit_id)?;
 
     Ok(ResolvedRevision {
+        annotation,
         commit_id: current_commit_id,
         ref_name: initial_ref_name,
         commit: final_commit,
@@ -166,7 +170,18 @@ fn parse_modifiers(input: &str) -> Result<(String, Vec<Modifier>)> {
     Ok((base, modifiers))
 }
 
-fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<String>)> {
+type BaseRevision = (String, Option<String>, Option<crate::tag::Annotation>);
+
+fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<BaseRevision> {
+    if let Some(selector) = base.strip_prefix("HEAD@{") {
+        let index = selector
+            .strip_suffix('}')
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .context("Expected HEAD@{number}")?
+            .parse::<usize>()
+            .context("Invalid HEAD reflog index")?;
+        return Ok((crate::reflog::head_at(repo_path, index)?, None, None));
+    }
     validate_ref_path(base).context("Unsafe revision")?;
     if base.eq_ignore_ascii_case("HEAD") {
         let head_commit = get_head_commit(repo_path)?.ok_or_else(|| {
@@ -184,7 +199,7 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<S
             None
         };
 
-        return Ok((head_commit, ref_name));
+        return Ok((head_commit, ref_name, None));
     }
 
     // Check local branch refs: refs/heads/<base> or just <base>
@@ -209,15 +224,19 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<S
         let path = safe_join(repo_path, &name)?;
         if path.is_file() {
             let hash = fs::read_to_string(path)?.trim().to_string();
+            if name.starts_with("refs/tags/") {
+                let tag = crate::tag::parse(&hash)?;
+                return Ok((tag.target, None, tag.annotation));
+            }
             validate_object_hash(&hash)?;
-            return Ok((hash, name.starts_with("refs/heads/").then_some(name)));
+            return Ok((hash, name.starts_with("refs/heads/").then_some(name), None));
         }
     }
 
     // Check if it matches a commit object hash directly (full or prefix)
     if is_valid_hex(base) {
         let commit = find_commit_by_hash_or_prefix(repo_path, base)?;
-        return Ok((commit, None));
+        return Ok((commit, None, None));
     }
 
     bail!(
@@ -228,6 +247,18 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<S
 
 fn is_valid_hex(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Only print a prefix that the revision resolver maps back to this commit.
+pub fn abbreviate(p: &Path, id: &str) -> Result<String> {
+    for len in 7..=id.len() {
+        let prefix = &id[..len];
+        if resolve_base_commit(p, prefix).is_ok_and(|(hash, name, _)| hash == id && name.is_none())
+        {
+            return Ok(prefix.to_owned());
+        }
+    }
+    bail!("Cannot abbreviate {id} unambiguously")
 }
 
 fn find_commit_by_hash_or_prefix(repo_path: &Path, prefix: &str) -> Result<String> {

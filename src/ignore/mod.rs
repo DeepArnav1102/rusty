@@ -13,7 +13,6 @@ use ::ignore::gitignore::{Gitignore, GitignoreBuilder, Glob};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const INTERNAL_COMPONENTS: [&str; 2] = [".rusty", ".git"];
@@ -49,8 +48,8 @@ impl IgnoreConfig {
         let mut config = Self::default();
         let config_path = repo_path.join("config");
 
-        if let Ok(text) = fs::read_to_string(&config_path) {
-            match serde_json::from_str::<RepoConfig>(&text) {
+        if let Ok(value) = crate::config::effective(repo_path) {
+            match serde_json::from_value::<RepoConfig>(value) {
                 Ok(parsed) => {
                     if let Some(ignore) = parsed.ignore {
                         if let Some(value) = ignore.honor_gitignore {
@@ -96,7 +95,7 @@ impl IgnoreConfig {
 }
 
 #[derive(Debug, Deserialize, Default)]
-struct RepoConfig {
+pub(crate) struct RepoConfig {
     #[serde(default)]
     ignore: Option<IgnoreFileConfig>,
 }
@@ -444,7 +443,13 @@ fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
 }
 
 /// Implementation of `rusty check-ignore`. Returns true when any path matched.
-pub fn check_ignore(repo_path: &Path, paths: &[String], verbose: bool) -> Result<bool> {
+pub fn check_ignore(
+    repo_path: &Path,
+    paths: &[String],
+    verbose: bool,
+    json: bool,
+    non_matching: bool,
+) -> Result<bool> {
     let repo_root = repo_path
         .parent()
         .context("Invalid repository path")?
@@ -452,16 +457,21 @@ pub fn check_ignore(repo_path: &Path, paths: &[String], verbose: bool) -> Result
     let config = IgnoreConfig::load(repo_path);
     let mut engine = IgnoreEngine::load(&repo_root, &config);
     let mut any_ignored = false;
+    let mut rows = Vec::new();
 
     for raw in paths {
         let rel = repo_relative(&repo_root, raw)?;
         let is_dir = repo_root.join(&rel).is_dir();
         let decision = engine.explain(&rel, is_dir);
-        if !decision.ignored {
+        if !decision.ignored && !non_matching {
             continue;
         }
-        any_ignored = true;
-        if verbose {
+        any_ignored |= decision.ignored;
+        if json {
+            rows.push(serde_json::json!({"path":raw,"ignored":decision.ignored,"source":decision.source,"pattern":decision.pattern}));
+        } else if !decision.ignored {
+            println!("::\t{raw}");
+        } else if verbose {
             let source = decision
                 .source
                 .as_ref()
@@ -474,5 +484,8 @@ pub fn check_ignore(repo_path: &Path, paths: &[String], verbose: bool) -> Result
         }
     }
 
+    if json {
+        println!("{}", serde_json::to_string(&rows)?);
+    }
     Ok(any_ignored)
 }

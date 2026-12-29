@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use memmap2::Mmap;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 use crate::objects::ObjectType;
 use crate::path_check::safe_join;
@@ -97,8 +98,6 @@ impl Default for FsckOptions {
 }
 
 pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
-    let mut problems: Vec<Problem> = Vec::new();
-
     let repo = crate::state::Repository::from_path(repo_path)?;
     // Read-only diagnostics must work even with a pending journal.
     let _lock = if options.lost_found {
@@ -106,8 +105,93 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
     } else {
         repo.lock_for_recovery()?
     };
-    let roots = crate::state::roots::discover(&repo);
-    let root_refs = roots.entries;
+    inspect(&repo, options, None)
+}
+
+fn retention(value: &str) -> Result<Duration> {
+    if value == "now" || value == "0" {
+        return Ok(Duration::ZERO);
+    }
+    let value = value.strip_suffix(".ago").unwrap_or(value);
+    let (count, unit) = value.split_at(
+        value
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(value.len()),
+    );
+    let seconds = match unit.trim_start_matches('.') {
+        "s" | "second" | "seconds" => 1,
+        "h" | "hour" | "hours" => 3600,
+        "d" | "day" | "days" => 86400,
+        "w" | "week" | "weeks" => 604800,
+        _ => anyhow::bail!("Expected --expire now or a retention period such as 14d"),
+    };
+    Ok(Duration::from_secs(
+        count
+            .parse::<u64>()?
+            .checked_mul(seconds)
+            .context("Retention overflow")?,
+    ))
+}
+
+pub fn collect(p: &Path, args: crate::cli::MaintenanceArgs) -> Result<()> {
+    let age = retention(&args.expire)?;
+    let _lock = crate::repository::write_lock(p)?;
+    ensure!(
+        safe_join(p, "index")?.is_file(),
+        "Missing index; refusing collection"
+    );
+    ensure!(
+        safe_join(p, "refs/heads")?.is_dir(),
+        "Missing local refs; refusing collection"
+    );
+    let repo = crate::state::Repository::from_path(p)?;
+    let cutoff = SystemTime::now()
+        .checked_sub(age)
+        .context("Retention out of range")?;
+    let options = FsckOptions {
+        strict: true,
+        ..Default::default()
+    };
+    let report = inspect(&repo, &options, Some(cutoff))?;
+    ensure!(
+        report.is_clean,
+        "Repository integrity check failed; run rusty fsck --strict"
+    );
+    for obj in &report.unreachable {
+        let dir = format!("{}s", obj.object_type);
+        let path = safe_join(p, &format!("objects/{dir}/{}", obj.hash))?;
+        if !args.dry_run {
+            crate::objects::verify(p, &dir, &obj.hash)?;
+            ensure!(
+                fs::symlink_metadata(&path)?.modified()? <= cutoff,
+                "Object changed during collection"
+            );
+            fs::remove_file(path)?;
+        }
+        println!(
+            "{} {} {}",
+            if args.dry_run {
+                "Would prune"
+            } else {
+                "Pruned"
+            },
+            obj.object_type,
+            obj.hash
+        );
+    }
+    println!("{} eligible object(s)", report.unreachable.len());
+    Ok(())
+}
+
+fn inspect(
+    repo: &crate::state::Repository,
+    options: &FsckOptions,
+    cutoff: Option<SystemTime>,
+) -> Result<FsckReport> {
+    let repo_path = repo.rusty_dir.as_path();
+    let mut problems: Vec<Problem> = Vec::new();
+    let roots = crate::state::roots::discover(repo);
+    let mut root_refs = roots.entries;
     for message in roots.errors {
         problems.push(Problem {
             severity: ProblemSeverity::Error,
@@ -127,6 +211,17 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
 
     // 2. Discover all objects physically stored on disk: (hash, type, path)
     let disk_objects = scan_disk_objects(repo_path, &mut problems);
+    if let Some(cutoff) = cutoff {
+        for id in crate::reflog::retained_heads(repo_path)? {
+            root_refs.push((id, "HEAD reflog".into(), ObjectType::Commit));
+        }
+        // A recent unreachable commit/tree can depend on much older objects.
+        for (id, kind, path) in &disk_objects {
+            if fs::symlink_metadata(path)?.modified()? > cutoff {
+                root_refs.push((id.clone(), "retention".into(), *kind));
+            }
+        }
+    }
 
     // Build fast lookup table of disk objects
     let mut disk_map = HashMap::with_capacity(disk_objects.len());
@@ -446,7 +541,46 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
     }
 
     // Sort outputs deterministically by hash
-    unreachable_objs.sort_by(|a, b| a.hash.cmp(&b.hash));
+    if cutoff.is_some() {
+        // Delete referrers first. An interrupted sweep leaves a connected store.
+        let mut counts = std::collections::BTreeMap::new();
+        for obj in &unreachable_objs {
+            counts.insert((obj.hash.clone(), obj.object_type), 0usize);
+        }
+        for key in counts.keys().cloned().collect::<Vec<_>>() {
+            for child in adj[&key] {
+                if let Some(n) = counts.get_mut(child) {
+                    *n += 1;
+                }
+            }
+        }
+        let mut ready: Vec<_> = counts
+            .iter()
+            .filter(|(_, n)| **n == 0)
+            .map(|(k, _)| k.clone())
+            .collect();
+        unreachable_objs.clear();
+        while let Some(key) = ready.pop() {
+            for child in adj[&key] {
+                if let Some(n) = counts.get_mut(child) {
+                    *n -= 1;
+                    if *n == 0 {
+                        ready.push(child.clone());
+                    }
+                }
+            }
+            unreachable_objs.push(DanglingObject {
+                hash: key.0,
+                object_type: key.1,
+            });
+        }
+        ensure!(
+            counts.len() == unreachable_objs.len(),
+            "Object integrity error: cycle"
+        );
+    } else {
+        unreachable_objs.sort_by(|a, b| a.hash.cmp(&b.hash));
+    }
     dangling_objs.sort_by(|a, b| a.hash.cmp(&b.hash));
 
     // 6. Handle --lost-found
@@ -681,6 +815,7 @@ mod tests {
         let tree_entries: Vec<crate::tree::TreeEntry> = entries
             .iter()
             .map(|(name, o_type, hash)| crate::tree::TreeEntry {
+                executable: false,
                 name: name.to_string(),
                 object_type: o_type.to_string(),
                 object_hash: hash.to_string(),
@@ -946,6 +1081,7 @@ mod tests {
         // Tree with invalid path traversing entry name
         let bad_tree = crate::tree::Tree {
             entries: vec![crate::tree::TreeEntry {
+                executable: false,
                 name: "../hack.txt".to_string(),
                 object_type: "blob".to_string(),
                 object_hash: b1.clone(),

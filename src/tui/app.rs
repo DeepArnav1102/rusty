@@ -9,7 +9,6 @@ use crossterm::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend, layout::Rect};
 use std::io::{self, Stdout};
-use std::path::Path;
 use std::time::Duration;
 
 use crate::auth::{self, Credentials};
@@ -589,7 +588,8 @@ impl App {
             return;
         };
 
-        let (res, out) = capture_stdout(|| crate::status::check_status(&repo_path, false));
+        let (res, out) =
+            capture_stdout(|| crate::status::check_status(&repo_path, false, false, false, false));
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }
@@ -612,8 +612,16 @@ impl App {
         };
         self.log_cmd(&format!("rusty add {}", target));
 
-        let (res, out) =
-            capture_stdout(|| crate::add::add_file(Path::new(target), &repo_path, false));
+        let (res, out) = capture_stdout(|| {
+            let repo = crate::state::Repository::from_path(&repo_path)?;
+            crate::add::add(
+                &repo,
+                crate::cli::AddArgs {
+                    paths: vec![target.into()],
+                    ..Default::default()
+                },
+            )
+        });
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }
@@ -916,7 +924,17 @@ impl App {
         }
 
         self.log_cmd(&format!("rusty rm --cached {}", path));
-        let (res, out) = capture_stdout(|| crate::rm::rm_cached(path, &repo_path));
+        let (res, out) = capture_stdout(|| {
+            let repo = crate::state::Repository::from_path(&repo_path)?;
+            crate::rm::remove(
+                &repo,
+                crate::cli::RmArgs {
+                    cached: true,
+                    paths: vec![path.into()],
+                    ..Default::default()
+                },
+            )
+        });
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }

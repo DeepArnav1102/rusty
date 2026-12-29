@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, bail};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -17,11 +19,29 @@ pub enum PathState {
     NonEmptyDirectory,
 }
 
+/// Inspect an already validated worktree path without following the leaf.
+/// A file replacing an ancestor directory makes the old descendants absent.
+pub fn file_type(path: &Path) -> Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() || meta.is_dir() => Ok(Some(meta.file_type())),
+        Ok(_) => bail!("Expected a regular file or directory: {}", path.display()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Checkout replaces the whole index, including entries that match the disk.
 pub fn ensure_clean_working_tree(
     repo_path: &Path,
-    head_files: &BTreeMap<String, String>,
-    target_files: &BTreeMap<String, String>,
+    head_files: &crate::repository::Files,
+    target_files: &crate::repository::Files,
 ) -> Result<()> {
     let repo_root = repo_path
         .parent()
@@ -29,12 +49,7 @@ pub fn ensure_clean_working_tree(
         .canonicalize()?;
 
     let index = Index::load(repo_path)?;
-    if index.entries.len() != head_files.len()
-        || index
-            .entries
-            .iter()
-            .any(|(path, entry)| head_files.get(path) != Some(&entry.blob_hash))
-    {
+    if &index.entries != head_files {
         bail!("Cannot checkout: staged changes would be lost. Commit or stash them first.");
     }
 
@@ -49,7 +64,7 @@ pub fn ensure_clean_working_tree(
             );
         }
 
-        if !file_path.is_file() || objects::hash_file(&file_path)? != entry.blob_hash {
+        if !file_path.is_file() || !entry.matches_disk(&file_path)? {
             bail!(
                 "Cannot proceed: local changes would be overwritten in '{}'",
                 path
@@ -142,7 +157,9 @@ pub fn restore_working_tree(repo_path: &Path, files: &BTreeMap<String, String>) 
 
     // 2. Restore files from target commit
     for (path, blob_hash) in files {
-        write_blob_to_worktree(repo_path, &repo_root, path, blob_hash, "checkout", None)?;
+        write_blob_to_worktree(
+            repo_path, &repo_root, path, blob_hash, "checkout", None, None,
+        )?;
     }
 
     Ok(())
@@ -255,9 +272,22 @@ pub fn write_blob_to_worktree(
     blob_hash: &str,
     operation_id: &str,
     mode: Option<u32>,
+    executable: Option<bool>,
 ) -> Result<()> {
     let data = read_blob(repo_path, blob_hash)?;
-    write_bytes_to_worktree(repo_root, rel_path, &data, operation_id, mode)
+    write_bytes_to_worktree(repo_root, rel_path, &data, operation_id, mode, executable)
+}
+
+/// The repository controls executability only. Keep local read/write permissions
+/// and never transfer special permission bits to newly checked-out contents.
+pub(crate) fn tracked_mode(mode: u32, executable: bool) -> u32 {
+    if executable == (mode & 0o100 != 0) {
+        mode & 0o777
+    } else if executable {
+        (mode & 0o666) | ((mode & 0o444) >> 2) | 0o100
+    } else {
+        mode & 0o666
+    }
 }
 
 /// Write raw bytes to a worktree path atomically.
@@ -267,6 +297,7 @@ pub fn write_bytes_to_worktree(
     data: &[u8],
     operation_id: &str,
     mode: Option<u32>,
+    executable: Option<bool>,
 ) -> Result<()> {
     // Validate before creating parents so traversal is rejected early.
     safe_join(repo_root, rel_path)?;
@@ -290,6 +321,12 @@ pub fn write_bytes_to_worktree(
         .tempfile_in(parent)
         .with_context(|| format!("Cannot stage '{rel_path}' for {operation_id}"))?;
     temp.write_all(data)?;
+    let mode = match (mode, executable) {
+        (Some(m), Some(x)) => Some(tracked_mode(m, x)),
+        // Derive permissions from the umask-filtered temporary file.
+        (None, Some(true)) => file_mode(&temp.as_file().metadata()?).map(|m| tracked_mode(m, true)),
+        _ => mode,
+    };
     if let Some(mode) = mode {
         set_mode(temp.path(), mode)?;
     }
@@ -467,7 +504,7 @@ fn set_mode(path: &Path, mode: u32) -> Result<()> {
     Ok(())
 }
 
-fn file_mode(meta: &fs::Metadata) -> Option<u32> {
+pub(crate) fn file_mode(meta: &fs::Metadata) -> Option<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -492,7 +529,7 @@ mod tests {
         let repo = root.join(".rusty");
         fs::create_dir_all(repo.join("objects").join("blobs")).unwrap();
 
-        write_bytes_to_worktree(root, "a/b/c.txt", b"hello", "op-1", None).unwrap();
+        write_bytes_to_worktree(root, "a/b/c.txt", b"hello", "op-1", None, None).unwrap();
         assert_eq!(fs::read(root.join("a/b/c.txt")).unwrap(), b"hello");
 
         remove_worktree_path(root, "a/b/c.txt").unwrap();
@@ -535,7 +572,7 @@ mod tests {
         fs::write(root.join("file"), b"old").unwrap();
         fs::set_permissions(root.join("file"), fs::Permissions::from_mode(0o444)).unwrap();
 
-        write_bytes_to_worktree(root, "file", b"new", "op-2", Some(0o444)).unwrap();
+        write_bytes_to_worktree(root, "file", b"new", "op-2", Some(0o444), None).unwrap();
 
         assert_eq!(fs::read(root.join("file")).unwrap(), b"new");
         let mode = fs::metadata(root.join("file"))
