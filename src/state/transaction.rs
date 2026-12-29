@@ -30,7 +30,7 @@ impl Target {
             Self::Metadata(name) => {
                 match name.as_str() {
                     "HEAD" | "index" | "MERGE_HEAD" | "MERGE_STATE" | "REBASE_STATE"
-                    | "stashes.json" => {}
+                    | "stashes.json" | "BISECT_STATE" => {}
                     _ if name.starts_with("refs/remotes/origin/") => {
                         crate::path_check::validate_ref_path(name)?
                     }
@@ -78,6 +78,7 @@ pub struct Transaction<'a> {
     path: &'a Path,
     command: &'static str,
     changes: BTreeMap<Target, Content>,
+    moved: Option<(String, String)>,
 }
 
 impl<'a> Transaction<'a> {
@@ -86,6 +87,7 @@ impl<'a> Transaction<'a> {
             path,
             command,
             changes: BTreeMap::new(),
+            moved: None,
         }
     }
 
@@ -116,6 +118,12 @@ impl<'a> Transaction<'a> {
     pub fn bytes(&mut self, path: &str, bytes: Vec<u8>) {
         self.changes
             .insert(Target::File(path.into()), Content::Bytes(bytes));
+    }
+
+    pub fn move_file(&mut self, from: &str, to: &str, data: Vec<u8>) {
+        self.file(from, None);
+        self.bytes(to, data);
+        self.moved = Some((from.into(), to.into()));
     }
 
     pub fn index(&mut self, index: &Index) -> Result<()> {
@@ -200,6 +208,25 @@ impl<'a> Transaction<'a> {
                 mode,
             });
         }
+        // Preserve the original file permissions and reject edits during planning.
+        if let Some((from, to)) = &self.moved {
+            let source = journal
+                .changes
+                .iter()
+                .find(|c| c.target == Target::File(from.clone()))
+                .context("Move source disappeared")?;
+            let (before, mode) = (source.before.clone(), source.mode);
+            let destination = journal
+                .changes
+                .iter_mut()
+                .find(|c| c.target == Target::File(to.clone()))
+                .context("Move destination appeared")?;
+            ensure!(
+                destination.before.is_none() && destination.after == before,
+                "Move paths changed during planning"
+            );
+            destination.mode = mode;
+        }
         // Remove tracked files before creating descendants; publish metadata last.
         journal
             .changes
@@ -251,7 +278,36 @@ impl<'a> Transaction<'a> {
             }
             return Err(error.context("Operation rolled back"));
         }
-        journal.finish(&repo)
+        journal.finish(&repo)?;
+        if let Err(err) = self.record_refs(&repo, &journal) {
+            eprintln!("warning: could not append reflog: {err}");
+        }
+        Ok(())
+    }
+
+    fn record_refs(&self, repo: &Repository, journal: &Journal) -> Result<()> {
+        use std::io::Write;
+        for change in &journal.changes {
+            let Target::Metadata(name) = &change.target else {
+                continue;
+            };
+            if name != "HEAD" && !name.starts_with("refs/heads/") {
+                continue;
+            }
+            let path = safe_join(&repo.rusty_dir, "ledger/refs.jsonl")?;
+            fs::create_dir_all(path.parent().unwrap())?;
+            let value = fs::read_to_string(change.target.path(repo)?)?;
+            let event = format!("{} {name}: {}", self.command, value.trim());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            let mut file = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?;
+            writeln!(file, "{}", serde_json::to_string(&(now, event))?)?;
+        }
+        Ok(())
     }
 }
 

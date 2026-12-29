@@ -188,12 +188,19 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<(String, Option<S
     }
 
     // Check local branch refs: refs/heads/<base> or just <base>
-    let candidates = if base.starts_with("refs/heads/") || base.starts_with("refs/remotes/") {
+    let candidates = if base.starts_with("refs/heads/")
+        || base.starts_with("refs/remotes/")
+        || base.starts_with("refs/tags/")
+    {
         vec![base.to_owned()]
     } else if base.starts_with("refs/") {
         bail!("Unsupported ref namespace: {base}");
     } else {
-        vec![format!("refs/heads/{base}"), format!("refs/remotes/{base}")]
+        vec![
+            format!("refs/heads/{base}"),
+            format!("refs/remotes/{base}"),
+            format!("refs/tags/{base}"),
+        ]
     };
     for name in candidates {
         if name.starts_with("refs/heads/") {

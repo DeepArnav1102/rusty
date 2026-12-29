@@ -158,6 +158,25 @@ Every command works identically with `rusty` or `rty`. Pass `-g` / `--no-graph` 
 | Inspect line authorship | `rusty blame -L 10,25 <file>` |
 | Audit repository integrity | `rusty fsck` / `rusty fsck --strict` |
 
+### Everyday commands
+
+| Task | Command |
+|---|---|
+| Switch branches or create one at HEAD | `rusty switch main` / `rusty switch -c topic` |
+| Restore from the index or unstage from HEAD | `rusty restore file` / `rusty restore --staged file` |
+| Move a tracked file and its staged entry | `rusty mv old.txt new.txt` |
+| Preview untracked files or remove them | `rusty clean -n` / `rusty clean -f` (add `-d` to recurse) |
+| List, create or delete lightweight tags | `rusty tag` / `rusty tag v1 HEAD` / `rusty tag -d v1` |
+| Set or read a repository setting | `rusty config user.name "Ada"` / `rusty config user.name` |
+| Inspect a commit or read a file at a revision | `rusty show HEAD` / `rusty show v1:src/main.rs` |
+| Search tracked text for a literal string | `rusty grep -in TODO` / `rusty grep --cached TODO` |
+| Undo a non-merge commit with a new commit | `rusty revert HEAD` |
+| Apply one non-merge commit | `rusty cherry-pick <revision>` |
+| View recorded branch and HEAD changes | `rusty reflog` |
+| Find the first bad commit on a first-parent chain | `rusty bisect start <bad> <good>`, then `rusty bisect good` or `rusty bisect bad` after testing each checkout. Finish with `rusty bisect reset`. |
+
+`cherry-pick` and `revert` require a clean index and working tree. If a change conflicts, the command stops before updating files or moving the branch.
+
 ### Branching, Merging, Stash & Recovery
 
 | Task | Command |
@@ -193,6 +212,7 @@ Technical specifications, internal architectures, protocol contracts, and benchm
 
 | Folder | What's Documented |
 |---|---|
+| [Original command inventory](docs/COMMAND_INVENTORY.md) | Historical Git comparison used to select the everyday commands |
 | [`src/`](src/README.md) | Core VCS architecture, `.rusty/` anatomy, SHA-256/JSON object model, full CLI flag shortcuts, merging, remote REST sync protocol, security boundaries, and contributor reading order |
 | [`src/state/`](src/state/README.md) | Advisory locking, atomic writes, undo transactions, reset operation journal, rollback/roll-forward recovery, and revision parsing |
 | [`src/reset/`](src/reset/README.md) | Plan-first three-lever reset model (`--move-ref`, `--index`, `--worktree`), validation, and `recover reset` |
