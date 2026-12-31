@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Download Rusty</title>
+<style>
+body{font:17px/1.6 system-ui;margin:9vh auto;padding:0 1rem;max-width:44rem;color:#242528;background:#faf8f4}
+h1{font-size:2.6rem;letter-spacing:-.05em;margin:0}
+a{color:#9c3615} li{margin:.8rem 0} strong{color:#9c3615}
+</style>
+<main>
+<h1>Download Rusty</h1>
+<p>Version control and code intelligence for your terminal. Installation includes rusty, rty and kg.</p>
+<p><strong>Written permission is required.</strong> Read the <a href="https://github.com/DeepArnav1102/rusty/blob/HEAD/LICENSE">license</a> before downloading.</p>
+<p id="status">Looking for published installers…</p>
+<ul id="downloads"></ul>
+<p>On Windows and macOS, open the downloaded file and follow the installer. On Ubuntu, open the .deb with App Center, install it, then open <b>Rusty Setup</b> from Applications.</p>
+<a href="https://github.com/DeepArnav1102/rusty/releases">All releases, uninstallers and checksums</a>
+</main>
+<script>
+const platforms = [
+  ['Windows · x64', /-x64\.exe$/, /Win/],
+  ['macOS · Apple silicon', /-arm64\.pkg$/, /Mac/],
+  ['macOS · Intel', /-x86_64\.pkg$/, /Mac/],
+  ['Ubuntu 24.04 · x86-64', /-amd64\.deb$/, /Linux/]
+]
+const statusLine = document.querySelector('#status')
+fetch('https://api.github.com/repos/DeepArnav1102/rusty/releases/latest')
+  .then(r => r.json()).then(release => {
+    const list = document.querySelector('#downloads')
+    for (const [name,pattern,os] of platforms) {
+      const asset = release.assets.find(a => a.name.startsWith('Rusty-') && pattern.test(a.name))
+      if (!asset) continue
+      const link = document.createElement('a')
+      link.href = asset.browser_download_url
+      link.textContent = `${name} · ${(asset.size/1048576).toFixed(1)} MB`
+      const row = document.createElement('li')
+      row.append(link)
+      if (os.test(navigator.platform)) row.style.fontWeight = 'bold'
+      list.append(row)
+    }
+    statusLine.textContent = list.children.length ? `Installers for ${release.tag_name}` : 'No installers in the latest release.'
+  }).catch(() => statusLine.textContent = 'Downloads unavailable. Check the releases link below.')
+</script>
+</html>

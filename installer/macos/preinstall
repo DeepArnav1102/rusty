@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+dir=/usr/local/lib/rusty-vcs
+if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -f "$dir/.installed" ]; }; then
+  echo "Unmanaged Rusty directory" >&2
+  exit 1
+fi
+for tool in rusty rty kg; do
+  link=/usr/local/bin/$tool
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    [ "$(readlink "$link")" = "$dir/$tool" ] || exit 1
+  fi
+done

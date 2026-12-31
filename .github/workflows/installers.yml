@@ -1,0 +1,52 @@
+name: Native installers
+on:
+  workflow_dispatch:
+  push:
+    branches: [testing]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: rustup default stable
+      - if: runner.os == 'Windows'
+        run: |
+          if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
+            choco install innosetup -y
+          }
+      - if: runner.os != 'macOS'
+        run: python installer/build.py
+      - name: Build macOS binaries and package installer
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -o pipefail
+          python -u installer/build.py 2>&1 | tee installer-build.log
+      - if: failure() && runner.os == 'macOS'
+        run: |
+          if test -f installer-build.log; then
+            echo "::error::$(tail -40 installer-build.log | tr '\n' ' ')"
+          fi
+      - if: runner.os == 'Linux'
+        run: |
+          dpkg-deb --info target/setup/out/*.deb
+          dpkg-deb --extract target/setup/out/*.deb target/extracted
+          python installer/linux/test_setup.py
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb xauth
+          timeout 60 xvfb-run -a /usr/bin/python3 installer/linux/test_wizard.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rusty-${{ matrix.os }}
+          path: target/setup/out/*
+          if-no-files-found: error

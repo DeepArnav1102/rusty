@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+dir=/usr/local/lib/rusty-vcs
+[ ! -L "$dir" ] && [ -f "$dir/.installed" ] || exit 0
+for tool in rusty rty kg; do
+  link=/usr/local/bin/$tool
+  if [ "$(readlink "$link" || true)" = "$dir/$tool" ]; then rm "$link"; fi
+  rm -f "$dir/$tool"
+done
+rm -f "$dir/LICENSE" "$dir/LICENSE-MIT" "$dir/.installed"
+rmdir "$dir" || true
+pkgutil --forget org.rustyvcs.cli || true
