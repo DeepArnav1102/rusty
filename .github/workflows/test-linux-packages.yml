@@ -1,0 +1,32 @@
+name: Test published Linux installers
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['installer/linux/test_installed.py', 'installer/linux/test_package.sh', '.github/workflows/test-linux-packages.yml']
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['archlinux:latest', 'fedora:43', 'ubuntu:24.04']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify release archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir packages
+          cd packages
+          gh release download --repo "$GITHUB_REPOSITORY" -p '*.deb*' -p '*.rpm*' -p '*.pkg.tar.zst*'
+          sha256sum --strict -c *.sha256
+      - name: Install package, exercise GTK wizard and remove package
+        run: |
+          docker run --rm -v "$PWD/packages:/packages:ro" -v "$PWD/installer/linux:/tests:ro" \
+            "${{ matrix.image }}" bash /tests/test_package.sh
