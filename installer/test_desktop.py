@@ -192,7 +192,12 @@ def windows(repo):
     assert run("rty", "--version").endswith(version)
     assert path().split(";").count(str(directory)) == 1
     run(app / "unins000.exe", "/VERYSILENT", "/NORESTART", "/SUPPRESSMSGBOXES")
-    assert path() == before and not directory.exists()
+    # Inno can hand removal off to a temporary copy of the uninstaller.
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and (path() != before or app.exists()):
+        time.sleep(0.25)
+    assert path() == before, "User PATH was not restored"
+    assert not directory.exists(), list(directory.iterdir())
 
 
 if __name__ == "__main__":

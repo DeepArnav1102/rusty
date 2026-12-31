@@ -39,12 +39,21 @@ jobs:
         env:
           CHECK_KNOWN_FAILURE: ${{ github.ref == 'refs/heads/fix/windows-repository-paths' && '1' || '' }}
         run: python -u installer/test_desktop.py
+  candidate:
+    if: github.ref == 'refs/heads/fix/windows-repository-paths'
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Build and test Windows installer from patched source
-        if: github.ref == 'refs/heads/fix/windows-repository-paths'
         shell: pwsh
         run: |
           rustup default stable
           python installer/build.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir packages
           Copy-Item target/setup/out/* packages/ -Force
           python -u installer/test_desktop.py
