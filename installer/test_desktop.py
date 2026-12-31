@@ -181,12 +181,7 @@ def windows(repo):
     wizard("install")
     assert path().split(";").count(str(directory)) == 1
     os.environ["PATH"] += ";" + os.path.expandvars(path())
-    try:
-        smoke(directory, repo, version)
-    except RuntimeError as error:
-        if not os.environ.get("CHECK_KNOWN_FAILURE") or "path is outside the repository: demo.py" not in str(error):
-            raise
-        print("::warning::Reproduced published Windows 1.0.0 add failure; continuing removal tests.")
+    smoke(directory, repo, version)
     (directory / "rty.exe").unlink()
     wizard("repair")
     assert run("rty", "--version").endswith(version)
