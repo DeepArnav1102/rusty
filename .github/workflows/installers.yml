@@ -24,7 +24,19 @@ jobs:
           if (!(Test-Path 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe')) {
             choco install innosetup -y
           }
-      - run: python installer/build.py
+      - if: runner.os != 'macOS'
+        run: python installer/build.py
+      - name: Build macOS binaries and package installer
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -o pipefail
+          python -u installer/build.py 2>&1 | tee installer-build.log
+      - if: failure() && runner.os == 'macOS'
+        run: |
+          if test -f installer-build.log; then
+            echo "::error::$(tail -40 installer-build.log | tr '\n' ' ')"
+          fi
       - if: runner.os == 'Linux'
         run: |
           dpkg-deb --info target/setup/out/*.deb
