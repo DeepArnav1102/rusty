@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use crate::index::Index;
+use crate::index::{Index, IndexEntry};
 use crate::path_check;
+use crate::repository::Files;
 
 #[derive(Debug)]
 enum Node {
-    File { hash: String },
+    File(IndexEntry),
 
     Directory { children: BTreeMap<String, Node> },
 }
@@ -19,6 +20,8 @@ pub struct TreeEntry {
     pub name: String,
     pub object_hash: String,
     pub object_type: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub executable: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -26,7 +29,7 @@ pub struct Tree {
     pub entries: Vec<TreeEntry>,
 }
 
-fn insert_into_tree(node: &mut Node, path_parts: &[&str], blob_hash: String) {
+fn insert_into_tree(node: &mut Node, path_parts: &[&str], entry: IndexEntry) {
     if path_parts.is_empty() {
         return;
     }
@@ -36,7 +39,7 @@ fn insert_into_tree(node: &mut Node, path_parts: &[&str], blob_hash: String) {
             let name = path_parts[0];
 
             if path_parts.len() == 1 {
-                children.insert(name.to_string(), Node::File { hash: blob_hash });
+                children.insert(name.to_string(), Node::File(entry));
                 return;
             }
 
@@ -46,16 +49,16 @@ fn insert_into_tree(node: &mut Node, path_parts: &[&str], blob_hash: String) {
                     children: BTreeMap::new(),
                 });
 
-            if let Node::File { .. } = child {
+            if let Node::File(_) = child {
                 *child = Node::Directory {
                     children: BTreeMap::new(),
                 };
             }
 
-            insert_into_tree(child, &path_parts[1..], blob_hash);
+            insert_into_tree(child, &path_parts[1..], entry);
         }
 
-        Node::File { .. } => {}
+        Node::File(_) => {}
     }
 }
 
@@ -71,7 +74,7 @@ fn build_tree(index: &Index) -> Node {
             .filter(|p| !p.is_empty() && *p != ".")
             .collect();
 
-        insert_into_tree(&mut root, &parts, entry.blob_hash.clone());
+        insert_into_tree(&mut root, &parts, entry.clone());
     }
 
     root
@@ -79,7 +82,7 @@ fn build_tree(index: &Index) -> Node {
 
 fn write_node(node: &Node, repo_path: &Path) -> Result<String> {
     match node {
-        Node::File { hash } => Ok(hash.clone()),
+        Node::File(entry) => Ok(entry.blob_hash.clone()),
 
         Node::Directory { children } => {
             let mut entries = Vec::new();
@@ -87,15 +90,16 @@ fn write_node(node: &Node, repo_path: &Path) -> Result<String> {
             for (name, child) in children {
                 let object_hash = write_node(child, repo_path)?;
 
-                let object_type = match child {
-                    Node::File { .. } => "blob",
-                    Node::Directory { .. } => "tree",
+                let (object_type, executable) = match child {
+                    Node::File(entry) => ("blob", entry.executable),
+                    Node::Directory { .. } => ("tree", false),
                 };
 
                 entries.push(TreeEntry {
                     name: name.clone(),
                     object_hash,
                     object_type: object_type.to_string(),
+                    executable,
                 });
             }
 
@@ -113,6 +117,20 @@ pub fn write_tree(repo_path: &Path) -> Result<String> {
     write_index_tree(repo_path, &index)
 }
 
+pub fn write_subtree(p: &Path, prefix: &str) -> Result<String> {
+    let dir = prefix.trim_end_matches('/');
+    crate::path_check::validate_worktree_path(dir)?;
+    let prefix = format!("{dir}/");
+    let entries = Index::load(p)?
+        .entries
+        .into_iter()
+        .filter_map(|(path, e)| Some((path.strip_prefix(&prefix)?.to_owned(), e)))
+        .collect();
+    let index = Index { entries };
+    anyhow::ensure!(!index.entries.is_empty(), "No staged subtree: {dir}");
+    write_index_tree(p, &index)
+}
+
 pub fn write_index_tree(repo_path: &Path, index: &Index) -> Result<String> {
     index.validate()?;
     for entry in index.entries.values() {
@@ -123,7 +141,17 @@ pub fn write_index_tree(repo_path: &Path, index: &Index) -> Result<String> {
 
 pub fn load_tree_files(repo_path: &Path, tree_hash: &str) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    collect_tree_files(repo_path, tree_hash, "", &mut files)?;
+    collect_tree_files(repo_path, tree_hash, "", &mut |path, entry| {
+        files.insert(path, entry.blob_hash);
+    })?;
+    Ok(files)
+}
+
+pub(crate) fn load_tree_entries(repo_path: &Path, tree_hash: &str) -> Result<Files> {
+    let mut files = BTreeMap::new();
+    collect_tree_files(repo_path, tree_hash, "", &mut |path, entry| {
+        files.insert(path, entry);
+    })?;
     Ok(files)
 }
 
@@ -131,7 +159,7 @@ fn collect_tree_files(
     repo_path: &Path,
     tree_hash: &str,
     prefix: &str,
-    files: &mut BTreeMap<String, String>,
+    visit: &mut impl FnMut(String, IndexEntry),
 ) -> Result<()> {
     path_check::validate_object_hash(tree_hash)?;
     let tree_path = path_check::safe_join(repo_path, &format!("objects/trees/{tree_hash}"))?;
@@ -169,10 +197,20 @@ fn collect_tree_files(
 
         match entry.object_type.as_str() {
             "blob" => {
-                files.insert(relative_path, entry.object_hash);
+                visit(
+                    relative_path,
+                    IndexEntry {
+                        blob_hash: entry.object_hash,
+                        executable: entry.executable,
+                    },
+                );
             }
             "tree" => {
-                collect_tree_files(repo_path, &entry.object_hash, &relative_path, files)?;
+                anyhow::ensure!(
+                    !entry.executable,
+                    "Invalid executable flag on directory '{relative_path}'"
+                );
+                collect_tree_files(repo_path, &entry.object_hash, &relative_path, visit)?;
             }
             other => {
                 anyhow::bail!(
@@ -220,6 +258,21 @@ mod tests {
         (dir, hash, repo_path)
     }
 
+    #[test]
+    fn legacy_index_rewrites_the_identical_plain_tree() {
+        let dir = TempDir::new().unwrap();
+        let repo = crate::repository::init_at(dir.path()).unwrap();
+        let hash = crate::objects::publish(&repo, "blobs", b"legacy").unwrap();
+        let index = format!(r#"{{"entries":{{"script":{{"blob_hash":"{hash}"}}}}}}"#);
+        fs::write(repo.join("index"), index).unwrap();
+        let tree = format!(
+            r#"{{"entries":[{{"name":"script","object_hash":"{hash}","object_type":"blob"}}]}}"#
+        );
+        let id = crate::objects::publish(&repo, "trees", tree.as_bytes()).unwrap();
+        assert_eq!(write_tree(&repo).unwrap(), id);
+        assert!(!load_tree_entries(&repo, &id).unwrap()["script"].executable);
+    }
+
     // ------------------------------------------------------------------
     // AUDIT finding 2: a hostile tree entry name must be rejected inside
     // load_tree_files, before checkout/merge can join it onto the repo root.
@@ -229,6 +282,7 @@ mod tests {
     fn load_tree_files_rejects_parent_traversal_entry_name() {
         let tree = Tree {
             entries: vec![TreeEntry {
+                executable: false,
                 name: "../pwned.txt".to_string(),
                 object_hash: "b".repeat(64),
                 object_type: "blob".to_string(),
@@ -250,6 +304,7 @@ mod tests {
     fn load_tree_files_rejects_separator_entry_name() {
         let tree = Tree {
             entries: vec![TreeEntry {
+                executable: false,
                 name: "weird\\name".to_string(),
                 object_hash: "b".repeat(64),
                 object_type: "blob".to_string(),

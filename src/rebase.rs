@@ -12,24 +12,30 @@ use crate::codegraph;
 use crate::commit::{CommitMetadata, get_commit, get_commit_details};
 use crate::index::Index;
 use crate::merge::{
-    MergeConflict, MergeConflictKind, MergeState, find_common_ancestor, is_ancestor,
+    MergeConflict, MergeConflictKind, MergePlan, MergeState, find_common_ancestor, is_ancestor,
     is_merge_in_progress,
 };
 use crate::objects;
 use crate::path_check::{safe_join, validate_object_hash};
+use crate::repository::{Files, snapshot};
 use crate::state::lock::{Mutation, begin};
 use crate::state::revision::resolve_revision;
 use crate::state::transaction::Transaction;
 #[cfg(test)]
 use crate::state::worktree::restore_working_tree;
 use crate::state::worktree::{check_destinations, read_blob};
-use crate::tree::{load_tree_files, write_tree};
+use crate::tree::load_tree_entries;
+#[cfg(test)]
+use crate::tree::write_tree;
 
-const MAX_LCS_CELLS: usize = 250_000;
 const REBASE_STATE_FILE: &str = "REBASE_STATE";
+pub(crate) mod interactive;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct RebaseOptions {
+    pub rebase_merges: bool,
+    pub autostash: bool,
+    pub interactive: bool,
     pub upstream: Option<String>,
     pub onto: Option<String>,
     pub continue_rebase: bool,
@@ -41,6 +47,16 @@ pub struct RebaseOptions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RebaseState {
+    /// New conflicts between rewritten parents use the rewritten second
+    /// parent as "theirs", not the historical merge resolution.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    side_paths: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub(crate) rewritten: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    autostash: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    edits: BTreeMap<String, interactive::Edit>,
     pub orig_branch_ref: String,
     pub orig_head: String,
     pub onto: String,
@@ -81,6 +97,61 @@ struct RebasedStoredCommit {
 }
 
 impl RebaseState {
+    pub(crate) fn incoming(&self, p: &Path) -> Result<Files> {
+        let id = self
+            .current_commit
+            .as_deref()
+            .context("No current commit")?;
+        let mut files = snapshot(p, id)?;
+        if !self.side_paths.is_empty() {
+            let commit = get_commit(p, id)?;
+            let parent = commit.parents.get(1).context("Missing merge parent")?;
+            let side = snapshot(
+                p,
+                self.rewritten
+                    .as_ref()
+                    .and_then(|m| m.get(parent))
+                    .unwrap_or(parent),
+            )?;
+            for path in &self.side_paths {
+                if let Some(entry) = side.get(path) {
+                    files.insert(path.clone(), entry.clone());
+                } else {
+                    files.remove(path);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    fn record(&mut self, id: &str) {
+        self.side_paths.clear();
+        if let Some(map) = &mut self.rewritten {
+            map.insert(id.to_owned(), self.current_head.clone());
+        }
+    }
+
+    fn parents(&self, commit: &crate::commit::Commit) -> Vec<String> {
+        let Some(map) = &self.rewritten else {
+            return vec![self.current_head.clone()];
+        };
+        let mut parents = vec![
+            commit
+                .parents
+                .first()
+                .and_then(|p| map.get(p))
+                .unwrap_or(&self.onto)
+                .clone(),
+        ];
+        for parent in commit.parents.iter().skip(1) {
+            let mapped = map.get(parent).unwrap_or(parent);
+            if !parents.contains(mapped) {
+                parents.push(mapped.clone());
+            }
+        }
+        parents
+    }
+
     pub fn load(repo_path: &Path) -> Result<Option<Self>> {
         let path = safe_join(repo_path, REBASE_STATE_FILE)?;
         if !path.try_exists()? {
@@ -98,6 +169,7 @@ impl RebaseState {
             .into_iter()
             .chain(&state.remaining)
             .chain(&state.current_commit)
+            .chain(state.rewritten.iter().flat_map(|m| m.values()))
         {
             validate_object_hash(hash)?;
         }
@@ -128,12 +200,12 @@ pub fn run_rebase(repo_path: &Path, options: &RebaseOptions) -> Result<()> {
             );
         }
         if options.abort {
-            return rebase_abort(repo_path);
+            return rebase_abort(repo_path, options.json);
         }
         if options.skip {
-            return rebase_skip(repo_path);
+            return rebase_skip(repo_path, options.json);
         }
-        return rebase_continue(repo_path);
+        return rebase_continue(repo_path, options.json);
     }
 
     if is_rebase_in_progress(repo_path) {
@@ -153,7 +225,7 @@ pub fn run_rebase(repo_path: &Path, options: &RebaseOptions) -> Result<()> {
     let upstream_input = match &options.upstream {
         Some(u) => u.clone(),
         None => {
-            if !io::stdin().is_terminal() {
+            if options.json || !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 bail!("Missing <UPSTREAM>. Usage: rusty rebase <UPSTREAM> [--onto <NEWBASE>]");
             }
             match prompt_for_upstream(repo_path)? {
@@ -163,7 +235,8 @@ pub fn run_rebase(repo_path: &Path, options: &RebaseOptions) -> Result<()> {
         }
     };
 
-    rebase_start(repo_path, &upstream_input, options)
+    let lock = begin(repo_path, Mutation::Normal)?;
+    start_locked(repo_path, &upstream_input, options, &lock)
 }
 
 fn prompt_for_upstream(repo_path: &Path) -> Result<Option<String>> {
@@ -175,9 +248,9 @@ fn prompt_for_upstream(repo_path: &Path) -> Result<Option<String>> {
     if heads_dir.is_dir() {
         collect_ref_names(&heads_dir, &heads_dir, "", &mut branches)?;
     }
-    let remotes_dir = safe_join(repo_path, "refs/remotes/origin")?;
+    let remotes_dir = safe_join(repo_path, "refs/remotes")?;
     if remotes_dir.is_dir() {
-        collect_ref_names(&remotes_dir, &remotes_dir, "origin/", &mut branches)?;
+        collect_ref_names(&remotes_dir, &remotes_dir, "", &mut branches)?;
     }
     branches.sort();
 
@@ -238,9 +311,12 @@ fn collect_ref_names(
     Ok(())
 }
 
-fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) -> Result<()> {
-    let _lock = begin(repo_path, Mutation::Normal)?;
-
+pub(crate) fn start_locked(
+    repo_path: &Path,
+    upstream_spec: &str,
+    options: &RebaseOptions,
+    _lock: &crate::state::lock::RepoLock,
+) -> Result<()> {
     let branch_ref = read_attached_branch_ref(repo_path)?;
     crate::state::refs::validate_branch_ref(&branch_ref)?;
     let branch_name = branch_ref
@@ -272,8 +348,16 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
         );
     }
 
-    if options.onto.is_none() && is_ancestor(repo_path, &upstream_hash, &orig_head)? {
-        if options.json {
+    if !options.interactive
+        && options.onto.is_none()
+        && is_ancestor(repo_path, &upstream_hash, &orig_head)?
+    {
+        if options.json && !options.dry_run {
+            println!(
+                "{}",
+                serde_json::json!({"mode":"up_to_date","branch":branch_name,"head":orig_head})
+            );
+        } else if options.json {
             let preview = RebasePlanPreview {
                 branch: branch_name.to_string(),
                 orig_head,
@@ -291,13 +375,15 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
     let can_fast_forward =
         options.onto.is_none() && is_ancestor(repo_path, &orig_head, &upstream_hash)?;
 
-    let commits_to_replay = if can_fast_forward {
+    let mut commits_to_replay = if can_fast_forward {
         Vec::new()
+    } else if options.rebase_merges {
+        crate::cherry_pick::range(repo_path, &upstream_hash, &orig_head)?
     } else {
         collect_replay_commits(repo_path, &orig_head, &upstream_hash)?
     };
 
-    if options.dry_run || options.json {
+    if options.dry_run {
         let mut plan_commits = Vec::with_capacity(commits_to_replay.len());
         for hash in &commits_to_replay {
             let (c, meta) = get_commit_details(repo_path, hash)?;
@@ -330,42 +416,89 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
         return Ok(());
     }
 
-    ensure_clean_working_tree_and_index(repo_path, &orig_head)?;
+    if !options.autostash {
+        ensure_clean_working_tree_and_index(repo_path, &orig_head)?;
+    }
 
     if can_fast_forward {
         let target_commit = get_commit(repo_path, &onto_hash)?;
-        let target_files = load_tree_files(repo_path, &target_commit.tree)?;
-        check_destinations(repo_path, target_files.keys())?;
+        let target_files = load_tree_entries(repo_path, &target_commit.tree)?;
         let mut tx = Transaction::new(repo_path, "rebase fast-forward");
-        tx.tree(&target_files)?;
+        let stash = crate::stash::checkout_with_autostash(
+            repo_path,
+            &orig_head,
+            &target_files,
+            options.autostash,
+            &mut tx,
+        )?;
         tx.metadata(&branch_ref, &onto_hash);
         tx.commit()?;
+        crate::stash::restore_auto(repo_path, stash.as_deref())?;
 
         let kg_config = codegraph::requested_config(repo_path);
         codegraph::on_rebase(repo_path, &onto_hash, &kg_config)?;
 
-        println!(
-            "Fast-forwarded '{}' to {}.",
-            branch_name,
-            short_hash(&onto_hash)
-        );
+        if options.json {
+            println!(
+                "{}",
+                serde_json::json!({"mode":"fast_forward","branch":branch_name,"head":onto_hash,"orig_head":orig_head})
+            );
+        } else {
+            println!(
+                "Fast-forwarded '{}' to {}.",
+                branch_name,
+                short_hash(&onto_hash)
+            );
+        }
         return Ok(());
     }
 
     if commits_to_replay.is_empty() {
-        println!("Current branch '{}' is up to date.", branch_name);
+        if options.json {
+            println!(
+                "{}",
+                serde_json::json!({"mode":"up_to_date","branch":branch_name,"head":orig_head})
+            );
+        } else {
+            println!("Current branch '{}' is up to date.", branch_name);
+        }
         return Ok(());
     }
 
+    let edits = if options.interactive {
+        let plan = interactive::plan(repo_path, &mut commits_to_replay)?;
+        // Editors run outside our control. Check disk again before checkout.
+        if !options.autostash {
+            ensure_clean_working_tree_and_index(repo_path, &orig_head)?;
+        }
+        anyhow::ensure!(
+            read_attached_branch_ref(repo_path)? == branch_ref
+                && crate::repository::resolve(repo_path, "HEAD")? == orig_head,
+            "HEAD changed while editing the plan"
+        );
+        plan
+    } else {
+        BTreeMap::new()
+    };
+
     // Checkout onto base (detached HEAD) before replaying commits.
     let onto_commit = get_commit(repo_path, &onto_hash)?;
-    let onto_files = load_tree_files(repo_path, &onto_commit.tree)?;
-    check_destinations(repo_path, onto_files.keys())?;
+    let onto_files = load_tree_entries(repo_path, &onto_commit.tree)?;
     let mut tx = Transaction::new(repo_path, "rebase start");
-    tx.tree(&onto_files)?;
+    let autostash = crate::stash::checkout_with_autostash(
+        repo_path,
+        &orig_head,
+        &onto_files,
+        options.autostash,
+        &mut tx,
+    )?;
     tx.metadata("HEAD", format!("{onto_hash}\n"));
 
     let state = RebaseState {
+        side_paths: Default::default(),
+        autostash,
+        rewritten: options.rebase_merges.then(BTreeMap::new),
+        edits,
         orig_branch_ref: branch_ref,
         orig_head,
         onto: onto_hash.clone(),
@@ -379,10 +512,10 @@ fn rebase_start(repo_path: &Path, upstream_spec: &str, options: &RebaseOptions) 
     tx.json(REBASE_STATE_FILE, &state)?;
     tx.commit()?;
 
-    drive_rebase_loop(repo_path, state)
+    drive_rebase_loop(repo_path, state, options.json)
 }
 
-fn rebase_continue(repo_path: &Path) -> Result<()> {
+fn rebase_continue(repo_path: &Path, json: bool) -> Result<()> {
     let _lock = begin(repo_path, Mutation::Rebase)?;
     let mut tx = Transaction::new(repo_path, "rebase continue");
 
@@ -393,6 +526,10 @@ fn rebase_continue(repo_path: &Path) -> Result<()> {
         merge_state.as_ref().map(|s| &s.merge_head) == state.current_commit.as_ref(),
         "Inconsistent rebase conflict state"
     );
+    let index = Index::load(repo_path)?;
+    if let Some(merge) = &merge_state {
+        merge.validate_resolution(repo_path, &index)?;
+    }
     if merge_state.is_some_and(|s| s.has_unresolved_conflicts()) {
         bail!(
             "Unresolved conflicts remain. Resolve them and run 'rusty add <files>' \
@@ -400,45 +537,27 @@ fn rebase_continue(repo_path: &Path) -> Result<()> {
         );
     }
 
-    // Also guard against leftover conflict markers in previously conflicted paths.
-    let repo_root = repo_path
-        .parent()
-        .context("Invalid repository path")?
-        .canonicalize()?;
-    for conflict in &state.conflicts {
-        let full_path = safe_join(&repo_root, &conflict.path)?;
-        if full_path.is_file()
-            && let Ok(text) = fs::read_to_string(&full_path)
-            && text.lines().any(|line| line.starts_with("<<<<<<< "))
-        {
-            bail!(
-                "Conflict markers still present in '{}'. Resolve them and stage with 'rusty add'.",
-                conflict.path
-            );
-        }
-    }
-
     if let Some(commit_hash) = state.current_commit.take() {
         let (orig_commit, orig_meta) = get_commit_details(repo_path, &commit_hash)?;
-        let new_tree = write_tree(repo_path)?;
+        let new_tree = crate::tree::write_index_tree(repo_path, &index)?;
         let head_commit = get_commit(repo_path, &state.current_head)?;
 
-        if new_tree == head_commit.tree {
-            println!(
+        if new_tree == head_commit.tree && state.parents(&orig_commit).len() == 1 {
+            eprintln!(
                 "  skipping empty commit {} ({})",
                 short_hash(&commit_hash),
                 first_line(&orig_commit.message)
             );
             state.skipped_commits += 1;
         } else {
-            let new_hash = write_rebased_commit(
+            let new_hash = state.replay_commit(
                 repo_path,
                 &new_tree,
+                &commit_hash,
                 &orig_commit.message,
-                &state.current_head,
                 &orig_meta,
             )?;
-            println!(
+            eprintln!(
                 "  replayed {} -> {} ({})",
                 short_hash(&commit_hash),
                 short_hash(&new_hash),
@@ -448,6 +567,7 @@ fn rebase_continue(repo_path: &Path) -> Result<()> {
             state.replayed_commits += 1;
             tx.metadata("HEAD", format!("{}\n", state.current_head));
         }
+        state.record(&commit_hash);
     }
 
     state.conflicts.clear();
@@ -455,51 +575,69 @@ fn rebase_continue(repo_path: &Path) -> Result<()> {
     tx.json(REBASE_STATE_FILE, &state)?;
     tx.commit()?;
 
-    drive_rebase_loop(repo_path, state)
+    drive_rebase_loop(repo_path, state, json)
 }
 
-fn rebase_skip(repo_path: &Path) -> Result<()> {
+fn rebase_skip(repo_path: &Path, json: bool) -> Result<()> {
     let _lock = begin(repo_path, Mutation::Rebase)?;
 
     let mut state = RebaseState::load(repo_path)?.context("No rebase in progress.")?;
 
     let skipped = state
         .current_commit
-        .take()
+        .clone()
         .context("No active conflicting commit to skip")?;
-
-    let head_commit = get_commit(repo_path, &state.current_head)?;
-    let head_files = load_tree_files(repo_path, &head_commit.tree)?;
-    check_destinations(repo_path, head_files.keys())?;
     let mut tx = Transaction::new(repo_path, "rebase skip");
-    tx.tree(&head_files)?;
+    restore_rebase(repo_path, &state, &state.current_head, &mut tx)?;
 
+    state.current_commit = None;
+    state.record(&skipped);
     state.conflicts.clear();
     state.skipped_commits += 1;
     tx.remove("MERGE_STATE");
     tx.json(REBASE_STATE_FILE, &state)?;
     tx.commit()?;
 
-    println!("Skipped commit {}.", short_hash(&skipped));
+    eprintln!("Skipped commit {}.", short_hash(&skipped));
 
-    drive_rebase_loop(repo_path, state)
+    drive_rebase_loop(repo_path, state, json)
 }
 
-fn rebase_abort(repo_path: &Path) -> Result<()> {
+/// A stopped replay can be between commits (e.g. a destination was blocked)
+/// or have a provisional tree on top of its last completed commit.
+fn restore_rebase(
+    repo: &Path,
+    state: &RebaseState,
+    target: &str,
+    tx: &mut Transaction<'_>,
+) -> Result<()> {
+    let merge = MergeState::load(repo)?;
+    anyhow::ensure!(
+        merge.as_ref().map(|m| &m.merge_head) == state.current_commit.as_ref(),
+        "Inconsistent rebase conflict state"
+    );
+    let current = snapshot(repo, &state.current_head)?;
+    let target = snapshot(repo, target)?;
+    if let Some(id) = &state.current_commit {
+        let (plan, _) = plan_cherry_pick(repo, &current, state, id, &get_commit(repo, id)?)?;
+        tx.restore_operation(&plan.files, &plan.markers, &target)
+    } else {
+        tx.restore_operation(&current, &BTreeMap::new(), &target)
+    }
+}
+
+fn rebase_abort(repo_path: &Path, json: bool) -> Result<()> {
     let _lock = begin(repo_path, Mutation::Rebase)?;
 
     let state = RebaseState::load(repo_path)?.context("No rebase in progress.")?;
 
-    let orig_commit = get_commit(repo_path, &state.orig_head)?;
-    let orig_files = load_tree_files(repo_path, &orig_commit.tree)?;
-
-    check_destinations(repo_path, orig_files.keys())?;
     let mut tx = Transaction::new(repo_path, "rebase abort");
-    tx.tree(&orig_files)?;
+    restore_rebase(repo_path, &state, &state.orig_head, &mut tx)?;
     tx.metadata("HEAD", format!("ref: {}\n", state.orig_branch_ref));
     tx.remove("MERGE_STATE");
     tx.remove(REBASE_STATE_FILE);
     tx.commit()?;
+    crate::stash::restore_auto(repo_path, state.autostash.as_deref())?;
 
     let kg_config = codegraph::requested_config(repo_path);
     codegraph::on_rebase(repo_path, &state.orig_head, &kg_config)?;
@@ -508,61 +646,67 @@ fn rebase_abort(repo_path: &Path) -> Result<()> {
         .orig_branch_ref
         .strip_prefix("refs/heads/")
         .unwrap_or(&state.orig_branch_ref);
-    println!(
-        "Rebase aborted. Restored '{}' to {}.",
-        branch_name,
-        short_hash(&state.orig_head)
-    );
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"mode":"aborted","branch":branch_name,"head":state.orig_head})
+        );
+    } else {
+        println!(
+            "Rebase aborted. Restored '{}' to {}.",
+            branch_name,
+            short_hash(&state.orig_head)
+        );
+    }
     Ok(())
 }
 
-fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
+fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState, json: bool) -> Result<()> {
     while !state.remaining.is_empty() {
         // A stopped replay can be resumed after the index or disk changed.
         ensure_clean_working_tree_and_index(repo_path, &state.current_head)?;
-        let commit_hash = state.remaining.remove(0);
+        let commit_hash = state.remaining[0].clone();
         let (orig_commit, orig_meta) = get_commit_details(repo_path, &commit_hash)?;
-        let parent_files = match orig_commit.parents.first() {
-            Some(p) => {
-                let p_commit = get_commit(repo_path, p)?;
-                load_tree_files(repo_path, &p_commit.tree)?
-            }
-            None => BTreeMap::new(),
-        };
-        let theirs_files = load_tree_files(repo_path, &orig_commit.tree)?;
-
+        let parents = state.parents(&orig_commit);
+        // A sibling branch must start at its own rewritten parent. Persist
+        // the switch separately so a blocked replay can resume or abort.
+        if state.current_head != parents[0] {
+            let target = snapshot(repo_path, &parents[0])?;
+            check_destinations(repo_path, target.keys())?;
+            let mut tx = Transaction::new(repo_path, "rebase switch parent");
+            tx.tree(&target)?;
+            state.current_head = parents[0].clone();
+            tx.metadata("HEAD", format!("{}\n", state.current_head));
+            tx.json(REBASE_STATE_FILE, &state)?;
+            tx.commit()?;
+        }
+        state.remaining.remove(0);
         let head_commit = get_commit(repo_path, &state.current_head)?;
-        let ours_files = load_tree_files(repo_path, &head_commit.tree)?;
+        let ours_files = load_tree_entries(repo_path, &head_commit.tree)?;
 
         let mut tx = Transaction::new(repo_path, "rebase replay");
-        let outcome = plan_cherry_pick(
-            repo_path,
-            &mut tx,
-            &parent_files,
-            &ours_files,
-            &theirs_files,
-            short_hash(&state.current_head),
-            short_hash(&commit_hash),
-        )?;
+        let (plan, side_paths) =
+            plan_cherry_pick(repo_path, &ours_files, &state, &commit_hash, &orig_commit)?;
+        let (index, outcome) = plan.apply(repo_path, &mut tx, commit_hash.clone())?;
 
         if outcome.conflicts.is_empty() {
-            let new_tree = crate::tree::write_index_tree(repo_path, &outcome.index)?;
-            if new_tree == head_commit.tree {
-                println!(
+            let new_tree = crate::tree::write_index_tree(repo_path, &index)?;
+            if new_tree == head_commit.tree && parents.len() == 1 {
+                eprintln!(
                     "  skipping already-applied commit {} ({})",
                     short_hash(&commit_hash),
                     first_line(&orig_commit.message)
                 );
                 state.skipped_commits += 1;
             } else {
-                let new_hash = write_rebased_commit(
+                let new_hash = state.replay_commit(
                     repo_path,
                     &new_tree,
+                    &commit_hash,
                     &orig_commit.message,
-                    &state.current_head,
                     &orig_meta,
                 )?;
-                println!(
+                eprintln!(
                     "  replayed {} -> {} ({})",
                     short_hash(&commit_hash),
                     short_hash(&new_hash),
@@ -572,34 +716,39 @@ fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
                 state.replayed_commits += 1;
                 tx.metadata("HEAD", format!("{}\n", state.current_head));
             }
+            state.record(&commit_hash);
             tx.json(REBASE_STATE_FILE, &state)?;
             tx.commit()?;
         } else {
-            let merge_state = MergeState {
-                merge_head: commit_hash.clone(),
-                conflicts: outcome.conflicts.clone(),
-            };
-            tx.json("MERGE_STATE", &merge_state)?;
+            tx.json("MERGE_STATE", &outcome)?;
 
             state.current_commit = Some(commit_hash.clone());
-            state.conflicts = outcome.conflicts.clone();
+            state.side_paths = side_paths;
+            state.conflicts = outcome.conflicts;
             tx.json(REBASE_STATE_FILE, &state)?;
             tx.commit()?;
 
-            println!(
-                "\nRebase stopped at {} ({}) due to {} conflict(s):",
-                short_hash(&commit_hash),
-                first_line(&orig_commit.message),
-                outcome.conflicts.len()
-            );
-            for conflict in &outcome.conflicts {
-                println!("  CONFLICT ({}): {}", conflict.kind, conflict.path);
-            }
-            println!(
-                "\nResolve conflicts, run 'rusty add <files>', then 'rusty rebase --continue'\n\
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"mode":"conflict","head":state.current_head,"commit":commit_hash,"conflicts":state.conflicts,"remaining":state.remaining.len()})
+                );
+            } else {
+                println!(
+                    "\nRebase stopped at {} ({}) due to {} conflict(s):",
+                    short_hash(&commit_hash),
+                    first_line(&orig_commit.message),
+                    state.conflicts.len()
+                );
+                for conflict in &state.conflicts {
+                    println!("  CONFLICT ({}): {}", conflict.kind, conflict.path);
+                }
+                println!(
+                    "\nResolve conflicts, run 'rusty add <files>', then 'rusty rebase --continue'\n\
                  (or 'rusty rebase --skip' / 'rusty rebase --abort')."
-            );
-            return Ok(());
+                );
+            }
+            bail!("Rebase paused with conflicts");
         }
     }
 
@@ -610,6 +759,7 @@ fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
     tx.remove("MERGE_STATE");
     tx.remove(REBASE_STATE_FILE);
     tx.commit()?;
+    crate::stash::restore_auto(repo_path, state.autostash.as_deref())?;
 
     let kg_config = codegraph::requested_config(repo_path);
     codegraph::on_rebase(repo_path, &state.current_head, &kg_config)?;
@@ -618,31 +768,102 @@ fn drive_rebase_loop(repo_path: &Path, mut state: RebaseState) -> Result<()> {
         .orig_branch_ref
         .strip_prefix("refs/heads/")
         .unwrap_or(&state.orig_branch_ref);
-    println!(
-        "\nSuccessfully rebased '{}' onto {} ({} replayed, {} skipped).",
-        branch_name,
-        short_hash(&state.onto),
-        state.replayed_commits,
-        state.skipped_commits
-    );
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"mode":"completed","branch":branch_name,"head":state.current_head,"onto":state.onto,"replayed":state.replayed_commits,"skipped":state.skipped_commits})
+        );
+    } else {
+        println!(
+            "\nSuccessfully rebased '{}' onto {} ({} replayed, {} skipped).",
+            branch_name,
+            short_hash(&state.onto),
+            state.replayed_commits,
+            state.skipped_commits
+        );
+    }
 
     Ok(())
 }
 
-struct CherryPickOutcome {
-    conflicts: Vec<MergeConflict>,
-    index: Index,
-}
-
 fn plan_cherry_pick(
     repo_path: &Path,
-    tx: &mut Transaction<'_>,
-    base: &BTreeMap<String, String>,
-    ours: &BTreeMap<String, String>,
-    theirs: &BTreeMap<String, String>,
-    ours_label: &str,
-    theirs_label: &str,
-) -> Result<CherryPickOutcome> {
+    ours: &Files,
+    state: &RebaseState,
+    id: &str,
+    commit: &crate::commit::Commit,
+) -> Result<(MergePlan, std::collections::BTreeSet<String>)> {
+    let mut side_paths = std::collections::BTreeSet::new();
+    let base = crate::cherry_pick::parent_files(repo_path, commit)?;
+    let theirs = load_tree_entries(repo_path, &commit.tree)?;
+    let head = &state.current_head;
+    if let [first, second] = commit.parents.as_slice()
+        && let Some(map) = &state.rewritten
+    {
+        // Recreate both automatic merges. The difference between the old
+        // automatic result and the recorded tree is the author's manual edit.
+        let merge = |left: &str, right: &str, files: &Files| -> Result<MergePlan> {
+            let ancestor =
+                find_common_ancestor(repo_path, left, right)?.context("Unrelated merge parents")?;
+            reconcile(
+                repo_path,
+                &snapshot(repo_path, &ancestor)?,
+                files,
+                &snapshot(repo_path, right)?,
+                left,
+                right,
+            )
+        };
+        let mut old = merge(first, second, &base)?;
+        let new = merge(head, map.get(second).unwrap_or(second), ours)?;
+        // For a previously conflicted path, replay the recorded resolution
+        // relative to the first parent instead of reintroducing old markers.
+        let mut automatic = new.files;
+        let prior: HashSet<_> = old.conflicts.into_iter().map(|c| c.path).collect();
+        for path in &prior {
+            for (files, source) in [(&mut old.files, &base), (&mut automatic, ours)] {
+                if let Some(entry) = source.get(path) {
+                    files.insert(path.clone(), entry.clone());
+                } else {
+                    files.remove(path);
+                }
+            }
+        }
+        let mut plan = reconcile(repo_path, &old.files, &automatic, &theirs, head, id)?;
+        // Preserve newly conflicting hunks without discarding independent
+        // files added by the original merge commit itself.
+        for conflict in new
+            .conflicts
+            .into_iter()
+            .filter(|c| !prior.contains(&c.path))
+        {
+            let path = &conflict.path;
+            side_paths.insert(path.clone());
+            plan.conflicts.retain(|c| c.path != *path);
+            plan.files.insert(path.clone(), automatic[path].clone());
+            if let Some(bytes) = new.markers.get(path) {
+                plan.markers.insert(path.clone(), bytes.clone());
+            } else {
+                plan.markers.remove(path);
+            }
+            plan.conflicts.push(conflict);
+        }
+        return Ok((plan, side_paths));
+    }
+    Ok((
+        reconcile(repo_path, &base, ours, &theirs, head, id)?,
+        side_paths,
+    ))
+}
+
+fn reconcile(
+    repo_path: &Path,
+    base: &Files,
+    ours: &Files,
+    theirs: &Files,
+    head: &str,
+    id: &str,
+) -> Result<MergePlan> {
     let mut all_paths: Vec<String> = base
         .keys()
         .chain(ours.keys())
@@ -654,8 +875,7 @@ fn plan_cherry_pick(
 
     let mut final_clean_files = BTreeMap::new();
     let mut conflicts = Vec::new();
-    let mut conflict_disk_writes: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut conflict_index_entries: Vec<(String, String)> = Vec::new();
+    let mut markers = BTreeMap::new();
 
     for path in all_paths {
         let base_h = base.get(&path);
@@ -687,21 +907,33 @@ fn plan_cherry_pick(
             (Some(_), None, Some(t)) => {
                 // Track the incoming file provisionally so skip and abort can
                 // restore the previous tree. MERGE_STATE still blocks continue.
-                conflict_index_entries.push((path.clone(), t.clone()));
+                final_clean_files.insert(path.clone(), t.clone());
                 conflicts.push(MergeConflict {
                     path,
                     kind: MergeConflictKind::DeleteModify,
                 });
             }
             (b, Some(o), Some(t)) => {
+                if let Some(base) = b
+                    && let Some(entry) = o.merge_independent(base, t)
+                {
+                    final_clean_files.insert(path, entry);
+                    continue;
+                }
                 let base_bytes = match b {
-                    Some(bh) => read_blob(repo_path, bh)?,
+                    Some(bh) => read_blob(repo_path, &bh.blob_hash)?,
                     None => Vec::new(),
                 };
-                let ours_bytes = read_blob(repo_path, o)?;
-                let theirs_bytes = read_blob(repo_path, t)?;
+                let ours_bytes = read_blob(repo_path, &o.blob_hash)?;
+                let theirs_bytes = read_blob(repo_path, &t.blob_hash)?;
 
-                if is_binary(&base_bytes) || is_binary(&ours_bytes) || is_binary(&theirs_bytes) {
+                let Some((merged_text, has_conflict)) = crate::merge::text::merge(
+                    &base_bytes,
+                    &ours_bytes,
+                    &theirs_bytes,
+                    short_hash(head),
+                    short_hash(id),
+                ) else {
                     final_clean_files.insert(path.clone(), o.clone());
                     let kind = if b.is_some() {
                         MergeConflictKind::BothModified
@@ -710,23 +942,11 @@ fn plan_cherry_pick(
                     };
                     conflicts.push(MergeConflict { path, kind });
                     continue;
-                }
-
-                let base_text = String::from_utf8_lossy(&base_bytes);
-                let ours_text = String::from_utf8_lossy(&ours_bytes);
-                let theirs_text = String::from_utf8_lossy(&theirs_bytes);
-
-                let (merged_text, has_conflict) = merge_three_way_text(
-                    &base_text,
-                    &ours_text,
-                    &theirs_text,
-                    ours_label,
-                    theirs_label,
-                );
+                };
 
                 if has_conflict {
-                    conflict_disk_writes.push((path.clone(), merged_text.into_bytes()));
-                    conflict_index_entries.push((path.clone(), o.clone()));
+                    markers.insert(path.clone(), merged_text.into_bytes());
+                    final_clean_files.insert(path.clone(), o.clone());
                     let kind = if b.is_some() {
                         MergeConflictKind::BothModified
                     } else {
@@ -735,7 +955,13 @@ fn plan_cherry_pick(
                     conflicts.push(MergeConflict { path, kind });
                 } else {
                     let merged_hash = store_blob_bytes(repo_path, merged_text.as_bytes())?;
-                    final_clean_files.insert(path, merged_hash);
+                    final_clean_files.insert(
+                        path,
+                        crate::index::IndexEntry {
+                            blob_hash: merged_hash,
+                            executable: b.map_or(o.executable, |base| o.merge_mode(base, t)),
+                        },
+                    );
                 }
             }
             (None, None, Some(t)) => {
@@ -747,297 +973,11 @@ fn plan_cherry_pick(
         }
     }
 
-    let mut disk_target = final_clean_files;
-    for (p, h) in conflict_index_entries {
-        disk_target.insert(p, h);
-    }
-    // A replay may introduce a path that was absent from both the original
-    // tip and the onto tree. Check before restoring even the clean paths.
-    check_destinations(
-        repo_path,
-        disk_target
-            .keys()
-            .chain(conflict_disk_writes.iter().map(|(path, _)| path)),
-    )?;
-    let index = tx.tree(&disk_target)?;
-
-    for (rel_path, bytes) in conflict_disk_writes {
-        tx.bytes(&rel_path, bytes);
-    }
-
-    Ok(CherryPickOutcome { conflicts, index })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DiffEdit {
-    base_start: usize,
-    base_end: usize,
-    replacement: Vec<String>,
-}
-
-/// Three-way line-level merge using LCS hunks relative to `base`.
-/// Non-overlapping changes merge cleanly; overlapping/conflicting hunks emit
-/// `<<<<<<<` / `=======` / `>>>>>>>` conflict markers.
-fn merge_three_way_text(
-    base: &str,
-    ours: &str,
-    theirs: &str,
-    ours_label: &str,
-    theirs_label: &str,
-) -> (String, bool) {
-    let base_lines = split_lines(base);
-    let ours_lines = split_lines(ours);
-    let theirs_lines = split_lines(theirs);
-
-    let ours_edits = diff_edits(&base_lines, &ours_lines);
-    let theirs_edits = diff_edits(&base_lines, &theirs_lines);
-
-    let mut out: Vec<String> = Vec::new();
-    let mut has_conflict = false;
-    let mut base_pos = 0usize;
-    let (mut i, mut j) = (0usize, 0usize);
-
-    while i < ours_edits.len() || j < theirs_edits.len() {
-        let take_ours_only = match (ours_edits.get(i), theirs_edits.get(j)) {
-            (Some(oe), Some(te)) => {
-                oe.base_end < te.base_start
-                    && !(oe.base_start == te.base_start && oe.base_end == te.base_end)
-            }
-            (Some(_), None) => true,
-            _ => false,
-        };
-        if take_ours_only {
-            let oe = &ours_edits[i];
-            out.extend(base_lines[base_pos..oe.base_start].iter().cloned());
-            out.extend(oe.replacement.iter().cloned());
-            base_pos = oe.base_end;
-            i += 1;
-            continue;
-        }
-
-        let take_theirs_only = match (ours_edits.get(i), theirs_edits.get(j)) {
-            (Some(oe), Some(te)) => {
-                te.base_end < oe.base_start
-                    && !(oe.base_start == te.base_start && oe.base_end == te.base_end)
-            }
-            (None, Some(_)) => true,
-            _ => false,
-        };
-        if take_theirs_only {
-            let te = &theirs_edits[j];
-            out.extend(base_lines[base_pos..te.base_start].iter().cloned());
-            out.extend(te.replacement.iter().cloned());
-            base_pos = te.base_end;
-            j += 1;
-            continue;
-        }
-
-        let mut cluster_start = usize::MAX;
-        let mut cluster_end = 0usize;
-        if let Some(oe) = ours_edits.get(i) {
-            cluster_start = cluster_start.min(oe.base_start);
-            cluster_end = cluster_end.max(oe.base_end);
-        }
-        if let Some(te) = theirs_edits.get(j) {
-            cluster_start = cluster_start.min(te.base_start);
-            cluster_end = cluster_end.max(te.base_end);
-        }
-
-        let i_start = i;
-        let j_start = j;
-        loop {
-            let mut grew = false;
-            while i < ours_edits.len() && edits_overlap(cluster_start, cluster_end, &ours_edits[i])
-            {
-                cluster_start = cluster_start.min(ours_edits[i].base_start);
-                cluster_end = cluster_end.max(ours_edits[i].base_end);
-                i += 1;
-                grew = true;
-            }
-            while j < theirs_edits.len()
-                && edits_overlap(cluster_start, cluster_end, &theirs_edits[j])
-            {
-                cluster_start = cluster_start.min(theirs_edits[j].base_start);
-                cluster_end = cluster_end.max(theirs_edits[j].base_end);
-                j += 1;
-                grew = true;
-            }
-            if !grew {
-                break;
-            }
-        }
-
-        out.extend(base_lines[base_pos..cluster_start].iter().cloned());
-
-        let ours_chunk = render_cluster(
-            &base_lines,
-            cluster_start,
-            cluster_end,
-            &ours_edits[i_start..i],
-        );
-        let theirs_chunk = render_cluster(
-            &base_lines,
-            cluster_start,
-            cluster_end,
-            &theirs_edits[j_start..j],
-        );
-
-        if ours_chunk == theirs_chunk {
-            out.extend(ours_chunk);
-        } else {
-            has_conflict = true;
-            out.push(format!("<<<<<<< {}", ours_label));
-            out.extend(ours_chunk);
-            out.push("=======".to_string());
-            out.extend(theirs_chunk);
-            out.push(format!(">>>>>>> {}", theirs_label));
-        }
-
-        base_pos = cluster_end;
-    }
-
-    out.extend(base_lines[base_pos..].iter().cloned());
-
-    let mut result = out.join("\n");
-    let had_trailing_newline = ours.ends_with('\n') || theirs.ends_with('\n');
-    if had_trailing_newline && (!result.is_empty() || has_conflict) {
-        result.push('\n');
-    }
-
-    (result, has_conflict)
-}
-
-fn edits_overlap(cluster_start: usize, cluster_end: usize, edit: &DiffEdit) -> bool {
-    if cluster_start == cluster_end && edit.base_start == edit.base_end {
-        return cluster_start == edit.base_start;
-    }
-    edit.base_start <= cluster_end && edit.base_end >= cluster_start
-}
-
-fn render_cluster(
-    base_lines: &[String],
-    cluster_start: usize,
-    cluster_end: usize,
-    edits: &[DiffEdit],
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut pos = cluster_start;
-    for edit in edits {
-        if edit.base_start > pos {
-            out.extend(base_lines[pos..edit.base_start].iter().cloned());
-        }
-        out.extend(edit.replacement.iter().cloned());
-        pos = edit.base_end;
-    }
-    if pos < cluster_end {
-        out.extend(base_lines[pos..cluster_end].iter().cloned());
-    }
-    out
-}
-
-fn split_lines(text: &str) -> Vec<String> {
-    text.lines().map(str::to_string).collect()
-}
-
-fn diff_edits(base: &[String], target: &[String]) -> Vec<DiffEdit> {
-    let matches = align_lines(base, target);
-    let mut edits = Vec::new();
-    let (mut b_pos, mut t_pos) = (0usize, 0usize);
-
-    for (mb, mt) in matches {
-        if b_pos < mb || t_pos < mt {
-            edits.push(DiffEdit {
-                base_start: b_pos,
-                base_end: mb,
-                replacement: target[t_pos..mt].to_vec(),
-            });
-        }
-        b_pos = mb + 1;
-        t_pos = mt + 1;
-    }
-
-    if b_pos < base.len() || t_pos < target.len() {
-        edits.push(DiffEdit {
-            base_start: b_pos,
-            base_end: base.len(),
-            replacement: target[t_pos..].to_vec(),
-        });
-    }
-
-    edits
-}
-
-fn align_lines(old_lines: &[String], new_lines: &[String]) -> Vec<(usize, usize)> {
-    let old_len = old_lines.len();
-    let new_len = new_lines.len();
-
-    let mut prefix = 0usize;
-    while prefix < old_len && prefix < new_len && old_lines[prefix] == new_lines[prefix] {
-        prefix += 1;
-    }
-
-    let mut suffix = 0usize;
-    while prefix + suffix < old_len
-        && prefix + suffix < new_len
-        && old_lines[old_len - 1 - suffix] == new_lines[new_len - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
-    let mut matches = Vec::with_capacity(prefix + suffix);
-    for i in 0..prefix {
-        matches.push((i, i));
-    }
-
-    let old_mid_end = old_len - suffix;
-    let new_mid_end = new_len - suffix;
-    let old_mid = &old_lines[prefix..old_mid_end];
-    let new_mid = &new_lines[prefix..new_mid_end];
-
-    if !old_mid.is_empty() && !new_mid.is_empty() {
-        if old_mid.len().saturating_mul(new_mid.len()) <= MAX_LCS_CELLS {
-            let n = old_mid.len();
-            let m = new_mid.len();
-            let mut dp = vec![vec![0usize; m + 1]; n + 1];
-            for i in (0..n).rev() {
-                for j in (0..m).rev() {
-                    dp[i][j] = if old_mid[i] == new_mid[j] {
-                        1 + dp[i + 1][j + 1]
-                    } else {
-                        dp[i + 1][j].max(dp[i][j + 1])
-                    };
-                }
-            }
-
-            let (mut i, mut j) = (0usize, 0usize);
-            while i < n && j < m {
-                if old_mid[i] == new_mid[j] {
-                    matches.push((prefix + i, prefix + j));
-                    i += 1;
-                    j += 1;
-                } else if dp[i + 1][j] >= dp[i][j + 1] {
-                    i += 1;
-                } else {
-                    j += 1;
-                }
-            }
-        } else {
-            let mut old_cursor = 0usize;
-            for (j, new_line) in new_mid.iter().enumerate() {
-                if let Some(rel_i) = old_mid[old_cursor..].iter().position(|l| l == new_line) {
-                    let i = old_cursor + rel_i;
-                    matches.push((prefix + i, prefix + j));
-                    old_cursor = i + 1;
-                }
-            }
-        }
-    }
-
-    for k in 0..suffix {
-        matches.push((old_mid_end + k, new_mid_end + k));
-    }
-
-    matches
+    Ok(MergePlan {
+        files: final_clean_files,
+        conflicts,
+        markers,
+    })
 }
 
 fn collect_replay_commits(
@@ -1081,11 +1021,13 @@ fn write_rebased_commit(
     repo_path: &Path,
     tree_hash: &str,
     message: &str,
-    parent_hash: &str,
+    parents: Vec<String>,
     orig_meta: &CommitMetadata,
 ) -> Result<String> {
     validate_object_hash(tree_hash)?;
-    validate_object_hash(parent_hash)?;
+    for parent in &parents {
+        validate_object_hash(parent)?;
+    }
 
     let timestamp = orig_meta.timestamp.or_else(|| {
         SystemTime::now()
@@ -1097,7 +1039,7 @@ fn write_rebased_commit(
     let stored = RebasedStoredCommit {
         tree: tree_hash.to_string(),
         message: message.to_string(),
-        parents: vec![parent_hash.to_string()],
+        parents,
         author: orig_meta.author.clone(),
         timestamp,
     };
@@ -1137,15 +1079,10 @@ fn read_attached_branch_ref(repo_path: &Path) -> Result<String> {
 fn ensure_clean_working_tree_and_index(repo_path: &Path, current_hash: &str) -> Result<()> {
     let index = Index::load(repo_path)?;
     let current_commit = get_commit(repo_path, current_hash)?;
-    let head_files = load_tree_files(repo_path, &current_commit.tree)?;
+    let head_files = load_tree_entries(repo_path, &current_commit.tree)?;
 
-    if index.entries.len() != head_files.len() {
+    if index.entries != head_files {
         bail!("Cannot rebase: you have staged changes. Commit or reset them first.");
-    }
-    for (path, entry) in &index.entries {
-        if head_files.get(path) != Some(&entry.blob_hash) {
-            bail!("Cannot rebase: you have staged changes. Commit or reset them first.");
-        }
     }
 
     let repo_root = repo_path
@@ -1153,7 +1090,7 @@ fn ensure_clean_working_tree_and_index(repo_path: &Path, current_hash: &str) -> 
         .context("Invalid repository path")?
         .canonicalize()?;
 
-    for (path, expected_hash) in &head_files {
+    for (path, entry) in &head_files {
         let full_path = safe_join(&repo_root, path)?;
         if !full_path.exists() {
             bail!(
@@ -1164,8 +1101,7 @@ fn ensure_clean_working_tree_and_index(repo_path: &Path, current_hash: &str) -> 
         if !full_path.is_file() {
             bail!("Cannot rebase: '{}' is not a regular file.", path);
         }
-        let actual_hash = objects::hash_file(&full_path)?;
-        if &actual_hash != expected_hash {
+        if !entry.matches_disk(&full_path)? {
             bail!(
                 "Cannot rebase: '{}' has uncommitted changes. Commit or restore it first.",
                 path
@@ -1189,10 +1125,6 @@ fn print_dry_run_preview(preview: &RebasePlanPreview) {
             println!("    pick {}  {} ({})", c.short_commit, c.message, c.author);
         }
     }
-}
-
-fn is_binary(data: &[u8]) -> bool {
-    data.iter().take(8000).any(|&b| b == 0) || std::str::from_utf8(data).is_err()
 }
 
 fn first_line(text: &str) -> &str {
@@ -1285,7 +1217,7 @@ mod tests {
             .trim()
             .to_string();
         let commit = get_commit(repo_path, &target_hash).unwrap();
-        let files = load_tree_files(repo_path, &commit.tree).unwrap();
+        let files = crate::tree::load_tree_files(repo_path, &commit.tree).unwrap();
         restore_working_tree(repo_path, &files).unwrap();
         rebuild_and_save_index(repo_path, &files).unwrap();
         fs::write(
@@ -1297,6 +1229,9 @@ mod tests {
 
     fn opts_for(upstream: &str) -> RebaseOptions {
         RebaseOptions {
+            rebase_merges: false,
+            autostash: false,
+            interactive: false,
             upstream: Some(upstream.to_string()),
             onto: None,
             continue_rebase: false,
@@ -1559,7 +1494,7 @@ mod tests {
             Some(300),
         );
 
-        run_rebase(&repo_path, &opts_for("main")).unwrap();
+        run_rebase(&repo_path, &opts_for("main")).unwrap_err();
         assert!(is_rebase_in_progress(&repo_path));
 
         let disk = fs::read_to_string(root.join("c.txt")).unwrap();
@@ -1568,6 +1503,9 @@ mod tests {
         assert!(disk.contains("b-feat"));
 
         let cont_opts = RebaseOptions {
+            rebase_merges: false,
+            autostash: false,
+            interactive: false,
             upstream: None,
             onto: None,
             continue_rebase: true,
@@ -1640,10 +1578,13 @@ mod tests {
             Some(400),
         );
 
-        run_rebase(&repo_path, &opts_for("main")).unwrap();
+        run_rebase(&repo_path, &opts_for("main")).unwrap_err();
         assert!(is_rebase_in_progress(&repo_path));
 
         let skip_opts = RebaseOptions {
+            rebase_merges: false,
+            autostash: false,
+            interactive: false,
             upstream: None,
             onto: None,
             continue_rebase: false,
@@ -1702,10 +1643,13 @@ mod tests {
             Some(300),
         );
 
-        run_rebase(&repo_path, &opts_for("main")).unwrap();
+        run_rebase(&repo_path, &opts_for("main")).unwrap_err();
         assert!(is_rebase_in_progress(&repo_path));
 
         let abort_opts = RebaseOptions {
+            rebase_merges: false,
+            autostash: false,
+            interactive: false,
             upstream: None,
             onto: None,
             continue_rebase: false,
@@ -1886,7 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn rebase_dry_run_and_json_do_not_mutate_repo() {
+    fn rebase_dry_run_is_read_only_in_both_formats() {
         let (_dir, root, repo_path) = setup_repo();
         let c0 = commit_on_current_branch(
             &repo_path,
@@ -1923,7 +1867,7 @@ mod tests {
         dry.dry_run = true;
         run_rebase(&repo_path, &dry).unwrap();
 
-        let mut json_opts = opts_for("main");
+        let mut json_opts = dry;
         json_opts.json = true;
         run_rebase(&repo_path, &json_opts).unwrap();
 

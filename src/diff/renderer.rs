@@ -36,6 +36,9 @@ pub enum DiffFormat {
     Json,
     Stat,
     Numstat,
+    NameOnly,
+    NameStatus,
+    WordDiff,
 }
 
 /// A renderer turns a [`Diff`] into text on a writer.
@@ -51,6 +54,9 @@ pub fn build_renderer(format: DiffFormat, color: ColorChoice) -> Box<dyn Rendere
         DiffFormat::Json => Box::new(JsonRenderer),
         DiffFormat::Stat => Box::new(StatRenderer),
         DiffFormat::Numstat => Box::new(NumstatRenderer),
+        DiffFormat::NameOnly => Box::new(NameOnlyRenderer),
+        DiffFormat::NameStatus => Box::new(NameStatusRenderer),
+        DiffFormat::WordDiff => Box::new(WordDiffRenderer),
     }
 }
 
@@ -114,26 +120,10 @@ impl Renderer for UnifiedRenderer {
 }
 
 fn render_unified_file(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::Result<()> {
-    let old_path = match &file.status {
-        FileStatus::Renamed { from } => from.clone(),
-        _ => file.path.clone(),
-    };
-    let old_label = format!("a/{}", old_path);
-    let new_label = format!("b/{}", file.path);
-
-    let (old_hdr, new_hdr) = match file.status {
-        FileStatus::Added => ("/dev/null".to_string(), new_label),
-        FileStatus::Deleted => (old_label, "/dev/null".to_string()),
-        _ => (old_label.clone(), new_label),
-    };
-
-    writeln!(out, "diff --git a/{} b/{}", old_path, file.path)?;
-    if let FileStatus::Renamed { from } = &file.status {
-        writeln!(out, "rename from {}", from)?;
-        writeln!(out, "rename to {}", file.path)?;
+    render_header(false, out, file)?;
+    if file.mode_only() {
+        return Ok(());
     }
-    writeln!(out, "--- {}", old_hdr)?;
-    writeln!(out, "+++ {}", new_hdr)?;
 
     if let Some(binary) = &file.binary {
         return render_binary(out, binary);
@@ -268,7 +258,10 @@ impl Renderer for SideBySideRenderer {
         }
         let width = 76;
         for file in &diff.files {
-            render_sbs_header(self.color, out, file)?;
+            render_header(self.color, out, file)?;
+            if file.mode_only() {
+                continue;
+            }
             if let Some(binary) = &file.binary {
                 render_binary(out, binary)?;
                 continue;
@@ -279,7 +272,7 @@ impl Renderer for SideBySideRenderer {
     }
 }
 
-fn render_sbs_header(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::Result<()> {
+fn render_header(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::Result<()> {
     let old_path = match &file.status {
         FileStatus::Renamed { from } => from.clone(),
         _ => file.path.clone(),
@@ -289,9 +282,21 @@ fn render_sbs_header(color: bool, out: &mut dyn Write, file: &FileDiff) -> io::R
         "{}",
         bold(color, &format!("diff --git a/{} b/{}", old_path, file.path))
     )?;
+    match (file.old_mode, file.new_mode) {
+        (Some(old), Some(new)) => {
+            writeln!(out, "old mode {old}")?;
+            writeln!(out, "new mode {new}")?;
+        }
+        (None, Some(new)) => writeln!(out, "new file mode {new}")?,
+        (Some(old), None) => writeln!(out, "deleted file mode {old}")?,
+        (None, None) => {}
+    }
     if let FileStatus::Renamed { from } = &file.status {
         writeln!(out, "rename from {}", from)?;
         writeln!(out, "rename to {}", file.path)?;
+    }
+    if file.mode_only() {
+        return Ok(());
     }
     let old_label = match file.status {
         FileStatus::Added => "/dev/null".to_string(),
@@ -460,7 +465,7 @@ impl Renderer for StatRenderer {
             } else {
                 "="
             };
-            writeln!(
+            write!(
                 out,
                 "{path:width$} | {adds:4} {dels:4} {bar}{sign}",
                 path = file.path,
@@ -468,6 +473,10 @@ impl Renderer for StatRenderer {
                 adds = adds,
                 dels = dels
             )?;
+            if let (Some(old), Some(new)) = (file.old_mode, file.new_mode) {
+                write!(out, " (mode {old} => {new})")?;
+            }
+            writeln!(out)?;
         }
         writeln!(
             out,
@@ -487,7 +496,7 @@ impl Renderer for NumstatRenderer {
             return Ok(());
         }
         for file in &diff.files {
-            if file.binary.is_some() {
+            if file.binary.is_some() && !file.mode_only() {
                 writeln!(out, "-\t-\t{}", file.path)?;
             } else {
                 writeln!(
@@ -499,6 +508,231 @@ impl Renderer for NumstatRenderer {
         }
         Ok(())
     }
+}
+
+pub struct NameOnlyRenderer;
+
+impl Renderer for NameOnlyRenderer {
+    fn render(&self, diff: &Diff, out: &mut dyn Write) -> io::Result<()> {
+        for file in &diff.files {
+            writeln!(out, "{}", file.path)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct NameStatusRenderer;
+
+impl Renderer for NameStatusRenderer {
+    fn render(&self, diff: &Diff, out: &mut dyn Write) -> io::Result<()> {
+        for file in &diff.files {
+            match &file.status {
+                FileStatus::Added => writeln!(out, "A\t{}", file.path)?,
+                FileStatus::Deleted => writeln!(out, "D\t{}", file.path)?,
+                FileStatus::Modified => writeln!(out, "M\t{}", file.path)?,
+                FileStatus::Renamed { from } => {
+                    let score = if file.old_hash == file.new_hash {
+                        "R100"
+                    } else {
+                        "R"
+                    };
+                    writeln!(out, "{score}\t{from}\t{}", file.path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Word-level renderer: pairs adjacent deleted/added lines and marks only the
+/// tokens that differ with `[-old-]` and `{+new+}`.
+pub struct WordDiffRenderer;
+
+impl Renderer for WordDiffRenderer {
+    fn render(&self, diff: &Diff, out: &mut dyn Write) -> io::Result<()> {
+        for file in &diff.files {
+            render_header(false, out, file)?;
+            if file.mode_only() {
+                continue;
+            }
+            if let Some(binary) = &file.binary {
+                render_binary(out, binary)?;
+                continue;
+            }
+            for hunk in &file.hunks {
+                let lines = &hunk.lines;
+                let mut i = 0;
+                while i < lines.len() {
+                    match lines[i].r#type {
+                        LineType::Context => {
+                            writeln!(out, " {}", lines[i].content)?;
+                            i += 1;
+                        }
+                        LineType::Delete => {
+                            let d0 = i;
+                            while i < lines.len() && lines[i].r#type == LineType::Delete {
+                                i += 1;
+                            }
+                            let deletes: Vec<&str> =
+                                lines[d0..i].iter().map(|l| l.content.as_str()).collect();
+                            let a0 = i;
+                            while i < lines.len() && lines[i].r#type == LineType::Add {
+                                i += 1;
+                            }
+                            let adds: Vec<&str> =
+                                lines[a0..i].iter().map(|l| l.content.as_str()).collect();
+                            let pairs = deletes.len().min(adds.len());
+                            for k in 0..pairs {
+                                writeln!(out, "{}", render_word_line(deletes[k], adds[k]))?;
+                            }
+                            for line in &deletes[pairs..] {
+                                writeln!(out, "[-{line}-]")?;
+                            }
+                            for line in &adds[pairs..] {
+                                writeln!(out, "{{+{line}+}}")?;
+                            }
+                        }
+                        LineType::Add => {
+                            writeln!(out, "{{+{}+}}", lines[i].content)?;
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn render_word_line(old: &str, new: &str) -> String {
+    let old_tokens = word_tokens(old);
+    let new_tokens = word_tokens(new);
+    let mut prefix = 0;
+    while prefix < old_tokens.len()
+        && prefix < new_tokens.len()
+        && old_tokens[prefix] == new_tokens[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old_tokens.len().saturating_sub(prefix)
+        && suffix < new_tokens.len().saturating_sub(prefix)
+        && old_tokens[old_tokens.len() - 1 - suffix] == new_tokens[new_tokens.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let om = &old_tokens[prefix..old_tokens.len() - suffix];
+    let nm = &new_tokens[prefix..new_tokens.len() - suffix];
+    let mut out = old_tokens[..prefix].join("");
+    if !om.is_empty() || !nm.is_empty() {
+        // For long natural-language lines, common tokens inside the changed
+        // middle are retained. A conservative replacement keeps memory bounded.
+        if om.len().saturating_mul(nm.len()) <= 40_000 {
+            let (o, n) = word_lcs_diff(om, nm);
+            out.push_str(&o);
+            out.push_str(&n);
+        } else {
+            if !om.is_empty() {
+                out.push_str(&format!("[-{}-]", om.join("")));
+            }
+            if !nm.is_empty() {
+                out.push_str(&format!("{{+{}+}}", nm.join("")));
+            }
+        }
+    }
+    out.push_str(&old_tokens[old_tokens.len() - suffix..].join(""));
+    out
+}
+
+fn word_tokens(s: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    let mut chars = s.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        if i != start {
+            // Continue inside a run of the same broad token class.
+        }
+        let kind = |c: char| {
+            if c.is_alphanumeric() || c == '_' {
+                0
+            } else if c.is_whitespace() {
+                1
+            } else {
+                2
+            }
+        };
+        let k = kind(ch);
+        let mut end = i + ch.len_utf8();
+        while let Some(&(j, next)) = chars.peek() {
+            if kind(next) != k || k == 2 {
+                break;
+            }
+            end = j + next.len_utf8();
+            chars.next();
+        }
+        if start < end {
+            tokens.push(&s[start..end]);
+        }
+        start = end;
+    }
+    tokens
+}
+
+fn word_lcs_diff(old: &[&str], new: &[&str]) -> (String, String) {
+    let n = old.len();
+    let m = new.len();
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if old[i] == new[j] {
+                1 + dp[i + 1][j + 1]
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+    let mut common = String::new();
+    let mut old_changed = String::new();
+    let mut new_changed = String::new();
+    let flush_old = |buf: &mut String, out: &mut String| {
+        if !buf.is_empty() {
+            out.push_str(&format!("[-{buf}-]"));
+            buf.clear();
+        }
+    };
+    let flush_new = |buf: &mut String, out: &mut String| {
+        if !buf.is_empty() {
+            out.push_str(&format!("{{+{buf}+}}"));
+            buf.clear();
+        }
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        if i < n && j < m && old[i] == new[j] {
+            flush_old(&mut old_changed, &mut common);
+            flush_new(&mut new_changed, &mut common);
+            common.push_str(old[i]);
+            i += 1;
+            j += 1;
+        } else if j == m || (i < n && dp[i + 1][j] >= dp[i][j + 1]) {
+            if !new_changed.is_empty() {
+                flush_new(&mut new_changed, &mut common);
+            }
+            old_changed.push_str(old[i]);
+            i += 1;
+        } else {
+            if !old_changed.is_empty() {
+                flush_old(&mut old_changed, &mut common);
+            }
+            new_changed.push_str(new[j]);
+            j += 1;
+        }
+    }
+    flush_old(&mut old_changed, &mut common);
+    flush_new(&mut new_changed, &mut common);
+    // Markers are already interleaved in `common`; split around them is
+    // unnecessary because both strings are concatenated in order by callers.
+    (common, String::new())
 }
 
 fn escape_newlines(s: &str) -> String {
@@ -517,6 +751,8 @@ mod tests {
             files: vec![FileDiff {
                 path: "src/lib.rs".to_string(),
                 status: FileStatus::Modified,
+                old_mode: None,
+                new_mode: None,
                 old_hash: Some("a".to_string()),
                 new_hash: Some("b".to_string()),
                 binary: None,

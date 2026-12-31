@@ -146,6 +146,15 @@ fn tighten_permissions(path: &Path, desired_mode: u32) {
 fn tighten_permissions(_path: &Path, _desired_mode: u32) {}
 
 pub fn read_and_validate_manifest(kg_dir: &Path) -> Result<Manifest> {
+    read_manifest(kg_dir, true)
+}
+
+/// Validate an existing manifest without changing permissions during inspection.
+pub fn inspect_manifest(kg_dir: &Path) -> Result<Manifest> {
+    read_manifest(kg_dir, false)
+}
+
+fn read_manifest(kg_dir: &Path, tighten: bool) -> Result<Manifest> {
     let manifest_path = kg_dir.join(MANIFEST_FILE_NAME);
     let meta = match std::fs::symlink_metadata(&manifest_path) {
         Ok(m) => m,
@@ -176,7 +185,9 @@ pub fn read_and_validate_manifest(kg_dir: &Path) -> Result<Manifest> {
         );
     }
 
-    tighten_permissions(&manifest_path, 0o600);
+    if tighten {
+        tighten_permissions(&manifest_path, 0o600);
+    }
 
     let contents = std::fs::read_to_string(&manifest_path)
         .with_context(|| format!("failed to read manifest at {}", manifest_path.display()))?;

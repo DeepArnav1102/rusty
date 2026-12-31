@@ -141,8 +141,12 @@ fn tracked_ignored_file_remains_tracked() {
         "status:\n{status}"
     );
     assert!(
-        status.contains("Tracked files matching ignore rules"),
+        !status.contains("Tracked files matching ignore rules"),
         "status:\n{status}"
+    );
+    assert!(
+        assert_ok(repo.path(), &["status", "--ignored"])
+            .contains("Tracked files matching ignore rules")
     );
 
     // `add .` must still stage a modified tracked file even though it now

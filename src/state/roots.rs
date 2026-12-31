@@ -28,8 +28,36 @@ impl Roots {
 
     fn metadata(&mut self, name: &str, data: &[u8]) -> Result<()> {
         match name {
+            // Reflog backups are byte-for-byte journal images. GC cannot
+            // run during an interrupted transaction.
+            "ledger/refs.jsonl" | "ledger/reflog-expiry" | "config" | "shallow" => {}
+            "navigation.json" => {
+                crate::branch::Navigation::parse(data)?;
+            }
+            "REPLAY_STATE" => {
+                let state: crate::cherry_pick::Pending = serde_json::from_slice(data)?;
+                refs::validate_branch_ref(&state.branch)?;
+                self.commit(name, &state.head)?;
+                self.commit(name, &state.target)?;
+                for hash in state.original.iter().chain(&state.remaining) {
+                    self.commit(name, hash)?;
+                }
+                if let Some(index) = state.accumulated {
+                    index.validate()?;
+                    for file in index.entries.values() {
+                        self.add(name, &file.blob_hash, ObjectType::Blob)?;
+                    }
+                }
+            }
+            _ if name.starts_with("refs/tags/") => {
+                self.commit(name, &crate::tag::parse(std::str::from_utf8(data)?)?.target)?;
+            }
             "BISECT_STATE" => {
                 let state: crate::bisect::BisectState = serde_json::from_slice(data)?;
+                refs::validate_branch_ref(&state.branch)?;
+                for hash in state.initial_bad.iter().chain(&state.initial_good) {
+                    self.commit(name, hash)?;
+                }
                 for hash in [state.original, state.testing, state.good, state.bad] {
                     self.commit(name, &hash)?;
                 }
@@ -43,7 +71,11 @@ impl Roots {
             }
             "MERGE_STATE" => {
                 let state: crate::merge::MergeState = serde_json::from_slice(data)?;
-                for conflict in state.conflicts {
+                for conflict in state
+                    .conflicts
+                    .into_iter()
+                    .chain(state.text_conflicts.into_iter().flatten())
+                {
                     crate::path_check::validate_worktree_path(&conflict.path)?;
                 }
                 self.commit(name, &state.merge_head)?;
@@ -58,6 +90,7 @@ impl Roots {
                     .into_iter()
                     .chain(&state.current_commit)
                     .chain(&state.remaining)
+                    .chain(state.rewritten.iter().flat_map(|m| m.values()))
                 {
                     self.commit(name, hash)?;
                 }
@@ -67,12 +100,12 @@ impl Roots {
                     if let Some(base) = entry.base_commit {
                         self.commit(name, &base)?;
                     }
-                    for hash in entry
+                    for file in entry
                         .index_files
                         .values()
                         .chain(entry.worktree_files.values())
                     {
-                        self.add(name, hash, ObjectType::Blob)?;
+                        self.add(name, &file.blob_hash, ObjectType::Blob)?;
                     }
                 }
             }
@@ -140,6 +173,70 @@ impl Roots {
         if let Err(e) = result {
             self.errors.push(format!("{name}: {e:#}"));
         }
+    }
+
+    fn recovery_snapshots(&mut self, repo: &Repository) -> Result<()> {
+        let root = crate::reset::history::operations_root(repo)?;
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to read '{}'", root.display()));
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                names.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+        names.sort();
+        for name in names {
+            let Some(snapshot) = crate::reset::history::load_snapshot(repo, &name)? else {
+                continue;
+            };
+            let source = format!("refs/recover/operations/{name}");
+            if let Some(hash) = &snapshot.record.from_commit {
+                self.commit(&source, hash)?;
+            }
+            self.commit(&source, &snapshot.record.to_commit)?;
+            for change in &snapshot.plan.worktree_changes {
+                if let Some(hash) = &change.new_blob {
+                    self.add(&source, hash, ObjectType::Blob)?;
+                }
+            }
+            if let Some(update) = &snapshot.plan.index_update {
+                for (_, hash) in &update.entries_to_add_or_update {
+                    self.add(&source, hash, ObjectType::Blob)?;
+                }
+            }
+            if snapshot.index.existed {
+                let dir = crate::reset::history::snapshot_dir(repo, &name)?;
+                let rel = snapshot
+                    .index
+                    .backup_path
+                    .as_deref()
+                    .context("Recovery index backup has no path")?;
+                let bytes = fs::read(safe_join(&dir, rel)?)?;
+                if let Some(expected) = &snapshot.index.checksum {
+                    ensure!(
+                        crate::objects::hash_bytes(&bytes) == *expected,
+                        "Corrupt recovery index backup"
+                    );
+                }
+                let index = parse_index_bytes(&bytes)?;
+                index.validate()?;
+                for (path, entry) in index.entries {
+                    self.add(
+                        &format!("{source}:index:{path}"),
+                        &entry.blob_hash,
+                        ObjectType::Blob,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn reset(&mut self, repo: &Repository) -> Result<()> {
@@ -214,17 +311,44 @@ pub fn discover(repo: &Repository) -> Roots {
     let mut roots = Roots::default();
     for name in [
         "HEAD",
+        "navigation.json",
         "BISECT_STATE",
         "index",
         "MERGE_HEAD",
         "MERGE_STATE",
         "REBASE_STATE",
+        "REPLAY_STATE",
         "stashes.json",
         "refs/recover/last-reset",
         "ledger/operations.jsonl",
     ] {
         roots.read(repo, name);
     }
+    read_refs(repo, &mut roots);
+    if let Err(e) = roots.recovery_snapshots(repo) {
+        roots
+            .errors
+            .push(format!("reset recovery snapshots: {e:#}"));
+    }
+    if let Err(e) = roots.reset(repo) {
+        roots.errors.push(format!("reset journal: {e:#}"));
+    }
+    if let Err(e) = transaction::visit_backups(repo, |name, data| roots.metadata(name, data)) {
+        roots.errors.push(format!("transaction backups: {e:#}"));
+    }
+    roots
+}
+
+/// History includes named refs, not recovery records or in-progress operations.
+pub fn history_tips(repo: &Repository) -> Result<Vec<String>> {
+    let mut roots = Roots::default();
+    read_refs(repo, &mut roots);
+    ensure!(roots.errors.is_empty(), "{}", roots.errors.join("; "));
+    roots.entries.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok(roots.entries.into_iter().map(|(id, _, _)| id).collect())
+}
+
+fn read_refs(repo: &Repository, roots: &mut Roots) {
     for prefix in ["refs/heads", "refs/remotes", "refs/tags"] {
         let result = (|| -> Result<()> {
             let dir = safe_join(&repo.rusty_dir, prefix)?;
@@ -250,11 +374,4 @@ pub fn discover(repo: &Repository) -> Roots {
             roots.errors.push(format!("{prefix}: {e:#}"));
         }
     }
-    if let Err(e) = roots.reset(repo) {
-        roots.errors.push(format!("reset journal: {e:#}"));
-    }
-    if let Err(e) = transaction::visit_backups(repo, |name, data| roots.metadata(name, data)) {
-        roots.errors.push(format!("transaction backups: {e:#}"));
-    }
-    roots
 }

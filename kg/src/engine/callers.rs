@@ -42,6 +42,32 @@ pub struct CallerView {
 }
 
 impl CallerView {
+    /// Preserve location-only tests without exposing their names or URIs.
+    pub fn render_json(&self) -> String {
+        let mut named = Vec::new();
+        let mut locations = Vec::new();
+        for caller in &self.report.direct_callers {
+            if self.tests.contains(&caller.uri) {
+                locations.push(serde_json::json!({
+                    "file_path": caller.file_path, "start_line": caller.start_line
+                }));
+            } else {
+                named.push(caller);
+            }
+        }
+        crate::query::json_envelope(
+            "callers",
+            serde_json::json!({
+                "root": self.report.root,
+                "direct_callers": named,
+                "test_locations": locations,
+                "snapshot": (!self.token.is_empty()).then_some(&self.token),
+                "truncated": self.report.truncated,
+            }),
+            false,
+        )
+    }
+
     pub fn render(&self) -> String {
         self.report.render_test_locations(&self.token, &self.tests)
     }

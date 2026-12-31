@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use memmap2::Mmap;
 use rayon::prelude::*;
 use serde::Serialize;
@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
 use crate::objects::ObjectType;
 use crate::path_check::safe_join;
@@ -35,6 +36,9 @@ pub struct Problem {
     pub code: &'static str,
     pub message: String,
     pub target: String,
+    /// Actionable remediation advice for this diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -73,7 +77,7 @@ pub struct FsckReport {
     pub lost_found_written: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FsckOptions {
     pub unreachable: bool,
     pub dangling: bool,
@@ -83,22 +87,7 @@ pub struct FsckOptions {
     pub json: bool,
 }
 
-impl Default for FsckOptions {
-    fn default() -> Self {
-        Self {
-            unreachable: false,
-            dangling: true,
-            connectivity_only: false,
-            strict: false,
-            lost_found: false,
-            json: false,
-        }
-    }
-}
-
 pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
-    let mut problems: Vec<Problem> = Vec::new();
-
     let repo = crate::state::Repository::from_path(repo_path)?;
     // Read-only diagnostics must work even with a pending journal.
     let _lock = if options.lost_found {
@@ -106,14 +95,100 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
     } else {
         repo.lock_for_recovery()?
     };
-    let roots = crate::state::roots::discover(&repo);
-    let root_refs = roots.entries;
+    inspect(&repo, options, None)
+}
+
+pub(crate) fn retention(value: &str) -> Result<Duration> {
+    if value == "now" || value == "0" {
+        return Ok(Duration::ZERO);
+    }
+    let value = value.strip_suffix(".ago").unwrap_or(value);
+    let (count, unit) = value.split_at(
+        value
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(value.len()),
+    );
+    let seconds = match unit.trim_start_matches('.') {
+        "s" | "second" | "seconds" => 1,
+        "h" | "hour" | "hours" => 3600,
+        "d" | "day" | "days" => 86400,
+        "w" | "week" | "weeks" => 604800,
+        _ => anyhow::bail!("Expected --expire now or a retention period such as 14d"),
+    };
+    Ok(Duration::from_secs(
+        count
+            .parse::<u64>()?
+            .checked_mul(seconds)
+            .context("Retention overflow")?,
+    ))
+}
+
+pub fn collect(p: &Path, args: crate::cli::MaintenanceArgs) -> Result<()> {
+    let age = retention(&args.expire)?;
+    let _lock = crate::repository::write_lock(p)?;
+    ensure!(
+        safe_join(p, "index")?.is_file(),
+        "Missing index; refusing collection"
+    );
+    ensure!(
+        safe_join(p, "refs/heads")?.is_dir(),
+        "Missing local refs; refusing collection"
+    );
+    let repo = crate::state::Repository::from_path(p)?;
+    let cutoff = SystemTime::now()
+        .checked_sub(age)
+        .context("Retention out of range")?;
+    let options = FsckOptions {
+        strict: true,
+        ..Default::default()
+    };
+    let report = inspect(&repo, &options, Some(cutoff))?;
+    ensure!(
+        report.is_clean,
+        "Repository integrity check failed; run rusty fsck --strict"
+    );
+    for obj in &report.unreachable {
+        let dir = format!("{}s", obj.object_type);
+        let path = safe_join(p, &format!("objects/{dir}/{}", obj.hash))?;
+        if !args.dry_run {
+            crate::objects::verify(p, &dir, &obj.hash)?;
+            ensure!(
+                fs::symlink_metadata(&path)?.modified()? <= cutoff,
+                "Object changed during collection"
+            );
+            fs::remove_file(path)?;
+        }
+        println!(
+            "{} {} {}",
+            if args.dry_run {
+                "Would prune"
+            } else {
+                "Pruned"
+            },
+            obj.object_type,
+            obj.hash
+        );
+    }
+    println!("{} eligible object(s)", report.unreachable.len());
+    Ok(())
+}
+
+fn inspect(
+    repo: &crate::state::Repository,
+    options: &FsckOptions,
+    cutoff: Option<SystemTime>,
+) -> Result<FsckReport> {
+    let repo_path = repo.rusty_dir.as_path();
+    let mut problems: Vec<Problem> = Vec::new();
+    let roots = crate::state::roots::discover(repo);
+    let mut root_refs = roots.entries;
     for message in roots.errors {
         problems.push(Problem {
             severity: ProblemSeverity::Error,
             code: "ROOT_READ_ERROR",
             message,
             target: "repository metadata".into(),
+            hint: None,
         });
     }
     if !repo_path.join("HEAD").exists() {
@@ -122,11 +197,24 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
             code: "HEAD_MISSING",
             message: "HEAD file does not exist".into(),
             target: "HEAD".into(),
+            hint: None,
         });
     }
 
     // 2. Discover all objects physically stored on disk: (hash, type, path)
     let disk_objects = scan_disk_objects(repo_path, &mut problems);
+    let shallow = crate::commit::shallow(repo_path)?;
+    if let Some(cutoff) = cutoff {
+        for id in crate::reflog::retained_commits(repo_path)? {
+            root_refs.push((id, "reflog".into(), ObjectType::Commit));
+        }
+        // A recent unreachable commit/tree can depend on much older objects.
+        for (id, kind, path) in &disk_objects {
+            if fs::symlink_metadata(path)?.modified()? > cutoff {
+                root_refs.push((id.clone(), "retention".into(), *kind));
+            }
+        }
+    }
 
     // Build fast lookup table of disk objects
     let mut disk_map = HashMap::with_capacity(disk_objects.len());
@@ -176,6 +264,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                         code: "OBJECT_READ_ERROR",
                                         message: e.to_string(),
                                         target: hash.clone(),
+                                        hint: None,
                                     });
                                     None
                                 }
@@ -189,6 +278,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                         code: "OBJECT_READ_ERROR",
                         message: format!("Failed to read object {}: {}", path.display(), e),
                         target: hash.clone(),
+                        hint: None,
                     });
                     None
                 }
@@ -208,6 +298,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                 obj_type, hash, actual_hash
                             ),
                             target: hash.clone(),
+                            hint: None,
                         });
                     }
                 }
@@ -238,6 +329,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                                     hash, entry.name
                                                 ),
                                                 target: hash.clone(),
+                                                hint: None,
                                             });
                                         }
                                         if !seen_names.insert(&entry.name) {
@@ -249,6 +341,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                                     hash, entry.name
                                                 ),
                                                 target: hash.clone(),
+                                                hint: None,
                                             });
                                         }
                                         if !is_valid_hex_hash(&entry.object_hash) {
@@ -260,6 +353,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                                     hash, entry.object_hash
                                                 ),
                                                 target: entry.object_hash.clone(),
+                                                hint: None,
                                             });
                                         }
                                     }
@@ -276,6 +370,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                                     other, hash
                                                 ),
                                                 target: hash.clone(),
+                                                hint: None,
                                             });
                                             ObjectType::Blob
                                         }
@@ -292,14 +387,39 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                         hash, e
                                     ),
                                     target: hash.clone(),
+                                    hint: None,
                                 });
                             }
                         }
                     }
                     ObjectType::Commit => {
                         commits_checked.fetch_add(1, Ordering::Relaxed);
-                        match crate::commit::parse_commit(bytes, hash) {
+                        match crate::commit::parse_commit(bytes, hash).and_then(|(mut c, meta)| {
+                            crate::commit::apply_boundary(&shallow, hash, &mut c)?;
+                            // A partial fetch may already have supplied some
+                            // parents. Keep every present edge reachable by GC.
+                            if let Some(omitted) = shallow.get(hash) {
+                                for parent in omitted {
+                                    if disk_map.contains_key(&(parent.clone(), ObjectType::Commit)) {
+                                        c.parents.push(parent.clone());
+                                    }
+                                }
+                            }
+                            Ok((c, meta))
+                        }) {
                             Ok((commit, _)) => {
+                                if options.strict && commit.message.trim().is_empty() {
+                                    obj_problems.push(Problem {
+                                        severity: ProblemSeverity::Error,
+                                        code: "EMPTY_COMMIT_MESSAGE",
+                                        message: format!("Commit {hash} has an empty commit message"),
+                                        target: hash.clone(),
+                                        hint: Some(
+                                            "Amend the commit with a non-empty message (rusty commit --amend -m \"...\")."
+                                                .to_string(),
+                                        ),
+                                    });
+                                }
                                 children.push((commit.tree, ObjectType::Tree));
                                 children.extend(
                                     commit.parents.into_iter().map(|p| (p, ObjectType::Commit)),
@@ -311,6 +431,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                     code: "CORRUPT_COMMIT_OBJECT",
                                     message: format!("Invalid commit {hash}: {e:#}"),
                                     target: hash.clone(),
+                                    hint: None,
                                 });
                             }
                         }
@@ -354,6 +475,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                                 child_hash, expected_type, p.hash, actual_type
                             ),
                             target: child_hash.clone(),
+                            hint: None,
                         });
                     }
                 }
@@ -366,6 +488,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                             expected_type, child_hash, p.obj_type, p.hash
                         ),
                         target: child_hash.clone(),
+                        hint: None,
                     });
                 }
             }
@@ -390,6 +513,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                             root_desc, root_hash, actual_type, expected_type
                         ),
                         target: root_hash.clone(),
+                        hint: None,
                     });
                 }
             }
@@ -402,6 +526,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
                         root_desc, root_hash
                     ),
                     target: root_hash.clone(),
+                    hint: None,
                 });
             }
         }
@@ -446,7 +571,46 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
     }
 
     // Sort outputs deterministically by hash
-    unreachable_objs.sort_by(|a, b| a.hash.cmp(&b.hash));
+    if cutoff.is_some() {
+        // Delete referrers first. An interrupted sweep leaves a connected store.
+        let mut counts = std::collections::BTreeMap::new();
+        for obj in &unreachable_objs {
+            counts.insert((obj.hash.clone(), obj.object_type), 0usize);
+        }
+        for key in counts.keys().cloned().collect::<Vec<_>>() {
+            for child in adj[&key] {
+                if let Some(n) = counts.get_mut(child) {
+                    *n += 1;
+                }
+            }
+        }
+        let mut ready: Vec<_> = counts
+            .iter()
+            .filter(|(_, n)| **n == 0)
+            .map(|(k, _)| k.clone())
+            .collect();
+        unreachable_objs.clear();
+        while let Some(key) = ready.pop() {
+            for child in adj[&key] {
+                if let Some(n) = counts.get_mut(child) {
+                    *n -= 1;
+                    if *n == 0 {
+                        ready.push(child.clone());
+                    }
+                }
+            }
+            unreachable_objs.push(DanglingObject {
+                hash: key.0,
+                object_type: key.1,
+            });
+        }
+        ensure!(
+            counts.len() == unreachable_objs.len(),
+            "Object integrity error: cycle"
+        );
+    } else {
+        unreachable_objs.sort_by(|a, b| a.hash.cmp(&b.hash));
+    }
     dangling_objs.sort_by(|a, b| a.hash.cmp(&b.hash));
 
     // 6. Handle --lost-found
@@ -483,6 +647,12 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
         }
     }
 
+    for problem in &mut problems {
+        if problem.hint.is_none() {
+            problem.hint = default_hint(problem.code).map(str::to_string);
+        }
+    }
+
     let errors_count = problems
         .iter()
         .filter(|p| p.severity == ProblemSeverity::Error)
@@ -514,6 +684,39 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
         dangling: dangling_objs,
         lost_found_written,
     })
+}
+
+fn default_hint(code: &str) -> Option<&'static str> {
+    match code {
+        "ROOT_READ_ERROR" => Some(
+            "Inspect the referenced repository metadata and repair or restore it before continuing.",
+        ),
+        "HEAD_MISSING" => {
+            Some("Restore HEAD as `ref: refs/heads/<branch>` or a commit hash from a backup.")
+        }
+        "OBJECT_READ_ERROR"
+        | "CORRUPT_OBJECT_HASH_MISMATCH"
+        | "CORRUPT_TREE_OBJECT"
+        | "CORRUPT_COMMIT_OBJECT"
+        | "MISSING_OBJECT"
+        | "OBJECT_TYPE_MISMATCH"
+        | "REF_OBJECT_TYPE_MISMATCH" => Some(
+            "Restore the object from a backup or remote, then rerun `rusty fsck --strict` before maintenance.",
+        ),
+        "TREE_INVALID_ENTRY_NAME"
+        | "TREE_DUPLICATE_ENTRY"
+        | "INVALID_HASH_SYNTAX"
+        | "TREE_UNKNOWN_OBJECT_TYPE" => {
+            Some("Repair the malformed tree object from a trusted backup or remote copy.")
+        }
+        "BROKEN_REF" => Some(
+            "Point the ref at an existing commit, or inspect recovery options with `rusty reflog` and `rusty fsck --unreachable`.",
+        ),
+        "UNEXPECTED_OBJECT_FILENAME" => Some(
+            "Move stray files out of `.rusty/objects/` or remove them if they are not repository data.",
+        ),
+        _ => None,
+    }
 }
 
 fn is_valid_hex_hash(s: &str) -> bool {
@@ -555,6 +758,7 @@ fn scan_disk_objects(
                                 subdir, file_name
                             ),
                             target: file_name.clone(),
+                            hint: None,
                         });
                     }
 
@@ -571,6 +775,7 @@ fn scan_disk_objects(
                 code: "OBJECT_READ_ERROR",
                 message: e.to_string(),
                 target: subdir.into(),
+                hint: None,
             });
         }
     }
@@ -601,6 +806,9 @@ pub fn print_fsck_report(report: &FsckReport, options: &FsckOptions) {
                     problem.code, problem.message, problem.target
                 );
             }
+        }
+        if let Some(hint) = &problem.hint {
+            eprintln!("  hint: {hint}");
         }
     }
 
@@ -681,6 +889,7 @@ mod tests {
         let tree_entries: Vec<crate::tree::TreeEntry> = entries
             .iter()
             .map(|(name, o_type, hash)| crate::tree::TreeEntry {
+                executable: false,
                 name: name.to_string(),
                 object_type: o_type.to_string(),
                 object_hash: hash.to_string(),
@@ -901,9 +1110,11 @@ mod tests {
         let t2 = write_tree(&repo_path, &[("orphan.txt", "blob", &b2)]);
         let c2 = write_commit(&repo_path, &t2, &[], "abandoned commit");
 
-        let mut opts = FsckOptions::default();
-        opts.unreachable = true;
-        opts.dangling = true;
+        let opts = FsckOptions {
+            unreachable: true,
+            dangling: true,
+            ..Default::default()
+        };
         let report = run_fsck(&repo_path, &opts).unwrap();
 
         assert!(report.is_clean);
@@ -921,7 +1132,7 @@ mod tests {
 
         let b_orphan = write_blob(&repo_path, b"standalone dangling blob");
         let opts = FsckOptions {
-            dangling: true,
+            dangling: false,
             lost_found: true,
             ..Default::default()
         };
@@ -946,6 +1157,7 @@ mod tests {
         // Tree with invalid path traversing entry name
         let bad_tree = crate::tree::Tree {
             entries: vec![crate::tree::TreeEntry {
+                executable: false,
                 name: "../hack.txt".to_string(),
                 object_type: "blob".to_string(),
                 object_hash: b1.clone(),

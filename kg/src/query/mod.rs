@@ -25,6 +25,7 @@ mod export;
 mod neighborhood;
 mod overview;
 mod serializers;
+pub(crate) use serializers::json_envelope;
 mod source;
 mod symbol;
 
@@ -571,6 +572,17 @@ impl<'g> QueryEngine<'g> {
         to: &str,
         opts: CallchainOptions,
     ) -> Result<CallchainReport, QueryError> {
+        self.callchain_filtered(from, to, opts, None)
+    }
+
+    /// Limit endpoints and traversal to accepted repository-relative file paths.
+    pub fn callchain_filtered(
+        &self,
+        from: &str,
+        to: &str,
+        opts: CallchainOptions,
+        allow: Option<&dyn Fn(&str) -> bool>,
+    ) -> Result<CallchainReport, QueryError> {
         let _span = tracing::debug_span!(
             "query.callchain",
             from = from,
@@ -588,6 +600,7 @@ impl<'g> QueryEngine<'g> {
             opts,
             self.config.max_callchain_depth,
             self.config.max_callchain_paths,
+            allow,
         )
     }
 

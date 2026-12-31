@@ -768,6 +768,8 @@ pub fn ops_to_file_diff(
     FileDiff {
         path: path.to_string(),
         status,
+        old_mode: None,
+        new_mode: None,
         old_hash: old_hash.map(|s| s.to_string()),
         new_hash: new_hash.map(|s| s.to_string()),
         binary: None,

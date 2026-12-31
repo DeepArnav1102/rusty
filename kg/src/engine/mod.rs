@@ -30,6 +30,7 @@ pub(crate) mod lock;
 mod vcs_hook;
 
 pub use callers::CallerView;
+pub use generation::{RecoveryReport, RecoverySourceError};
 
 use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -51,7 +52,7 @@ pub use enrich::EnrichmentReport;
 pub use error::EngineError;
 pub use indexer::{
     DiscoveryOptions, IndexReport, SKIPPED_DIRECTORIES, discover_source_files,
-    discover_source_files_with_options,
+    discover_source_files_under, discover_source_files_with_options,
 };
 pub use invalidator::{FileStatus, FileUpdateReport, META_FILE_HASH_PREFIX, file_hash_key};
 pub use inventory::{InventoryEntry, InventoryReport};

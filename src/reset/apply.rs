@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 
 use crate::reset::plan::{ChangeKind, ResetPlan};
 use crate::state::index::save_index_atomic;
@@ -11,11 +12,47 @@ use crate::state::refs::{ensure_commit_object, update_ref_to, write_recovery_rec
 use crate::state::repository::Repository;
 use crate::state::worktree::{PathState, inspect_path, list_files_under};
 
-/// Execute a validated reset plan.
+/// Machine-readable summary of an executed reset plan.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApplyResult {
+    pub ref_updated: bool,
+    pub index_updated: bool,
+    pub worktree_updated: bool,
+    pub aborted_merge: bool,
+    pub changed_paths: Vec<String>,
+}
+
+impl ApplyResult {
+    pub fn none() -> Self {
+        Self {
+            ref_updated: false,
+            index_updated: false,
+            worktree_updated: false,
+            aborted_merge: false,
+            changed_paths: Vec::new(),
+        }
+    }
+}
+
+/// Execute a validated reset plan and print the human-readable summary.
 ///
 /// The caller must hold the repository lock. The plan was produced under that
 /// same lock and is never recomputed here.
-pub fn apply_plan(repo: &Repository, plan: &ResetPlan, command_args: Vec<String>) -> Result<()> {
+pub fn apply_plan(
+    repo: &Repository,
+    plan: &ResetPlan,
+    command_args: Vec<String>,
+) -> Result<ApplyResult> {
+    apply_plan_with_output(repo, plan, command_args, true)
+}
+
+/// Execute a validated reset plan, optionally suppressing human-readable output.
+pub fn apply_plan_with_output(
+    repo: &Repository,
+    plan: &ResetPlan,
+    command_args: Vec<String>,
+    print_output: bool,
+) -> Result<ApplyResult> {
     if !plan.destinations.move_ref && !plan.destinations.index && !plan.destinations.worktree {
         bail!("No executable destination selected");
     }
@@ -94,9 +131,8 @@ pub fn apply_plan(repo: &Repository, plan: &ResetPlan, command_args: Vec<String>
 
     // Aborting an in-progress merge is only legal for a full reset. This runs
     // after the commit point so a pre-commit failure leaves merge state intact.
-    if plan.is_full_reset()
-        && let Err(e) = clear_merge_state(repo)
-    {
+    let aborted_merge = plan.is_full_reset() && crate::merge::is_merge_in_progress(&repo.rusty_dir);
+    if aborted_merge && let Err(e) = clear_merge_state(repo) {
         return Err(e.context(
             "Reset was applied, but clearing merge state failed. \
              Run `rusty recover operation` to complete recovery.",
@@ -119,8 +155,43 @@ pub fn apply_plan(repo: &Repository, plan: &ResetPlan, command_args: Vec<String>
         crate::codegraph::on_reset(&repo.rusty_dir, target_hash, &kg_config)?;
     }
 
-    print_summary(plan);
-    Ok(())
+    if print_output {
+        print_summary(plan);
+    }
+    Ok(result_from_plan(plan, aborted_merge))
+}
+
+fn result_from_plan(plan: &ResetPlan, aborted_merge: bool) -> ApplyResult {
+    let mut changed_paths = std::collections::BTreeSet::new();
+    if let Some(update) = &plan.index_update {
+        for (path, _) in &update.entries_to_add_or_update {
+            changed_paths.insert(path.clone());
+        }
+        for path in &update.entries_to_remove {
+            changed_paths.insert(path.clone());
+        }
+    }
+    for change in &plan.worktree_changes {
+        changed_paths.insert(change.path.clone());
+    }
+    let ref_updated = plan.destinations.move_ref
+        && plan
+            .ref_update
+            .as_ref()
+            .is_some_and(|update| update.from_commit.as_deref() != Some(update.to_commit.as_str()));
+    let index_updated = plan.destinations.index
+        && plan.index_update.as_ref().is_some_and(|update| {
+            !update.entries_to_add_or_update.is_empty() || !update.entries_to_remove.is_empty()
+        });
+    let worktree_updated = plan.destinations.worktree && !plan.worktree_changes.is_empty();
+
+    ApplyResult {
+        ref_updated,
+        index_updated,
+        worktree_updated,
+        aborted_merge,
+        changed_paths: changed_paths.into_iter().collect(),
+    }
 }
 
 /// Write the recovery pointer, record the pending ref update, and move the ref.
@@ -159,11 +230,11 @@ fn apply_ref_update(repo: &Repository, journal: &OperationJournal) -> Result<()>
     Ok(())
 }
 
-fn fail_with_rollback(
+fn fail_with_rollback<T>(
     repo: &Repository,
     journal: &OperationJournal,
     original: anyhow::Error,
-) -> Result<()> {
+) -> Result<T> {
     match abort_journal(repo, journal) {
         Ok(()) => Err(original.context(
             "Reset failed before the commit point. Original index and worktree files were restored.",
@@ -430,6 +501,7 @@ mod tests {
         let old_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: old_blob.clone(),
                 object_type: "blob".to_string(),
@@ -438,6 +510,7 @@ mod tests {
         let new_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: new_blob.clone(),
                 object_type: "blob".to_string(),
@@ -468,6 +541,7 @@ mod tests {
 
     fn plan(fixture: &Fixture, with_index: bool, with_worktree: bool) -> ResetPlan {
         ResetPlan {
+            executables: Default::default(),
             operation_id: "apply-test-op".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -586,6 +660,7 @@ mod tests {
     fn attached_ref_reset_moves_branch_and_writes_recovery_record() {
         let fixture = fixture();
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-attached".to_string(),
             target_commit: fixture.old_commit.clone(),
             destinations: ResetDestinations {
@@ -641,6 +716,7 @@ mod tests {
         write_detached_head(&fixture.repo, Some(&fixture.new_commit)).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-detached".to_string(),
             target_commit: fixture.old_commit.clone(),
             destinations: ResetDestinations {
@@ -675,6 +751,7 @@ mod tests {
     fn ref_drift_after_plan_is_rejected_without_mutation() {
         let fixture = fixture();
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-drift".to_string(),
             target_commit: fixture.old_commit.clone(),
             destinations: ResetDestinations {
@@ -724,6 +801,7 @@ mod tests {
         write_recovery_record(&fixture.repo, &previous).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "ref-noop".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -757,6 +835,7 @@ mod tests {
         let fixture = fixture();
         let nested_blob = write_blob(&fixture.repo.rusty_dir, b"nested");
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "transition-file-to-dir".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -815,6 +894,7 @@ mod tests {
         index.save(&fixture.repo.rusty_dir).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "transition-dir-to-file".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
