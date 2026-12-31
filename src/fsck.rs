@@ -36,6 +36,9 @@ pub struct Problem {
     pub code: &'static str,
     pub message: String,
     pub target: String,
+    /// Actionable remediation advice for this diagnostic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -74,7 +77,7 @@ pub struct FsckReport {
     pub lost_found_written: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FsckOptions {
     pub unreachable: bool,
     pub dangling: bool,
@@ -82,19 +85,6 @@ pub struct FsckOptions {
     pub strict: bool,
     pub lost_found: bool,
     pub json: bool,
-}
-
-impl Default for FsckOptions {
-    fn default() -> Self {
-        Self {
-            unreachable: false,
-            dangling: true,
-            connectivity_only: false,
-            strict: false,
-            lost_found: false,
-            json: false,
-        }
-    }
 }
 
 pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
@@ -108,7 +98,7 @@ pub fn run_fsck(repo_path: &Path, options: &FsckOptions) -> Result<FsckReport> {
     inspect(&repo, options, None)
 }
 
-fn retention(value: &str) -> Result<Duration> {
+pub(crate) fn retention(value: &str) -> Result<Duration> {
     if value == "now" || value == "0" {
         return Ok(Duration::ZERO);
     }
@@ -198,6 +188,7 @@ fn inspect(
             code: "ROOT_READ_ERROR",
             message,
             target: "repository metadata".into(),
+            hint: None,
         });
     }
     if !repo_path.join("HEAD").exists() {
@@ -206,14 +197,16 @@ fn inspect(
             code: "HEAD_MISSING",
             message: "HEAD file does not exist".into(),
             target: "HEAD".into(),
+            hint: None,
         });
     }
 
     // 2. Discover all objects physically stored on disk: (hash, type, path)
     let disk_objects = scan_disk_objects(repo_path, &mut problems);
+    let shallow = crate::commit::shallow(repo_path)?;
     if let Some(cutoff) = cutoff {
-        for id in crate::reflog::retained_heads(repo_path)? {
-            root_refs.push((id, "HEAD reflog".into(), ObjectType::Commit));
+        for id in crate::reflog::retained_commits(repo_path)? {
+            root_refs.push((id, "reflog".into(), ObjectType::Commit));
         }
         // A recent unreachable commit/tree can depend on much older objects.
         for (id, kind, path) in &disk_objects {
@@ -271,6 +264,7 @@ fn inspect(
                                         code: "OBJECT_READ_ERROR",
                                         message: e.to_string(),
                                         target: hash.clone(),
+                                        hint: None,
                                     });
                                     None
                                 }
@@ -284,6 +278,7 @@ fn inspect(
                         code: "OBJECT_READ_ERROR",
                         message: format!("Failed to read object {}: {}", path.display(), e),
                         target: hash.clone(),
+                        hint: None,
                     });
                     None
                 }
@@ -303,6 +298,7 @@ fn inspect(
                                 obj_type, hash, actual_hash
                             ),
                             target: hash.clone(),
+                            hint: None,
                         });
                     }
                 }
@@ -333,6 +329,7 @@ fn inspect(
                                                     hash, entry.name
                                                 ),
                                                 target: hash.clone(),
+                                                hint: None,
                                             });
                                         }
                                         if !seen_names.insert(&entry.name) {
@@ -344,6 +341,7 @@ fn inspect(
                                                     hash, entry.name
                                                 ),
                                                 target: hash.clone(),
+                                                hint: None,
                                             });
                                         }
                                         if !is_valid_hex_hash(&entry.object_hash) {
@@ -355,6 +353,7 @@ fn inspect(
                                                     hash, entry.object_hash
                                                 ),
                                                 target: entry.object_hash.clone(),
+                                                hint: None,
                                             });
                                         }
                                     }
@@ -371,6 +370,7 @@ fn inspect(
                                                     other, hash
                                                 ),
                                                 target: hash.clone(),
+                                                hint: None,
                                             });
                                             ObjectType::Blob
                                         }
@@ -387,14 +387,39 @@ fn inspect(
                                         hash, e
                                     ),
                                     target: hash.clone(),
+                                    hint: None,
                                 });
                             }
                         }
                     }
                     ObjectType::Commit => {
                         commits_checked.fetch_add(1, Ordering::Relaxed);
-                        match crate::commit::parse_commit(bytes, hash) {
+                        match crate::commit::parse_commit(bytes, hash).and_then(|(mut c, meta)| {
+                            crate::commit::apply_boundary(&shallow, hash, &mut c)?;
+                            // A partial fetch may already have supplied some
+                            // parents. Keep every present edge reachable by GC.
+                            if let Some(omitted) = shallow.get(hash) {
+                                for parent in omitted {
+                                    if disk_map.contains_key(&(parent.clone(), ObjectType::Commit)) {
+                                        c.parents.push(parent.clone());
+                                    }
+                                }
+                            }
+                            Ok((c, meta))
+                        }) {
                             Ok((commit, _)) => {
+                                if options.strict && commit.message.trim().is_empty() {
+                                    obj_problems.push(Problem {
+                                        severity: ProblemSeverity::Error,
+                                        code: "EMPTY_COMMIT_MESSAGE",
+                                        message: format!("Commit {hash} has an empty commit message"),
+                                        target: hash.clone(),
+                                        hint: Some(
+                                            "Amend the commit with a non-empty message (rusty commit --amend -m \"...\")."
+                                                .to_string(),
+                                        ),
+                                    });
+                                }
                                 children.push((commit.tree, ObjectType::Tree));
                                 children.extend(
                                     commit.parents.into_iter().map(|p| (p, ObjectType::Commit)),
@@ -406,6 +431,7 @@ fn inspect(
                                     code: "CORRUPT_COMMIT_OBJECT",
                                     message: format!("Invalid commit {hash}: {e:#}"),
                                     target: hash.clone(),
+                                    hint: None,
                                 });
                             }
                         }
@@ -449,6 +475,7 @@ fn inspect(
                                 child_hash, expected_type, p.hash, actual_type
                             ),
                             target: child_hash.clone(),
+                            hint: None,
                         });
                     }
                 }
@@ -461,6 +488,7 @@ fn inspect(
                             expected_type, child_hash, p.obj_type, p.hash
                         ),
                         target: child_hash.clone(),
+                        hint: None,
                     });
                 }
             }
@@ -485,6 +513,7 @@ fn inspect(
                             root_desc, root_hash, actual_type, expected_type
                         ),
                         target: root_hash.clone(),
+                        hint: None,
                     });
                 }
             }
@@ -497,6 +526,7 @@ fn inspect(
                         root_desc, root_hash
                     ),
                     target: root_hash.clone(),
+                    hint: None,
                 });
             }
         }
@@ -617,6 +647,12 @@ fn inspect(
         }
     }
 
+    for problem in &mut problems {
+        if problem.hint.is_none() {
+            problem.hint = default_hint(problem.code).map(str::to_string);
+        }
+    }
+
     let errors_count = problems
         .iter()
         .filter(|p| p.severity == ProblemSeverity::Error)
@@ -648,6 +684,39 @@ fn inspect(
         dangling: dangling_objs,
         lost_found_written,
     })
+}
+
+fn default_hint(code: &str) -> Option<&'static str> {
+    match code {
+        "ROOT_READ_ERROR" => Some(
+            "Inspect the referenced repository metadata and repair or restore it before continuing.",
+        ),
+        "HEAD_MISSING" => {
+            Some("Restore HEAD as `ref: refs/heads/<branch>` or a commit hash from a backup.")
+        }
+        "OBJECT_READ_ERROR"
+        | "CORRUPT_OBJECT_HASH_MISMATCH"
+        | "CORRUPT_TREE_OBJECT"
+        | "CORRUPT_COMMIT_OBJECT"
+        | "MISSING_OBJECT"
+        | "OBJECT_TYPE_MISMATCH"
+        | "REF_OBJECT_TYPE_MISMATCH" => Some(
+            "Restore the object from a backup or remote, then rerun `rusty fsck --strict` before maintenance.",
+        ),
+        "TREE_INVALID_ENTRY_NAME"
+        | "TREE_DUPLICATE_ENTRY"
+        | "INVALID_HASH_SYNTAX"
+        | "TREE_UNKNOWN_OBJECT_TYPE" => {
+            Some("Repair the malformed tree object from a trusted backup or remote copy.")
+        }
+        "BROKEN_REF" => Some(
+            "Point the ref at an existing commit, or inspect recovery options with `rusty reflog` and `rusty fsck --unreachable`.",
+        ),
+        "UNEXPECTED_OBJECT_FILENAME" => Some(
+            "Move stray files out of `.rusty/objects/` or remove them if they are not repository data.",
+        ),
+        _ => None,
+    }
 }
 
 fn is_valid_hex_hash(s: &str) -> bool {
@@ -689,6 +758,7 @@ fn scan_disk_objects(
                                 subdir, file_name
                             ),
                             target: file_name.clone(),
+                            hint: None,
                         });
                     }
 
@@ -705,6 +775,7 @@ fn scan_disk_objects(
                 code: "OBJECT_READ_ERROR",
                 message: e.to_string(),
                 target: subdir.into(),
+                hint: None,
             });
         }
     }
@@ -735,6 +806,9 @@ pub fn print_fsck_report(report: &FsckReport, options: &FsckOptions) {
                     problem.code, problem.message, problem.target
                 );
             }
+        }
+        if let Some(hint) = &problem.hint {
+            eprintln!("  hint: {hint}");
         }
     }
 
@@ -1036,9 +1110,11 @@ mod tests {
         let t2 = write_tree(&repo_path, &[("orphan.txt", "blob", &b2)]);
         let c2 = write_commit(&repo_path, &t2, &[], "abandoned commit");
 
-        let mut opts = FsckOptions::default();
-        opts.unreachable = true;
-        opts.dangling = true;
+        let opts = FsckOptions {
+            unreachable: true,
+            dangling: true,
+            ..Default::default()
+        };
         let report = run_fsck(&repo_path, &opts).unwrap();
 
         assert!(report.is_clean);
@@ -1056,7 +1132,7 @@ mod tests {
 
         let b_orphan = write_blob(&repo_path, b"standalone dangling blob");
         let opts = FsckOptions {
-            dangling: true,
+            dangling: false,
             lost_found: true,
             ..Default::default()
         };

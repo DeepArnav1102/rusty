@@ -15,7 +15,7 @@ fn paused(operation: &str) -> Repo {
     repo.stage("local", "from main");
     repo.run(&["commit", "-m", "main"]);
     repo.put("draft", "untracked before the operation");
-    repo.run(&[operation, "topic"]);
+    repo.refuse(&[operation, "topic"], "paused with conflicts");
     assert!(repo.read("file").starts_with(b"<<<<<<< "));
     repo
 }
@@ -25,6 +25,34 @@ fn staged(repo: &Repo, path: &str) -> Option<String> {
     index["entries"][path]["blob_hash"]
         .as_str()
         .map(String::from)
+}
+
+#[test]
+fn rebase_status_has_one_banner_and_preserves_progress_and_instructions() {
+    let repo = paused("rebase");
+    for resolved in [false, true] {
+        if resolved {
+            repo.stage("file", "resolved\n");
+        }
+        let json = repo.command(&["status", "--json"]);
+        assert!(json.status.success());
+        let status: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+        let operation = &status["operation"];
+        assert_eq!(operation["kind"], "rebase");
+        assert_eq!(operation["completed"], 0);
+        assert_eq!(operation["total"], 1);
+        let out = repo.command(&["status"]);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(text.matches("rebase in progress").count(), 1, "{text}");
+        assert!(text.contains("0/1 completed"));
+        assert!(text.contains(&operation["target"].as_str().unwrap()[..8]));
+        assert!(text.contains("rusty rebase --continue") && text.contains("rusty rebase --abort"));
+        assert!(!text.contains("rusty commit"));
+        let short = repo.command(&["status", "--short"]);
+        assert!(short.status.success());
+        assert!(!String::from_utf8_lossy(&short.stdout).contains("in progress"));
+    }
 }
 
 #[test]
@@ -246,11 +274,22 @@ fn abort_between_replays_preserves_the_edit_that_stopped_replay() {
     repo.run(&["commit", "-m", "first"]);
     repo.stage("next", "later");
     repo.run(&["commit", "-m", "second"]);
-    repo.run(&["rebase", "topic"]);
+    repo.refuse(&["rebase", "topic"], "paused with conflicts");
     repo.stage("file", "resolved");
     repo.put("keep", "unrelated work");
     repo.refuse(&["rebase", "--continue"], "keep");
     assert!(!repo.root.join(".rusty/MERGE_STATE").exists());
+    let status = repo.command(&["status"]);
+    assert!(status.status.success());
+    let text = String::from_utf8(status.stdout).unwrap();
+    assert!(text.contains("1/2 completed"), "{text}");
+    assert!(text.contains("rusty rebase --continue") && text.contains("rusty rebase --abort"));
+    assert!(!text.contains("Unmerged paths") && !text.contains("rebase --skip"));
+    let report: serde_json::Value =
+        serde_json::from_slice(&repo.command(&["status", "--json"]).stdout).unwrap();
+    assert_eq!(report["operation"]["kind"], "rebase");
+    assert_eq!(report["operation"]["completed"], 1);
+    assert!(report["operation"]["target"].is_null());
     repo.run(&["rebase", "--abort"]);
     assert_eq!(repo.read("keep"), b"unrelated work");
     assert_eq!(repo.read("file"), b"main");

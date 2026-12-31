@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rayon::prelude::*;
 
 pub mod binary;
@@ -32,6 +32,8 @@ pub struct DiffArgs {
     pub from: Option<String>,
     pub to: Option<String>,
     pub cached: bool,
+    pub quiet: bool,
+    pub ext_diff: bool,
     pub pathspec: Vec<String>,
     pub algorithm: DiffAlgorithm,
     pub context: usize,
@@ -47,10 +49,97 @@ pub struct DiffArgs {
 
 /// Run `rusty diff` against the repository at `repo_path` (the `.rusty`
 /// directory) and write the rendered result to `out`.
-pub fn run_diff(repo_path: &Path, args: &DiffArgs, out: &mut dyn Write) -> Result<()> {
+pub fn run_diff(repo_path: &Path, args: &DiffArgs, out: &mut dyn Write) -> Result<bool> {
     let diff = build_diff(repo_path, args)?;
-    let renderer = build_renderer(args.format, args.color);
-    renderer.render(&diff, out)?;
+    if args.ext_diff {
+        out.flush()?;
+        run_external_diff(repo_path, args, &diff)?;
+        return Ok(!diff.is_empty());
+    }
+    if !args.quiet {
+        let renderer = build_renderer(args.format, args.color);
+        renderer.render(&diff, out)?;
+        out.flush()?;
+    }
+    Ok(!diff.is_empty())
+}
+
+fn external_diff_command(repo_path: &Path) -> Result<String> {
+    if let Some(command) = std::env::var_os("RUSTY_EXTERNAL_DIFF")
+        .or_else(|| std::env::var_os("GIT_EXTERNAL_DIFF"))
+        .filter(|v| !v.is_empty())
+    {
+        return Ok(command.to_string_lossy().into_owned());
+    }
+    if let Ok(config) = crate::config::effective(repo_path)
+        && let Some(command) = config
+            .get("diff")
+            .and_then(|v| v.get("external"))
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+    {
+        return Ok(command.to_string());
+    }
+    anyhow::bail!(
+        "No external diff tool configured; set RUSTY_EXTERNAL_DIFF, GIT_EXTERNAL_DIFF or diff.external"
+    );
+}
+
+fn run_external_diff(repo_path: &Path, args: &DiffArgs, diff: &Diff) -> Result<()> {
+    if diff.is_empty() {
+        return Ok(());
+    }
+    let command = external_diff_command(repo_path)?;
+    let (from_spec, to_spec) = resolve_defaults(repo_path, args)?;
+    let from_side = load_side(repo_path, &from_spec, &|_| true)?;
+    let to_side = load_side(repo_path, &to_spec, &|_| true)?;
+    let temp = tempfile::tempdir()?;
+    let old_file = temp.path().join("old");
+    let new_file = temp.path().join("new");
+    for file in &diff.files {
+        let old_path = match &file.status {
+            FileStatus::Renamed { from } => from.as_str(),
+            _ => file.path.as_str(),
+        };
+        let old_bytes = if file.old_hash.is_some() {
+            from_side.source(repo_path, old_path)?.as_slice().to_vec()
+        } else {
+            Vec::new()
+        };
+        let new_bytes = if file.new_hash.is_some() {
+            to_side.source(repo_path, &file.path)?.as_slice().to_vec()
+        } else {
+            Vec::new()
+        };
+        std::fs::write(&old_file, &old_bytes)?;
+        std::fs::write(&new_file, &new_bytes)?;
+        let mode = |exec: Option<bool>| {
+            if exec == Some(true) {
+                "100755"
+            } else {
+                "100644"
+            }
+        };
+        let old_mode = mode(from_side.executable(old_path));
+        let new_mode = mode(to_side.executable(&file.path));
+        let zero = "0".repeat(64);
+        let old_hash = file.old_hash.as_deref().unwrap_or(&zero);
+        let new_hash = file.new_hash.as_deref().unwrap_or(&zero);
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{command} \"$@\""))
+            .arg("rusty-external-diff")
+            .arg(&file.path)
+            .arg(&old_file)
+            .arg(old_hash)
+            .arg(old_mode)
+            .arg(&new_file)
+            .arg(new_hash)
+            .arg(new_mode)
+            .status()
+            .with_context(|| format!("Failed to run external diff command: {command}"))?;
+        anyhow::ensure!(status.success(), "External diff command failed ({status})");
+    }
     Ok(())
 }
 
@@ -255,11 +344,17 @@ fn resolve_defaults(repo_path: &Path, args: &DiffArgs) -> Result<(TreeSpec, Tree
 
     match (args.cached, args.from.as_deref(), args.to.as_deref()) {
         (true, _, _) => {
-            // `rusty diff --cached`: HEAD vs index.
+            // `rusty diff --cached`: HEAD vs index. Before the first commit,
+            // the old side is the empty tree so staged additions are visible.
             if args.from.is_some() || args.to.is_some() {
                 anyhow::bail!("`--cached` cannot be combined with explicit revisions");
             }
-            Ok((head_spec, TreeSpec::Index))
+            let from = if crate::repository::get_head_commit(repo_path)?.is_some() {
+                head_spec
+            } else {
+                TreeSpec::Empty
+            };
+            Ok((from, TreeSpec::Index))
         }
         (false, Some(a), Some(b)) => Ok((resolve_spec(a)?, resolve_spec(b)?)),
         (false, Some(a), None) => {
@@ -283,6 +378,7 @@ fn resolve_defaults(repo_path: &Path, args: &DiffArgs) -> Result<(TreeSpec, Tree
 fn spec_label(spec: &TreeSpec) -> Option<String> {
     match spec {
         TreeSpec::Tree(h) => Some(format!("tree:{h}")),
+        TreeSpec::Empty => Some("empty".to_string()),
         TreeSpec::Index => Some("index".to_string()),
         TreeSpec::Worktree => Some("worktree".to_string()),
         TreeSpec::Commit(s) => Some(s.clone()),
@@ -553,6 +649,8 @@ mod tests {
             from: None,
             to: None,
             cached: false,
+            quiet: false,
+            ext_diff: false,
             pathspec: Vec::new(),
             algorithm: DiffAlgorithm::Myers,
             context: 3,

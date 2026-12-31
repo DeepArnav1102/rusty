@@ -10,7 +10,8 @@ This module implements `rusty reset` and `rusty recover reset` using an explicit
 | `plan.rs` | Builds `ResetPlan` (`ResetDestinations`, `ResetRequest`, `ChangeKind`) comparing `HEAD`, index, and working tree against the target commit. |
 | `validate.rs` | Safety checks (`validate_request`, `validate_plan`, `plan_has_destructive_warnings`), detecting conflicting, symlinked, or metadata paths before mutation. |
 | `apply.rs` | Executes the validated plan through `src/state/operation.rs` with locking, checksummed backups, and phased journaling. |
-| `recover.rs` | Implements `rusty recover reset` using `.rusty/refs/recover/last-reset` to inspect or restore the ref moved by the most recent completed reset. |
+| `history.rs` | Retains completed reset snapshots under `.rusty/refs/recover/operations/<id>/` with checksummed index/worktree backups, recovery events and history rows. |
+| `recover.rs` | Implements `rusty recover reset` with history listing, operation selection, ref restoration and optional index/worktree restoration from retained snapshots. |
 
 ## The Three-Lever Model
 
@@ -29,10 +30,10 @@ Compatibility aliases (`--soft`, `--mixed`, `--hard`) cannot be combined with ea
 ## Planning, Confirmation & Recovery
 
 - `--dry-run` (`-n`): prints the computed `ResetPlan` and safety checks without mutating anything.
-- `--json` (`-j`): emits the plan as JSON and exits.
+- `--json` (`-j`): emits a structured report with `status` (`preview`, `completed` or `noop`), `dry_run`, `executed`, `plan` and `result`. Without `--dry-run` it executes using the same confirmation rules as text output and suppresses human output; non-interactive runs still require `--yes`.
 - `--yes` (`-y`): skips interactive confirmation prompts for destructive changes (non-interactive runs without `--yes` refuse destructive plans).
 - `-- <paths>`: restricts `--index` and/or `--worktree` changes to literal repo-relative paths.
-- **Undo:** `rusty recover reset [--dry-run] [--json] [--yes]` inspects or restores the previous ref saved in `.rusty/refs/recover/last-reset`.
+- **Undo:** `rusty recover reset [--dry-run] [--json] [--yes]` restores the ref moved by the most recent completed reset. `--list` shows retained history and state, `--operation <id>` selects an earlier reset, and `--index`, `--worktree` or `--hard` optionally restore the pre-reset index and working tree from the checksummed snapshot. Recovery refuses stale refs, untracked collisions and tampered backups, records recovery events for history/reflog, and preserves GC roots for snapshot index blobs.
 
 ## Target Syntax
 

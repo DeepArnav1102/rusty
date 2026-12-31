@@ -128,6 +128,7 @@ impl RepoLock {
 
 /// Policy is checked after taking the lock, before reading mutable inputs.
 pub enum Mutation {
+    StashPush,
     Restore,
     Bisect,
     Stage,
@@ -152,7 +153,12 @@ pub fn begin(path: &Path, action: Mutation) -> Result<RepoLock> {
             .map_err(anyhow::Error::from)
     };
     let rebase = present("REBASE_STATE")?;
-    if present("BISECT_STATE")? && !matches!(action, Mutation::Bisect | Mutation::Restore) {
+    if present("BISECT_STATE")?
+        && !matches!(
+            action,
+            Mutation::Bisect | Mutation::Restore | Mutation::StashPush
+        )
+    {
         bail!("Bisect in progress. Run `rusty bisect reset` first.");
     }
     let merge = present("MERGE_HEAD")?;

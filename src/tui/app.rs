@@ -826,12 +826,6 @@ impl App {
             return;
         };
 
-        if self.creds.is_none() {
-            self.log_warn("Pull requires authentication. Please log in first.");
-            self.open_login_modal();
-            return;
-        }
-
         self.log_cmd("rusty pull");
         let (res, out) = capture_stdout(|| crate::pull::pull(&repo_path));
         if !out.trim().is_empty() {
@@ -952,8 +946,8 @@ impl App {
 
     pub fn run_whoami(&mut self) {
         self.log_cmd("rusty whoami");
-        match auth::load_credentials() {
-            Ok(Some(creds)) => {
+        match auth::verified(None, None) {
+            Ok(creds) => {
                 self.creds = Some(creds.clone());
                 self.log_info(&format!("Logged in as: {}", creds.email));
                 if let Some(ref u) = creds.username {
@@ -961,11 +955,8 @@ impl App {
                 }
                 self.log_info(&format!("Server:       {}", creds.server));
             }
-            Ok(None) => {
-                self.creds = None;
-                self.log_warn("Not logged in. Press [Tab] to authenticate.");
-            }
             Err(e) => {
+                self.creds = None;
                 self.log_error(&format!("Credentials error: {}", e));
             }
         }
@@ -976,15 +967,14 @@ impl App {
         // auth::logout() calls println!() internally. We must capture its stdout
         // output so it never writes raw bytes directly to the TUI's alternate screen,
         // which would corrupt the terminal display ("UI disappears" bug).
-        let (res, out) = capture_stdout(|| auth::logout());
+        let (res, out) = capture_stdout(|| auth::logout(None, None, false));
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }
         match res {
             Ok(_) => {
-                self.creds = None;
-                self.log_success("Logged out successfully. Credentials removed.");
-                self.status_message = "Logged out".to_string();
+                self.creds = auth::load_credentials().unwrap_or(None);
+                self.status_message = "Saved accounts updated".to_string();
             }
             Err(e) => {
                 self.log_error(&format!("Logout error: {}", e));
@@ -1020,103 +1010,19 @@ impl App {
             return;
         }
 
-        self.log_info(&format!("Authenticating with {}...", server));
-
-        let client = match reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                self.auth_error = Some(format!("HTTP error: {}", e));
-                return;
-            }
-        };
-
-        let login_url = format!("{}/api/v1/auth/cli/login", server);
-        let mut resp = client
-            .post(&login_url)
-            .json(&serde_json::json!({
-                "email": email,
-                "pat": token,
-            }))
-            .send();
-
-        if let Ok(ref res) = resp {
-            if res.status() == reqwest::StatusCode::NOT_FOUND {
-                let alt_cli_url = format!("{}/api/v1/auth/cli-login", server);
-                if let Ok(alt_res) = client
-                    .post(&alt_cli_url)
-                    .json(&serde_json::json!({
-                        "email": email,
-                        "pat": token,
-                    }))
-                    .send()
-                {
-                    resp = Ok(alt_res);
-                }
-            }
+        self.auth_token.clear();
+        if self.auth_field == AuthField::Token {
+            self.cursor_pos = 0;
         }
-
-        let (is_success, username) = match resp {
-            Ok(res) => {
-                let status = res.status();
-                let text = res.text().unwrap_or_default();
-                if status.is_success() {
-                    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-                    let u = parsed["data"]["user"]["username"]
-                        .as_str()
-                        .map(|s| s.to_string());
-                    (true, u)
-                } else {
-                    let err_msg =
-                        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) {
-                            parsed["message"].as_str().unwrap_or(&text).to_string()
-                        } else {
-                            text
-                        };
-                    self.auth_error = Some(format!("Rejected ({}): {}", status, err_msg));
-                    (false, None)
-                }
+        match auth::login_and_save(&server, email.clone(), token) {
+            Err(e) => self.auth_error = Some(e.to_string()),
+            Ok(creds) => {
+                self.creds = Some(creds);
+                self.auth_error = None;
+                self.active_modal = ActiveModal::None;
+                self.log_success(&format!("Successfully logged in as {}", email));
+                self.status_message = format!("Logged in as {}", email);
             }
-            Err(err) => {
-                let alt_url = format!("{}/auth/verify-token", server);
-                match client
-                    .post(&alt_url)
-                    .json(&serde_json::json!({ "email": email, "token": token }))
-                    .send()
-                {
-                    Ok(res) if res.status().is_success() => (true, None),
-                    _ => {
-                        self.auth_error = Some(format!("Connection error: {}", err));
-                        (false, None)
-                    }
-                }
-            }
-        };
-
-        if is_success {
-            let creds = Credentials {
-                email: email.clone(),
-                token,
-                server: server.clone(),
-                username,
-            };
-
-            if let Ok(home) = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Home missing")) {
-                let rusty_home = home.join(".rusty");
-                let _ = std::fs::create_dir_all(&rusty_home);
-                let _ = std::fs::write(
-                    rusty_home.join("credentials.json"),
-                    serde_json::to_string_pretty(&creds).unwrap_or_default(),
-                );
-            }
-
-            self.creds = Some(creds);
-            self.auth_error = None;
-            self.active_modal = ActiveModal::None;
-            self.log_success(&format!("Successfully logged in as {}", email));
-            self.status_message = format!("Logged in as {}", email);
         }
     }
 
@@ -1404,6 +1310,7 @@ fn handle_modal_keys(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
 
         ActiveModal::AuthLogin => match code {
             KeyCode::Esc => {
+                app.auth_token.clear();
                 app.active_modal = ActiveModal::None;
                 app.auth_error = None;
             }

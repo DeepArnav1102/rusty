@@ -277,7 +277,7 @@ fn conflict_resolution_is_atomic_across_paths_and_previews() {
         repo.stage("file", branch);
         repo.run(&["commit", "-m", branch]);
     }
-    repo.run(&["merge", "topic"]);
+    repo.refuse(&["merge", "topic"], "paused with conflicts");
     repo.put("file", "resolved");
     let snapshot = || [".rusty/MERGE_STATE", ".rusty/index", "file", "keep"].map(|p| repo.read(p));
     let before = snapshot();

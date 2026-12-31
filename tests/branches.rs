@@ -156,12 +156,12 @@ fn create_and_switch_at_another_revision_is_all_or_nothing() {
     repo.stage("file", "second");
     repo.stage("extra", "tracked");
     repo.run(&["commit", "-m", "next"]);
-    repo.put("keep", "dirty");
+    repo.put("file", "dirty");
     let before = snapshot(&repo);
     repo.refuse(&["checkout", "-b", "old", "HEAD^"], "local changes");
     assert_eq!(snapshot(&repo), before);
     assert!(!repo.root.join(".rusty/refs/heads/old").exists());
-    repo.run(&["restore", "keep"]);
+    repo.run(&["restore", "file"]);
     repo.run(&["checkout", "-b", "old", "HEAD^"]);
     assert_eq!(repo.read("file"), b"base");
     assert!(!repo.root.join("extra").exists());
@@ -211,7 +211,9 @@ fn branch_beats_tag_and_explicit_detach_never_creates_a_tracking_ref() {
     repo.run(&["commit", "-m", "next"]);
     repo.run(&["tag", "topic"]);
     repo.put(".rusty/refs/remotes/origin/remote", tip(&repo, "main"));
-    repo.run(&["checkout", "topic"]);
+    let checkout = repo.command(&["checkout", "topic"]);
+    assert!(checkout.status.success());
+    assert!(String::from_utf8_lossy(&checkout.stderr).contains("ambiguous revision 'topic'"));
     assert_eq!(repo.read("file"), b"base");
     assert_eq!(output(&repo, &["branch", "--show-current"]), "topic\n");
     repo.run(&["switch", "--detach", "origin/remote"]);
@@ -221,9 +223,77 @@ fn branch_beats_tag_and_explicit_detach_never_creates_a_tracking_ref() {
     repo.refuse(&["branch", "-m", "renamed"], "detached");
     repo.run(&["checkout", "-b", "saved"]);
     assert_eq!(tip(&repo, "saved"), tip(&repo, "main"));
-    repo.run(&["checkout", "remote"]);
+    repo.run(&["tag", "remote", "topic"]);
+    let tracking = repo.command(&["checkout", "remote"]);
+    assert!(tracking.status.success());
+    assert!(String::from_utf8_lossy(&tracking.stderr).contains("using refs/remotes/origin/remote"));
     assert_eq!(tip(&repo, "remote"), tip(&repo, "main"));
     assert_eq!(output(&repo, &["branch", "--show-current"]), "remote\n");
+}
+
+#[test]
+fn ambiguous_revisions_warn_once_and_leave_stdout_machine_readable() {
+    let repo = Repo::new();
+    repo.base();
+    let base = tip(&repo, "main");
+    repo.run(&["tag", "main"]);
+    repo.stage("file", "next");
+    repo.run(&["commit", "-m", "next"]);
+    let current = tip(&repo, "main");
+    let result = repo.command(&["rev-parse", "main", "main~1", "main"]);
+    assert!(result.status.success());
+    assert_eq!(
+        result.stdout,
+        format!("{current}\n{base}\n{current}\n").as_bytes()
+    );
+    let warning = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(warning.matches("ambiguous revision").count(), 1);
+    assert!(warning.contains("using refs/heads/main") && warning.contains("refs/tags/main"));
+    let exact = repo.command(&["rev-parse", "refs/tags/main", "refs/heads/main", "topic"]);
+    assert!(exact.status.success() && exact.stderr.is_empty());
+    assert_eq!(
+        exact.stdout,
+        format!("{base}\n{current}\n{base}\n").as_bytes()
+    );
+    repo.put(".rusty/refs/remotes/origin/main", &current);
+    repo.run(&["tag", "origin/main", &base]);
+    let remote = repo.command(&["rev-parse", "origin/main"]);
+    assert!(remote.status.success());
+    assert_eq!(remote.stdout, format!("{current}\n").as_bytes());
+    assert!(String::from_utf8_lossy(&remote.stderr).contains("using refs/remotes/origin/main"));
+}
+
+#[test]
+fn overwrite_refusals_name_the_invoking_command_and_preserve_local_state() {
+    let repo = Repo::new();
+    repo.base();
+    repo.run(&["switch", "topic"]);
+    repo.stage("file", "topic");
+    repo.stage("dir/new", "incoming");
+    repo.run(&["commit", "-m", "topic"]);
+    repo.run(&["switch", "main"]);
+    repo.stage("file", "local");
+    let staged = snapshot(&repo);
+    repo.refuse(&["switch", "topic"], "Cannot switch: staged changes");
+    repo.refuse(
+        &["switch", "--orphan", "empty"],
+        "Cannot switch: staged changes",
+    );
+    repo.refuse(&["checkout", "topic"], "Cannot checkout: staged changes");
+    assert_eq!(snapshot(&repo), staged);
+    repo.stage("file", "base");
+    let before = snapshot(&repo);
+    repo.put("dir", "blocking");
+    repo.refuse(&["switch", "topic"], "Cannot switch: untracked file 'dir'");
+    assert_eq!(repo.read("dir"), b"blocking");
+    fs::remove_file(repo.root.join("dir")).unwrap();
+    repo.put("dir/new", "mine");
+    repo.refuse(
+        &["switch", "topic"],
+        "Cannot switch: untracked path 'dir/new'",
+    );
+    assert_eq!(repo.read("dir/new"), b"mine");
+    assert_eq!(snapshot(&repo), before);
 }
 
 #[cfg(unix)]

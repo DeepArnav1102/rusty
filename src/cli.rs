@@ -75,6 +75,21 @@ pub struct RmArgs {
 
 #[derive(clap::Args, Debug)]
 pub struct BranchArgs {
+    /// Track an existing local branch or origin/name
+    #[arg(
+        short = 'u',
+        long,
+        group = "action",
+        conflicts_with = "second",
+        value_name = "UPSTREAM"
+    )]
+    pub set_upstream_to: Option<String>,
+    /// Disable upstream tracking for a branch
+    #[arg(long, group = "action", conflicts_with = "second")]
+    pub unset_upstream: bool,
+    /// Print the upstream branch, if configured
+    #[arg(long, group = "action", conflicts_with = "second")]
+    pub show_upstream: bool,
     /// Branch name, or the old name when moving a named branch
     pub name: Option<String>,
     /// Starting revision (default HEAD), or the new name with -m
@@ -146,6 +161,15 @@ pub struct LogArgs {
     /// Match a case-insensitive substring anywhere in the commit message
     #[arg(long)]
     pub grep: Option<String>,
+    /// Only include commits at or after this date (YYYY-MM-DD, RFC3339, epoch or 'N days ago')
+    #[arg(long, value_name = "DATE")]
+    pub since: Option<String>,
+    /// Only include commits at or before this date (YYYY-MM-DD, RFC3339, epoch or 'N days ago')
+    #[arg(long, value_name = "DATE")]
+    pub until: Option<String>,
+    /// Emit commit metadata as a JSON array
+    #[arg(long, conflicts_with_all = ["oneline", "graph"])]
+    pub json: bool,
     /// Start at REV, or exclude ancestors of A from the history of B
     #[arg(value_name = "REV|A..B")]
     pub revision: Option<String>,
@@ -165,14 +189,18 @@ pub struct MaintenanceArgs {
 }
 
 #[derive(clap::Args, Debug)]
-#[group(required = true, multiple = false)]
 pub struct ReplayArgs {
-    pub revision: Option<String>,
+    /// Commits or two-dot ranges
+    #[arg(required_unless_present_any=["resume","abort","skip"],conflicts_with_all=["resume","abort","skip"])]
+    pub revision: Vec<String>,
+    /// Stage the result without creating commits
+    #[arg(short = 'n', long, requires = "revision")]
+    pub no_commit: bool,
     /// Commit the staged resolution
-    #[arg(long = "continue")]
+    #[arg(long = "continue",conflicts_with_all=["abort","skip"])]
     pub resume: bool,
     /// Cancel the pending operation
-    #[arg(long)]
+    #[arg(long, conflicts_with = "skip")]
     pub abort: bool,
     /// Skip the pending cherry-pick
     #[arg(long)]
@@ -272,6 +300,9 @@ pub enum Commands {
     Prune(MaintenanceArgs),
     /// Switch to a branch or create one at an optional starting revision
     Switch {
+        /// Start an unborn branch with an empty index and no tracked files
+        #[arg(long,conflicts_with_all=["create","detach","target"],value_name="NEW_BRANCH")]
+        orphan: Option<String>,
         /// Create a new branch at the starting revision (default HEAD)
         #[arg(
             short,
@@ -285,42 +316,17 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "d")]
         detach: bool,
         /// Branch, or starting revision with -c or --detach
-        #[arg(required_unless_present_any = ["create", "detach"])]
+        #[arg(required_unless_present_any = ["create", "detach","orphan"])]
         target: Option<String>,
     },
     /// List, create or delete lightweight or annotated tags
-    Tag {
-        #[arg(short, long, requires = "name", conflicts_with = "revision")]
-        delete: bool,
-        /// Create an annotated tag with a message
-        #[arg(short, long, requires = "message")]
-        annotate: bool,
-        /// Tag message (implies --annotate)
-        #[arg(short, long, requires = "name", conflicts_with = "delete")]
-        message: Option<String>,
-        /// List tags with the first line of each annotation
-        #[arg(short = 'n', long, conflicts_with = "name")]
-        notes: bool,
-        name: Option<String>,
-        revision: Option<String>,
-    },
+    Tag(crate::tag::Args),
     /// Read, list, set or remove a repository setting
     Config(ConfigArgs),
     /// Show a commit or print a file at REV:path
-    Show {
-        #[arg(default_value = "HEAD")]
-        object: String,
-    },
-    /// Search tracked text files for a literal string
-    Grep {
-        #[arg(short = 'n', long)]
-        line_number: bool,
-        #[arg(short = 'i', long)]
-        ignore_case: bool,
-        #[arg(long)]
-        cached: bool,
-        pattern: String,
-    },
+    Show(crate::show::Args),
+    /// Search tracked text files, the index, or a revision for a pattern
+    Grep(crate::grep::Args),
     /// Restore selected files from the index or a revision
     Restore(RestoreArgs),
     /// Move files or directories and their index entries
@@ -334,12 +340,18 @@ pub enum Commands {
     },
     /// Preview untracked files; -f removes them
     Clean(CleanArgs),
-    /// Apply the changes of one non-merge commit
+    /// Apply non-merge commits or ranges in sequence
     CherryPick(ReplayArgs),
-    /// Commit the inverse of a non-merge commit
+    /// Apply the inverse of commits or ranges
     Revert {
+        /// Select a merge parent, numbered from one
+        #[arg(short = 'm', long, requires = "revision")]
+        mainline: Option<usize>,
+        /// Stage the result without creating commits
+        #[arg(short = 'n', long, requires = "revision")]
+        no_commit: bool,
         #[arg(required_unless_present_any = ["resume", "abort"])]
-        revision: Option<String>,
+        revision: Vec<String>,
         /// Commit the staged resolution
         #[arg(long = "continue", conflicts_with_all = ["revision", "abort"])]
         resume: bool,
@@ -348,7 +360,7 @@ pub enum Commands {
         abort: bool,
     },
     /// Inspect recorded branch and HEAD changes
-    Reflog,
+    Reflog(crate::reflog::Args),
     /// Resolve revisions to commit IDs or print the repository root
     RevParse {
         /// Print a unique abbreviated commit ID
@@ -362,13 +374,12 @@ pub enum Commands {
     },
     /// Find a regression along first-parent history
     Bisect {
-        #[arg(value_parser=["start","good","bad","reset","log"])]
-        action: String,
-        revision: Option<String>,
-        good: Option<String>,
+        #[command(subcommand)]
+        action: crate::bisect::Action,
     },
     /// Launch interactive Terminal UI dashboard
     Tui,
+    /// Create a repository in the current or specified directory
     Init {
         #[arg(short = 'b', long, default_value = "main")]
         initial_branch: String,
@@ -377,6 +388,7 @@ pub enum Commands {
         #[arg(default_value = ".")]
         directory: std::path::PathBuf,
     },
+    /// Compute an object ID and store the object unless --hash-only is set
     HashObject {
         #[arg(required_unless_present = "stdin")]
         file: Option<String>,
@@ -391,6 +403,7 @@ pub enum Commands {
     },
     /// Stage files and deletions for the next commit
     Add(AddArgs),
+    /// Show staged, unstaged and untracked changes
     Status {
         #[arg(short, long, conflicts_with = "json")]
         short: bool,
@@ -417,15 +430,19 @@ pub enum Commands {
         #[arg(required_unless_present = "stdin")]
         paths: Vec<String>,
     },
+    /// Write the staged tree or a selected subtree and print its ID
     WriteTree {
         #[arg(long, visible_alias = "subtree")]
         prefix: Option<String>,
     },
+    /// Record staged changes in a new commit or amend the latest commit
     Commit(CommitArgs),
     /// Show commit history (plain log previews five commits)
     Log(LogArgs),
-    Push,
-    Fetch,
+    /// Send local objects and update references on a remote
+    Push(crate::push::Options),
+    /// Download remote objects and update tracking references
+    Fetch(crate::fetch::Options),
     /// Show changes between commits, the index, or the working tree
     Diff {
         /// Old side: commit, branch, revision, `index`, or `worktree`
@@ -494,6 +511,30 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "j", conflicts_with_all = ["format", "stat", "numstat"])]
         json: bool,
 
+        /// Return exit code 1 when changes are present
+        #[arg(long)]
+        exit_code: bool,
+
+        /// Suppress output and return exit code 1 when changes are present
+        #[arg(short = 'q', long)]
+        quiet: bool,
+
+        /// Print only changed paths
+        #[arg(long, conflicts_with_all = ["format", "stat", "numstat", "json", "name_status", "word_diff"])]
+        name_only: bool,
+
+        /// Print a status letter and changed paths
+        #[arg(long, conflicts_with_all = ["format", "stat", "numstat", "json", "name_only", "word_diff"])]
+        name_status: bool,
+
+        /// Highlight only changed words inside modified lines
+        #[arg(long, conflicts_with_all = ["format", "stat", "numstat", "json", "name_only", "name_status"])]
+        word_diff: bool,
+
+        /// Run an external diff command for each changed file
+        #[arg(long, conflicts_with_all = ["format", "stat", "numstat", "json", "name_only", "name_status", "word_diff"])]
+        ext_diff: bool,
+
         /// Colour output: auto, always, never
         #[arg(
             short = 'C',
@@ -504,12 +545,16 @@ pub enum Commands {
         )]
         color: ColorChoice,
     },
-    Clone {
-        url: String,
-        directory: Option<String>,
-    },
+    /// Copy a remote repository into a local directory
+    Clone(crate::clone::Options),
     /// Switch branches, inspect a revision or restore paths after --
     Checkout {
+        /// Restore our side of unresolved paths without staging them
+        #[arg(long,conflicts_with_all=["theirs","branch","detach"])]
+        ours: bool,
+        /// Restore the incoming side of unresolved paths without staging them
+        #[arg(long,conflicts_with_all=["branch","detach"])]
+        theirs: bool,
         /// Create and switch to a new branch at the given revision (default HEAD)
         #[arg(short = 'b', long, visible_alias = "b", value_name = "NEW_BRANCH", conflicts_with_all = ["detach", "paths"])]
         branch: Option<String>,
@@ -525,20 +570,49 @@ pub enum Commands {
     },
     /// Remove tracked files from the index and working tree
     Rm(RmArgs),
+    /// Authenticate with a server and save the account credentials
     Login {
         #[arg(short, long, visible_alias = "s")]
         server: Option<String>,
+        #[arg(long)]
+        email: Option<String>,
+        /// Read a single PAT from stdin; supply --email or RUSTY_EMAIL
+        #[arg(long)]
+        token_stdin: bool,
     },
-    Logout,
-    Whoami,
+    /// Remove the current saved account, a server's accounts, or all accounts
+    Logout {
+        #[arg(short, long)]
+        server: Option<String>,
+        #[arg(long, alias = "email")]
+        account: Option<String>,
+        #[arg(long,conflicts_with_all=["server","account"])]
+        all: bool,
+    },
+    /// Verify the selected account with its server
+    Whoami {
+        #[arg(short, long)]
+        server: Option<String>,
+        #[arg(long, alias = "email")]
+        account: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List and manage remote repositories
     Remote {
+        #[arg(short, long, global = true)]
+        verbose: bool,
         #[command(subcommand)]
-        command: RemoteCommands,
+        command: Option<RemoteCommands>,
     },
+    /// Integrate another revision into the current branch or abort a merge
     Merge {
+        #[command(flatten)]
+        options: crate::merge::Options,
+        #[arg(conflicts_with = "abort")]
         branch: Option<String>,
 
-        #[arg(short, long, visible_alias = "a")]
+        #[arg(short, long, visible_alias = "a", conflicts_with_all=["no_ff","ff_only","squash","strategy","dry_run"])]
         abort: bool,
 
         /// Proceed with a strict semantic check even when the graph is unusable
@@ -551,10 +625,12 @@ pub enum Commands {
     },
     /// List, create, rename or delete local branches
     Branch(BranchArgs),
-    Pull,
+    /// Fetch and integrate an explicit source or the configured upstream
+    Pull(crate::pull::Options),
+    /// Check repository objects and references for corruption
     Fsck {
         /// Show objects that exist but are never directly referenced
-        #[arg(short, long, visible_alias = "d", default_value_t = true, action = clap::ArgAction::Set)]
+        #[arg(short, long, visible_alias = "d")]
         dangling: bool,
 
         /// Print out objects that exist but are unreachable from any reference
@@ -610,7 +686,7 @@ pub enum Commands {
         #[arg(short = 'n', long, visible_alias = "n")]
         dry_run: bool,
 
-        /// Output the plan in machine-readable JSON format
+        /// Emit the reset result as JSON; add --dry-run to preview
         #[arg(short, long, visible_alias = "j")]
         json: bool,
 
@@ -634,7 +710,7 @@ pub enum Commands {
     },
     /// Show which commit, author, and time last modified each line of a file
     Blame {
-        /// Path to the file to annotate (prompts interactively if omitted)
+        /// File to annotate (required for JSON, incremental or redirected output)
         file: Option<String>,
 
         /// Revision to inspect (defaults to HEAD)
@@ -661,12 +737,27 @@ pub enum Commands {
         #[arg(short, long, visible_alias = "w")]
         working_tree: bool,
 
+        /// Ignore whitespace differences when tracing lines through history
+        #[arg(long)]
+        ignore_whitespace: bool,
+
+        /// Also trace unchanged lines copied from other files in a parent commit
+        #[arg(short = 'C', long)]
+        find_copies: bool,
+
+        /// Emit Git-style incremental blame blocks grouped by contiguous commit
+        #[arg(long, conflicts_with_all = ["json", "short"])]
+        incremental: bool,
+
         /// Output line annotations as JSON
         #[arg(short, long, visible_alias = "j")]
         json: bool,
     },
     /// Save and restore uncommitted changes
     Stash {
+        /// Save only staged changes, keeping independent working edits
+        #[arg(short='S',long,global=true,conflicts_with_all=["include_untracked","keep_index"])]
+        staged: bool,
         /// Save non-ignored untracked files too
         #[arg(short = 'u', long, global = true)]
         include_untracked: bool,
@@ -682,10 +773,16 @@ pub enum Commands {
     },
     /// Reapply commits on top of another base tip
     Rebase {
+        /// Replay the branch graph, preserving merge parents
+        #[arg(short='r',long,visible_alias="preserve-merges",conflicts_with_all=["interactive","abort","skip","continue_rebase"])]
+        rebase_merges: bool,
+        /// Save tracked changes and restore them after completion or abort
+        #[arg(long,conflicts_with_all=["abort","skip","continue_rebase"])]
+        autostash: bool,
         /// Edit a linear replay plan before changing the working tree
         #[arg(short, long, conflicts_with_all = ["abort", "skip", "continue_rebase"])]
         interactive: bool,
-        /// Upstream branch or commit to rebase onto (prompts interactively if omitted)
+        /// Upstream branch or commit (prompts only in an interactive text terminal)
         upstream: Option<String>,
 
         /// Replay commits onto this base instead of <upstream>
@@ -708,7 +805,7 @@ pub enum Commands {
         #[arg(short = 'n', long, visible_alias = "n")]
         dry_run: bool,
 
-        /// Output rebase plan or result as JSON
+        /// Emit the rebase result as JSON; add --dry-run to preview
         #[arg(short, long, visible_alias = "j")]
         json: bool,
     },
@@ -719,11 +816,22 @@ pub enum GraphCommands {
     /// Create the graph store without touching VCS metadata
     Init,
     /// Verify graph records, indexes and committed coverage
-    Verify,
+    Verify {
+        /// Emit JSON diagnostics, including on verification failure
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
     /// Save an independent verified graph backup
     Backup,
     /// Restore the verified backup or previous generation
-    Recover,
+    Recover {
+        /// Verify the recovery source without replacing the active database
+        #[arg(short = 'n', long, visible_alias = "preview")]
+        dry_run: bool,
+        /// Emit JSON diagnostics
+        #[arg(short = 'j', long)]
+        json: bool,
+    },
     /// Replace the graph from committed HEAD, even if the old store cannot open
     Rebuild,
     /// Report whether the graph store exists and is usable
@@ -735,27 +843,28 @@ pub enum GraphCommands {
         #[arg(short, long, visible_alias = "j")]
         json: bool,
     },
-    /// Rebuild the graph from the current working tree
+    /// Index the working tree (default) or a committed revision
     Index {
+        /// Index files on disk, including uncommitted changes
+        #[arg(long, conflicts_with = "rev")]
+        worktree: bool,
+        /// Replace the active graph with this committed snapshot
+        #[arg(long, visible_alias = "commit", conflicts_with = "no_ignore")]
+        rev: Option<String>,
         /// Do not apply discovery ignore rules (like `kg index --no-ignore`)
         #[arg(short = 'i', long, visible_alias = "i")]
         no_ignore: bool,
     },
-    /// Incrementally update one or more files
+    /// Update files or recursively discover source files in directories
     Update {
         /// Bypass the content-hash gate
         #[arg(short, long, visible_alias = "f")]
         force: bool,
-        /// Files to update, relative to the current directory or absolute
-        #[arg(required = true)]
-        files: Vec<String>,
+        #[command(flatten)]
+        paths: GraphPaths,
     },
-    /// Remove one or more files from the graph
-    Remove {
-        /// Files to remove, relative to the current directory or absolute
-        #[arg(required = true)]
-        files: Vec<String>,
-    },
+    /// Remove indexed files or directories from the graph, keeping files on disk
+    Remove(GraphPaths),
     /// Apply an incremental hook update manually (default: sync the graph to HEAD)
     Hook {
         /// Synchronize from this commit's blobs (default: HEAD)
@@ -775,6 +884,12 @@ pub enum GraphCommands {
     },
     /// Export the whole graph as JSON, DOT, Mermaid, Markdown, or compact text
     Export {
+        /// Build an isolated graph from a revision instead of reading the active graph
+        #[arg(long)]
+        rev: Option<String>,
+        /// Write atomically to a new file instead of stdout
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
         /// Output format (default: json)
         #[arg(short, long, visible_alias = "f", value_enum)]
         format: Option<GraphFormat>,
@@ -852,6 +967,19 @@ pub enum GraphCommands {
     },
 }
 
+#[derive(Debug, clap::Args)]
+pub struct GraphPaths {
+    /// Preview selected paths and changes without writing the graph
+    #[arg(short = 'n', long, visible_alias = "preview")]
+    pub dry_run: bool,
+    /// Emit a JSON change summary
+    #[arg(short = 'j', long)]
+    pub json: bool,
+    /// Files or directories, relative to the current directory or absolute
+    #[arg(required = true, value_name = "PATH")]
+    pub files: Vec<String>,
+}
+
 /// Output formats shared by `rusty graph query` and `rusty graph export`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum GraphFormat {
@@ -863,13 +991,15 @@ pub enum GraphFormat {
     Markdown,
 }
 
-/// Formats accepted by `rusty graph mcp`.
+/// Formats accepted by short graph reports and MCP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum GraphMcpFormat {
+pub enum GraphBriefFormat {
     Llm,
     Compact,
     Json,
 }
+
+pub type GraphMcpFormat = GraphBriefFormat;
 
 /// Traversal direction for `rusty graph query neighborhood`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -887,14 +1017,23 @@ pub enum GraphQueryCommands {
         /// Symbol URI, qualified name, or unique name
         symbol: String,
         /// Select an exact URI from an ambiguous lookup
-        #[arg(short, long, visible_alias = "p")]
+        #[arg(short, long, visible_alias = "p", conflicts_with_all=["language","module","file"])]
         pick: Option<String>,
+        /// Match an indexed language, e.g. rust or python
+        #[arg(long, visible_alias = "lang")]
+        language: Option<String>,
+        /// Match a repository-relative directory or module path without extension
+        #[arg(long)]
+        module: Option<String>,
+        /// Match an exact repository-relative file path
+        #[arg(long)]
+        file: Option<String>,
         /// Return just one metadata field instead of the signature
         #[arg(long, value_parser = ["uri", "doc", "span"])]
         field: Option<String>,
         /// Compact or llm for one line; json for the complete symbol
         #[arg(short, long, visible_alias = "f", value_enum)]
-        format: Option<GraphFormat>,
+        format: Option<GraphBriefFormat>,
     },
     /// Show everything within k hops of a symbol
     Neighborhood {
@@ -944,11 +1083,24 @@ pub enum GraphQueryCommands {
         /// Node limit including the root
         #[arg(short = 'n', long, visible_alias = "n")]
         max_nodes: Option<usize>,
+        /// Grouped names and locations (compact) or structured JSON
+        #[arg(short, long, value_parser = ["compact","json"], default_value="compact")]
+        format: String,
     },
-    /// Reverse dependency report for one or more symbols
+    /// Reverse dependencies of symbols or changes between repository snapshots
     Impact {
         /// Symbol URI, qualified name, or unique name
-        symbol: String,
+        #[arg(required_unless_present_any=["staged","commit","between"])]
+        symbol: Option<String>,
+        /// Compare HEAD with staged content, excluding working edits
+        #[arg(long,conflicts_with_all=["symbol","additional","commit","between","pick","all"])]
+        staged: bool,
+        /// Compare a commit with its first parent (empty tree for a root)
+        #[arg(long,value_name="REV",conflicts_with_all=["symbol","additional","between","pick","all"])]
+        commit: Option<String>,
+        /// Compare two revision trees directly
+        #[arg(long,num_args=2,value_names=["BASE","TIP"],conflicts_with_all=["symbol","additional","pick","all"])]
+        between: Vec<String>,
         /// Additional explicit roots for a merged impact report
         #[arg(conflicts_with_all = ["pick", "all"])]
         additional: Vec<String>,
@@ -967,7 +1119,7 @@ pub enum GraphQueryCommands {
         /// Include Contains / MemberOf edges in reverse traversal
         #[arg(short = 's', long, visible_alias = "s")]
         include_structural: bool,
-        /// Output format (default: compact)
+        /// Output format (default: compact; dot and mermaid require symbol roots)
         #[arg(short, long, visible_alias = "f", value_enum)]
         format: Option<GraphFormat>,
         /// Use this exact URI instead of resolving the positional symbol
@@ -991,12 +1143,25 @@ pub enum GraphQueryCommands {
         /// Maximum modules to list (hard cap 200)
         #[arg(short, long, visible_alias = "m", default_value_t = 20)]
         max_modules: usize,
-        /// Output format (default: markdown for full, compact for inventory)
-        #[arg(short, long, visible_alias = "f", value_enum)]
+        /// Full: markdown (default), compact, llm, json, mermaid, dot.
+        /// Inventory: compact (default), llm, json.
+        #[arg(
+            short,
+            long,
+            visible_alias = "f",
+            value_enum,
+            hide_possible_values = true
+        )]
         format: Option<GraphFormat>,
     },
     /// Find the shortest call path between two symbols
     Callchain {
+        /// Include only these repository-relative directories or modules (repeatable)
+        #[arg(long = "module", value_name = "MODULE")]
+        modules: Vec<String>,
+        /// Exclude file paths or directory subtrees during traversal (repeatable)
+        #[arg(long = "exclude", visible_alias = "exclude-path", value_name = "PATH")]
+        exclude: Vec<String>,
         /// Show ordered names and declaration lines
         #[arg(long, value_parser = ["named"], conflicts_with = "format")]
         view: Option<String>,
@@ -1022,13 +1187,36 @@ pub enum GraphQueryCommands {
 pub enum RecoverCommands {
     /// Recover an interrupted VCS operation without undoing a completed reset
     Operation,
-    /// Inspect or restore the ref moved by the most recent completed reset
+    /// Inspect or restore the ref, index, and worktree changed by a completed reset
     Reset {
-        /// Preview the recovery without changing the ref
+        /// List recorded resets and their recovery state
+        #[arg(
+            long,
+            conflicts_with_all = ["yes", "dry_run", "operation", "index", "worktree", "hard"]
+        )]
+        list: bool,
+
+        /// Select a specific reset operation by ID
+        #[arg(long, conflicts_with = "list")]
+        operation: Option<String>,
+
+        /// Also restore the index to its pre-reset snapshot
+        #[arg(short, long)]
+        index: bool,
+
+        /// Also restore the working tree to its pre-reset snapshot
+        #[arg(short, long)]
+        worktree: bool,
+
+        /// Restore the ref, index, and working tree to their pre-reset state
+        #[arg(long, conflicts_with_all = ["index", "worktree"])]
+        hard: bool,
+
+        /// Preview the recovery without changing state
         #[arg(short = 'n', long, visible_alias = "n")]
         dry_run: bool,
 
-        /// Output the recovery preview in machine-readable JSON format
+        /// Emit recovery results as JSON; add --dry-run to preview
         #[arg(short, long, visible_alias = "j")]
         json: bool,
 
@@ -1040,8 +1228,12 @@ pub enum RecoverCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum StashCommands {
+    /// Create a branch at the stash base and restore the saved changes
+    Branch { name: String, stash: Option<String> },
     /// Save current changes (same as `rusty stash`)
     Push {
+        /// Restrict the stash to files or directories
+        paths: Vec<String>,
         /// Optional message describing the stash
         #[arg(short, long, visible_alias = "m")]
         message: Option<String>,
@@ -1077,7 +1269,30 @@ pub enum StashCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum RemoteCommands {
-    Add { name: String, url: String },
+    List,
+    Add {
+        name: String,
+        url: String,
+    },
+    #[command(alias = "rm")]
+    Remove {
+        name: String,
+    },
+    Rename {
+        name: String,
+        new: String,
+    },
+    SetUrl {
+        name: String,
+        url: String,
+    },
+    GetUrl {
+        name: String,
+    },
+    /// Show the URL and locally cached remote branches
+    Show {
+        name: String,
+    },
 }
 
 #[cfg(test)]
@@ -1088,5 +1303,17 @@ mod tests {
     #[test]
     fn all_subcommands_have_consistent_flags() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn every_top_level_command_has_a_description() {
+        for cmd in Cli::command().get_subcommands() {
+            assert!(
+                cmd.get_about()
+                    .is_some_and(|text| !text.to_string().trim().is_empty()),
+                "Missing description for {}",
+                cmd.get_name()
+            );
+        }
     }
 }

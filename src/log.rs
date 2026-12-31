@@ -1,4 +1,5 @@
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -64,8 +65,8 @@ pub fn show_log(repo_path: &Path, args: LogArgs) -> Result<()> {
         println!("... (showing top {} commits)", DEFAULT_MAX_LOG_COMMITS);
     }
 
-    // Skip interactive prompt when stdin is not a terminal (e.g. piped/scripts).
-    if !io::stdin().is_terminal() {
+    // Redirected logs must finish without waiting for a terminal search.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Ok(());
     }
 
@@ -126,7 +127,168 @@ pub fn show_log(repo_path: &Path, args: LogArgs) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+struct LogJsonEntry {
+    hash: String,
+    short_hash: String,
+    tree: String,
+    parents: Vec<String>,
+    author: Option<String>,
+    timestamp: Option<u64>,
+    subject: String,
+    message: String,
+}
+
+fn parse_date_filter(value: &str, now: u64) -> Result<u64> {
+    let input = value.trim();
+    if input.is_empty() {
+        bail!("Date filter cannot be empty");
+    }
+    if input.eq_ignore_ascii_case("now") {
+        return Ok(now);
+    }
+    if input.eq_ignore_ascii_case("yesterday") {
+        return Ok(now.saturating_sub(86_400));
+    }
+    if let Ok(epoch) = input.parse::<u64>() {
+        return Ok(epoch);
+    }
+
+    // Relative forms such as "2 days ago", "3.hours.ago" or "1 week ago".
+    let lower = input.to_ascii_lowercase();
+    if let Some(relative) = lower.strip_suffix("ago") {
+        let relative = relative.trim().replace('.', " ");
+        let mut parts = relative.split_whitespace();
+        if let (Some(count), Some(unit), None) = (parts.next(), parts.next(), parts.next())
+            && let Ok(count) = count.parse::<u64>()
+        {
+            let unit_seconds = match unit.trim_end_matches('s') {
+                "second" | "sec" => 1,
+                "minute" | "min" => 60,
+                "hour" | "hr" => 3_600,
+                "day" => 86_400,
+                "week" => 604_800,
+                "month" => 2_592_000,
+                "year" => 31_536_000,
+                _ => bail!("Unknown date unit '{unit}'"),
+            };
+            let seconds = count
+                .checked_mul(unit_seconds)
+                .context("Date filter overflow")?;
+            return Ok(now.saturating_sub(seconds));
+        }
+        bail!("Invalid relative date '{value}'; expected e.g. '2 days ago'");
+    }
+
+    // Fixed date/time forms in UTC:
+    //   YYYY-MM-DD
+    //   YYYY-MM-DDTHH:MM:SSZ / YYYY-MM-DD HH:MM:SS
+    //   optional fractional seconds and numeric timezone offset
+    let (date, rest) = if input.len() == 10 {
+        (input, "00:00:00")
+    } else if let Some((date, time)) = input.split_once('T').or_else(|| input.split_once(' ')) {
+        (date, time)
+    } else {
+        bail!("Invalid date '{value}'; expected YYYY-MM-DD, RFC3339, Unix seconds or 'N days ago'");
+    };
+    let date_parts: Vec<&str> = date.split('-').collect();
+    if date_parts.len() != 3
+        || date_parts[0].len() != 4
+        || date_parts[1].len() != 2
+        || date_parts[2].len() != 2
+    {
+        bail!("Invalid date '{value}'; expected YYYY-MM-DD");
+    }
+    let year: i64 = date_parts[0].parse().context("Invalid year")?;
+    let month: u32 = date_parts[1].parse().context("Invalid month")?;
+    let day: u32 = date_parts[2].parse().context("Invalid day")?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        bail!("Invalid calendar date '{value}'");
+    }
+
+    let (time_part, offset_seconds) = if let Some(time) =
+        rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z'))
+    {
+        (time, 0i64)
+    } else if let Some((time, sign_pos)) = rest.rfind(['+', '-']).map(|pos| (&rest[..pos], pos)) {
+        let (sign, offset) = rest.split_at(sign_pos);
+        let sign = if sign == "-" { -1i64 } else { 1i64 };
+        let (oh, om) = offset[1..]
+            .split_once(':')
+            .context("Invalid timezone offset")?;
+        if oh.len() != 2 || om.len() != 2 {
+            bail!("Invalid timezone offset in '{value}'");
+        }
+        let offset = sign
+            * (i64::from(oh.parse::<u32>().context("Invalid timezone offset")?) * 3_600
+                + i64::from(om.parse::<u32>().context("Invalid timezone offset")?) * 60);
+        (time, offset)
+    } else {
+        (rest, 0)
+    };
+    let time_part = time_part.split('.').next().unwrap_or(time_part);
+    let time_parts: Vec<&str> = time_part.split(':').collect();
+    if time_parts.len() != 3 || time_parts.iter().any(|part| part.len() != 2) {
+        bail!("Invalid time in '{value}'; expected HH:MM:SS");
+    }
+    let hour: u32 = time_parts[0].parse().context("Invalid hour")?;
+    let minute: u32 = time_parts[1].parse().context("Invalid minute")?;
+    let second: u32 = time_parts[2].parse().context("Invalid second")?;
+    if hour > 23 || minute > 59 || second > 59 {
+        bail!("Invalid time in '{value}'");
+    }
+    let days = days_from_civil(year, month, day);
+    let seconds = days
+        .checked_mul(86_400)
+        .and_then(|s| {
+            s.checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
+        })
+        .and_then(|s| s.checked_sub(offset_seconds))
+        .context("Date filter out of range")?;
+    u64::try_from(seconds).context("Date filter is before the Unix epoch")
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's civil calendar algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 fn show_history(p: &Path, args: &LogArgs) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let since = args
+        .since
+        .as_deref()
+        .map(|value| parse_date_filter(value, now))
+        .transpose()?;
+    let until = args
+        .until
+        .as_deref()
+        .map(|value| parse_date_filter(value, now))
+        .transpose()?;
+    if let (Some(since), Some(until)) = (since, until)
+        && since > until
+    {
+        bail!("--since must not be later than --until");
+    }
     let mut excluded = HashSet::new();
     let mut tips = VecDeque::new();
     if let Some(rev) = &args.revision {
@@ -174,6 +336,16 @@ fn show_history(p: &Path, args: &LogArgs) -> Result<()> {
         {
             return Ok(false);
         }
+        if since.is_some() || until.is_some() {
+            let Some(timestamp) = meta.timestamp else {
+                return Ok(false);
+            };
+            if since.is_some_and(|bound| timestamp < bound)
+                || until.is_some_and(|bound| timestamp > bound)
+            {
+                return Ok(false);
+            }
+        }
         Ok(paths.is_empty()
             || get_commit_changes(p, commit)?.iter().any(|change| {
                 paths
@@ -181,6 +353,13 @@ fn show_history(p: &Path, args: &LogArgs) -> Result<()> {
                     .any(|path| Path::new(&change.path).starts_with(path))
             }))
     })?;
+    if args.json {
+        // Re-walk so JSON entries keep author metadata without changing the
+        // public LogEntry shape used by the interactive preview.
+        let json_entries = collect_json_entries(p, &entries)?;
+        println!("{}", serde_json::to_string_pretty(&json_entries)?);
+        return Ok(());
+    }
     for entry in &entries {
         if args.graph {
             let id = if args.oneline {
@@ -217,6 +396,30 @@ fn show_history(p: &Path, args: &LogArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn collect_json_entries(p: &Path, entries: &[LogEntry]) -> Result<Vec<LogJsonEntry>> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (_, meta) = get_commit_details(p, &entry.hash)?;
+        out.push(LogJsonEntry {
+            hash: entry.hash.clone(),
+            short_hash: entry.hash[..entry.hash.len().min(12)].to_string(),
+            tree: entry.commit.tree.clone(),
+            parents: entry.commit.parents.clone(),
+            author: meta.author,
+            timestamp: meta.timestamp,
+            subject: entry
+                .commit
+                .message
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            message: entry.commit.message.clone(),
+        });
+    }
+    Ok(out)
 }
 
 fn print_entry(repo_path: &Path, entry: &LogEntry) {

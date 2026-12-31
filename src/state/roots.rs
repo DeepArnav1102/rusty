@@ -28,17 +28,36 @@ impl Roots {
 
     fn metadata(&mut self, name: &str, data: &[u8]) -> Result<()> {
         match name {
+            // Reflog backups are byte-for-byte journal images. GC cannot
+            // run during an interrupted transaction.
+            "ledger/refs.jsonl" | "ledger/reflog-expiry" | "config" | "shallow" => {}
+            "navigation.json" => {
+                crate::branch::Navigation::parse(data)?;
+            }
             "REPLAY_STATE" => {
                 let state: crate::cherry_pick::Pending = serde_json::from_slice(data)?;
                 refs::validate_branch_ref(&state.branch)?;
                 self.commit(name, &state.head)?;
                 self.commit(name, &state.target)?;
+                for hash in state.original.iter().chain(&state.remaining) {
+                    self.commit(name, hash)?;
+                }
+                if let Some(index) = state.accumulated {
+                    index.validate()?;
+                    for file in index.entries.values() {
+                        self.add(name, &file.blob_hash, ObjectType::Blob)?;
+                    }
+                }
             }
             _ if name.starts_with("refs/tags/") => {
                 self.commit(name, &crate::tag::parse(std::str::from_utf8(data)?)?.target)?;
             }
             "BISECT_STATE" => {
                 let state: crate::bisect::BisectState = serde_json::from_slice(data)?;
+                refs::validate_branch_ref(&state.branch)?;
+                for hash in state.initial_bad.iter().chain(&state.initial_good) {
+                    self.commit(name, hash)?;
+                }
                 for hash in [state.original, state.testing, state.good, state.bad] {
                     self.commit(name, &hash)?;
                 }
@@ -71,6 +90,7 @@ impl Roots {
                     .into_iter()
                     .chain(&state.current_commit)
                     .chain(&state.remaining)
+                    .chain(state.rewritten.iter().flat_map(|m| m.values()))
                 {
                     self.commit(name, hash)?;
                 }
@@ -155,6 +175,70 @@ impl Roots {
         }
     }
 
+    fn recovery_snapshots(&mut self, repo: &Repository) -> Result<()> {
+        let root = crate::reset::history::operations_root(repo)?;
+        let entries = match fs::read_dir(&root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to read '{}'", root.display()));
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                names.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+        names.sort();
+        for name in names {
+            let Some(snapshot) = crate::reset::history::load_snapshot(repo, &name)? else {
+                continue;
+            };
+            let source = format!("refs/recover/operations/{name}");
+            if let Some(hash) = &snapshot.record.from_commit {
+                self.commit(&source, hash)?;
+            }
+            self.commit(&source, &snapshot.record.to_commit)?;
+            for change in &snapshot.plan.worktree_changes {
+                if let Some(hash) = &change.new_blob {
+                    self.add(&source, hash, ObjectType::Blob)?;
+                }
+            }
+            if let Some(update) = &snapshot.plan.index_update {
+                for (_, hash) in &update.entries_to_add_or_update {
+                    self.add(&source, hash, ObjectType::Blob)?;
+                }
+            }
+            if snapshot.index.existed {
+                let dir = crate::reset::history::snapshot_dir(repo, &name)?;
+                let rel = snapshot
+                    .index
+                    .backup_path
+                    .as_deref()
+                    .context("Recovery index backup has no path")?;
+                let bytes = fs::read(safe_join(&dir, rel)?)?;
+                if let Some(expected) = &snapshot.index.checksum {
+                    ensure!(
+                        crate::objects::hash_bytes(&bytes) == *expected,
+                        "Corrupt recovery index backup"
+                    );
+                }
+                let index = parse_index_bytes(&bytes)?;
+                index.validate()?;
+                for (path, entry) in index.entries {
+                    self.add(
+                        &format!("{source}:index:{path}"),
+                        &entry.blob_hash,
+                        ObjectType::Blob,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn reset(&mut self, repo: &Repository) -> Result<()> {
         let Some(journal) = operation::load_active_journal(repo)? else {
             return Ok(());
@@ -227,6 +311,7 @@ pub fn discover(repo: &Repository) -> Roots {
     let mut roots = Roots::default();
     for name in [
         "HEAD",
+        "navigation.json",
         "BISECT_STATE",
         "index",
         "MERGE_HEAD",
@@ -240,6 +325,11 @@ pub fn discover(repo: &Repository) -> Roots {
         roots.read(repo, name);
     }
     read_refs(repo, &mut roots);
+    if let Err(e) = roots.recovery_snapshots(repo) {
+        roots
+            .errors
+            .push(format!("reset recovery snapshots: {e:#}"));
+    }
     if let Err(e) = roots.reset(repo) {
         roots.errors.push(format!("reset journal: {e:#}"));
     }

@@ -590,6 +590,15 @@ pub fn finalize_journal(
         )?;
     }
 
+    let op_dir = operation_dir(repo, &journal.operation_id)?;
+    if matches!(status, "completed" | "rolled_forward")
+        && journal.plan.destinations.move_ref
+        && let Some(update) = &journal.plan.ref_update
+        && update.from_commit.as_deref() != Some(update.to_commit.as_str())
+    {
+        crate::reset::history::persist_journal_snapshot(repo, journal, &op_dir)?;
+    }
+
     let active = active_journal_path(repo);
     match fs::remove_file(&active) {
         Ok(()) => {}
@@ -602,7 +611,6 @@ pub fn finalize_journal(
     }
     fsync_dir_best_effort(&operations_dir(repo));
 
-    let op_dir = operation_dir(repo, &journal.operation_id)?;
     match fs::remove_dir_all(&op_dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

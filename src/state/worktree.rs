@@ -37,11 +37,12 @@ pub fn file_type(path: &Path) -> Result<Option<fs::FileType>> {
     }
 }
 
-/// Checkout replaces the whole index, including entries that match the disk.
+/// Protect staged and working changes before replacing the whole index.
 pub fn ensure_clean_working_tree(
     repo_path: &Path,
     head_files: &crate::repository::Files,
     target_files: &crate::repository::Files,
+    command: &str,
 ) -> Result<()> {
     let repo_root = repo_path
         .parent()
@@ -50,7 +51,7 @@ pub fn ensure_clean_working_tree(
 
     let index = Index::load(repo_path)?;
     if &index.entries != head_files {
-        bail!("Cannot checkout: staged changes would be lost. Commit or stash them first.");
+        bail!("Cannot {command}: staged changes would be lost. Commit or stash them first.");
     }
 
     // Check tracked files for modifications
@@ -81,11 +82,18 @@ pub fn check_destinations<'a>(
     repo_path: &Path,
     paths: impl IntoIterator<Item = &'a String>,
 ) -> Result<()> {
+    check_destinations_with_index(repo_path, paths, &Index::load(repo_path)?)
+}
+
+pub(crate) fn check_destinations_with_index<'a>(
+    repo_path: &Path,
+    paths: impl IntoIterator<Item = &'a String>,
+    index: &Index,
+) -> Result<()> {
     let root = repo_path
         .parent()
         .context("Invalid repository path")?
         .canonicalize()?;
-    let index = Index::load(repo_path)?;
     let targets: BTreeSet<&str> = paths.into_iter().map(String::as_str).collect();
     for path in index
         .entries

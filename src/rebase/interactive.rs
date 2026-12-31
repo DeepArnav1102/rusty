@@ -6,7 +6,7 @@ use std::{
     env, fs,
     io::IsTerminal,
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,9 +44,13 @@ pub(crate) fn edit(name: &str, text: &str, sequence: bool) -> Result<String> {
         .arg(format!("{editor} \"$1\""))
         .arg("rusty-editor")
         .arg(&path)
+        .stdout(Stdio::from(std::io::stderr()))
         .status()?;
     #[cfg(not(unix))]
-    let status = Command::new(editor).arg(&path).status()?;
+    let status = Command::new(editor)
+        .arg(&path)
+        .stdout(Stdio::from(std::io::stderr()))
+        .status()?;
     ensure!(status.success(), "Editor exited unsuccessfully");
     Ok(fs::read_to_string(path)?)
 }
@@ -133,12 +137,18 @@ impl RebaseState {
                     message.push_str("\n\n");
                     message.push_str(original);
                 }
-                write_rebased_commit(p, tree, &message, parent, &author)
+                write_rebased_commit(p, tree, &message, vec![parent.clone()], &author)
             }
             Some(Edit::Reword(message)) => {
-                write_rebased_commit(p, tree, message, &self.current_head, meta)
+                write_rebased_commit(p, tree, message, vec![self.current_head.clone()], meta)
             }
-            None => write_rebased_commit(p, tree, original, &self.current_head, meta),
+            None => write_rebased_commit(
+                p,
+                tree,
+                original,
+                self.parents(&crate::commit::get_commit(p, id)?),
+                meta,
+            ),
         }
     }
 }

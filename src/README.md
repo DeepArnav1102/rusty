@@ -65,7 +65,7 @@ Rusty separates **authoritative history** (`.rusty/`) from **derived code intell
 │   └── commits/               # JSON commit manifests, named by SHA-256
 ├── refs/
 │   ├── heads/                 # local branches
-│   └── remotes/origin/        # remote-tracking branches
+│   └── remotes/<name>/        # remote-tracking branches
 └── kg/                        # (optional) manifest.json + graph.redb
 ```
 
@@ -108,10 +108,10 @@ Both `rusty` and `rty` share `src/cli.rs` and `src/lib.rs`. Single-letter shortc
 |---|---|
 | Global | `g` → `--no-graph` |
 | `add` | `A` → `--all`, `u` → `--update`, `n` → `--dry-run`, `f` → `--force` |
-| `graph update` | `f` → `--force` |
+| `graph update` / `graph remove` | `-n` → `--dry-run`, `-j` → `--json`; update also accepts `-f` → `--force` |
 | `status` / `check-ignore` | `i` → `--ignored` / `v` → `--verbose` |
 | `commit`, `stash`, `stash push` | `m` → `--message` |
-| `stash`, `stash push` | `u` → `--include-untracked`, `k` → `--keep-index` |
+| `stash`, `stash push` | `u` → `--include-untracked`, `k` → `--keep-index`, `S` → `--staged` |
 | `tag` | `a` → `--annotate`, `m` → `--message`, `n` → `--notes`, `d` → `--delete` |
 | `gc`, `prune` | `n` → `--dry-run`; `--expire` defaults to `14d` |
 | `rm` | `c` → `--cached`, `r` → `--recursive`, `f` → `--force`, `n` → `--dry-run` |
@@ -122,11 +122,11 @@ Both `rusty` and `rty` share `src/cli.rs` and `src/lib.rs`. Single-letter shortc
 | `login` | `s` → `--server` |
 | `diff` | `c` → `--cached`, `a` → `--algorithm`, `u` → `--context`, `M` → `--find-renames`, `r` → `--rename-similarity`, `m` → `--minimal`, `w` → `--ignore-whitespace`, `S` → `--semantic`, `f` → `--format`, `s` → `--stat`, `n` → `--numstat`, `j` → `--json`, `C` → `--color` |
 | `merge` | `a` → `--abort`, `s` → `--semantic-check`, `m` → `--allow-missing-graph` |
-| `blame` | `L` → `--line-range`, `f` → `--first-parent`, `s` → `--short`, `m` → `--show-message`, `w` → `--working-tree`, `j` → `--json` |
+| `blame` | `L` → `--line-range`, `f` → `--first-parent`, `s` → `--short`, `m` → `--show-message`, `w` → `--working-tree`, `C` → `--find-copies`, `j` → `--json` |
 | `stash show` | `p` → `--patch` |
 | `rebase` | `i` → `--interactive`, `o` → `--onto`, `c` → `--continue`, `s` → `--skip`, `a` → `--abort`, `n` → `--dry-run`, `j` → `--json` |
 | `reset` | `r` → `--move-ref`, `i` → `--index`, `w` → `--worktree`, `s` → `--soft`, `m` → `--mixed`, `H` → `--hard` |
-| `reset`, `recover reset` | `n` → `--dry-run`, `j` → `--json`, `y` → `--yes` |
+| `reset`, `recover reset` | `n` → `--dry-run`, `j` → `--json`, `y` → `--yes` (`recover reset`: `i` → `--index`, `w` → `--worktree`) |
 | `fsck` | `d` → `--dangling`, `u` → `--unreachable`, `c` → `--connectivity-only`, `s` → `--strict`, `l` → `--lost-found`, `j` → `--json` |
 | `graph status` | `s` → `--stats`, `j` → `--json` |
 | `graph index` | `i` → `--no-ignore` |
@@ -139,18 +139,28 @@ Both `rusty` and `rty` share `src/cli.rs` and `src/lib.rs`. Single-letter shortc
 
 ### Local command behavior
 
+- **Bisect (`bisect.rs`):** `BISECT_STATE` holds the starting branch and tip, initial and current first-parent bounds, tested commit, ordered verdicts and terminal candidates. Intermediate checkouts require clean tracked files. Reset uses the same guarded path transition as branch switches. `run` releases the lock for the child process and rechecks state and tracked files before publishing the result. Replay reconstructs all decisions in memory and checks out only the validated result.
+- **Reflog (`reflog.rs`):** Merge `ledger/refs.jsonl` with successful ref-moving reset and recovery events from `ledger/operations.jsonl`. Number HEAD movements separately from local ref updates. Branch deletions have no new tip and consume no selector. Expiry journals ref-log compaction and `ledger/reflog-expiry` together. The latter filters reset events without rewriting the operation ledger. Materialize older symbolic HEAD snapshots before compacting their dependencies. GC retains unexpired branch and HEAD tips; recovery creates a new branch under the normal ref lock.
+
+- **Three-way text merging (`merge/text.rs`):** merge, rebase, cherry-pick and revert use the same line comparison. Lines retain their terminators; replacement ranges are half-open. Binary and non-UTF-8 data stay out of text merging. `MERGE_STATE` records strategy and squash intent; absent strategy selects legacy whole-file conflict reconstruction during merge abort. Preview hashes synthesized text in memory.
+
 - **Initialization:** `repository::initialize` validates the branch before creating the target. Only recognized empty layouts and initialization temp files are accepted on retry. Bare layouts have `rusty-bare` and `format` markers, use the target as their metadata root and skip worktree and graph initialization.
 - **Interactive selection (`prompt.rs`):** file decisions and Myers text edits construct an in-memory selection. `add` updates staging, `restore` edits the selected destination and `clean` confirms removals. Transactions validate selected working versions before destructive changes.
 - **Commit:** `-a` stages tracked changes in memory. The index and branch are published together after validation, editing and signing. `-S` stores an ASCII-armored detached GnuPG signature over the compact stored-commit JSON before insertion of the final `signature` field.
 - **Configuration:** `config.rs` overlays repository settings on `~/.rustyconfig`. Section checks and typed deserialization validate writes, including remote updates. `--show-origin` reports the selected file.
 
 - **Interactive rebase (`rebase/interactive.rs`):** `-i` edits the linear replay sequence. `RUSTY_SEQUENCE_EDITOR` or `GIT_SEQUENCE_EDITOR` overrides the message editor (`RUSTY_EDITOR`, `GIT_EDITOR`, `VISUAL`, `EDITOR`). The plan accepts `pick`, `reword`, `squash`, `fixup`, `drop` and their one-letter forms. Reworded messages and fold actions persist in `REBASE_STATE.edits` across conflict stops. A fold uses the previous replayed commit's parent and author.
-- **Replay (`cherry_pick.rs`, `revert.rs`):** reverse the patch for revert. A conflict journals provisional files and the index together with `REPLAY_STATE` (original branch, HEAD, target and direction) and `MERGE_STATE`. `--continue` validates staged resolutions and commits only patch paths. Abort and cherry-pick skip reconstruct the provisional snapshot and use guarded operation recovery.
-- **Tags (`tag.rs`):** lightweight refs remain plain commit IDs. Annotated refs store `{target, annotation: {message, tagger, timestamp}}` as one atomically replaced JSON file. Revision parsing and integrity checks follow `target`. `show` displays annotations only for direct tag references.
-- **Stash (`stash.rs`):** `-u` stores extra blobs in `worktree_files` only. `kept_index` defaults to false on older entries. When true, pop also accepts the saved index as a worktree starting point. Removing a saved file requires the captured contents and mode to still match.
+- **Replay (`cherry_pick.rs`, `revert.rs`):** Resolve all revisions and mainline selections before applying patches. Ranges use parent-first traversal, reversed for revert. Publish the branch, index and working files together at completion or conflict. `REPLAY_STATE` retains the original tip, current HEAD, target, direction, queue, mainline and optional accumulated no-commit index. `--continue` commits only patch paths. Abort returns to the original tip; cherry-pick skip undoes only the paused patch.
+- **Merge-preserving rebase (`rebase.rs`):** `REBASE_STATE.rewritten` maps old commits to rewritten parents, including skipped commits. The map keeps sibling commits reachable during a pause. Reconstruct two-parent merges and replay manual edits relative to the old automatic result. New side conflicts use the rewritten second parent for `--theirs`.
+- **Autostash (`stash.rs`):** Journal the stash with the initial checkout. After completion or abort, verify the saved entry identity and merge its index and working snapshots independently. Drop the backup in the same transaction as successful restoration.
+- **Tags (`tag.rs`):** lightweight refs remain plain commit IDs. Annotated refs store `{target, annotation: {message, tagger, timestamp, signature?}}` as one atomically replaced JSON file. GnuPG signs the compact UTF-8 JSON array `["rusty-tag-v1", name, target, message, tagger, timestamp]` with an armored detached signature. Verification reconstructs that payload using the current tag name. A failed signature cannot replace an existing tag.
+- **Stash (`stash.rs`):** `-u` stores extra blobs in `worktree_files` only. Selected saves use the base snapshot outside selected paths. `kept_index` and `staged_only` default to false on older entries. Staged-only saves reverse the staged patch and verify that reapplying it reconstructs the working bytes and mode. `stash branch` journals branch creation, navigation, HEAD, index, worktree and stash removal in one transaction.
 - **Maintenance (`fsck.rs`):** `gc` and `prune` hold the writer lock through strict verification and collection. The traversal adds historical HEAD positions and objects younger than the retention interval to the normal roots. The sweep removes referring objects before their dependencies and rechecks hashes and modification times before unlinking.
 
-- **History filters:** `--grep` and `--author` use case-insensitive substring matching. Paths after `--` are relative to the caller. A commit matches if any selected path changed against the first parent, or the empty tree for a root commit. Directory matches respect component boundaries. All filters run before `-n`.
+- **Diff and show (`diff/`, `show.rs`):** Both commands use the shared changeset builder and renderer, including the empty tree for root commits and binary-safe output. `diff` adds exit/quiet codes, name/status formats, word diff and external diff; `show` adds rename detection, stat, JSON and parent selection.
+- **Search (`grep.rs`):** Literal patterns are regex-escaped unless `-E/--regex` is supplied. Sources are the working tree, `--cached` or `--revision`; path filters reject absolute/outside paths and support globs. Binary and non-UTF-8 files are skipped, and no matches exit with status 1.
+- **Blame (`blame.rs`):** Line attribution follows renames, optionally traces copies with `-C`, ignores whitespace changes and supports Git-style incremental blocks. Binary or unsafe paths are rejected.
+- **History filters:** `--grep` and `--author` use case-insensitive substring matching; `--since` and `--until` accept ISO dates, RFC3339, epochs and relative ages. Paths after `--` are relative to the caller. A commit matches if any selected path changed against the first parent, or the empty tree for a root commit. Directory matches respect component boundaries. `--json` emits commit metadata. All filters run before `-n`.
 - **Revision lookup:** `rev-parse` resolves all requested revisions before printing. `--short` starts at seven characters and lengthens ambiguous prefixes. `--show-toplevel` works before the first commit. The shared resolver accepts `HEAD@{n}` and ancestry suffixes such as `HEAD@{1}^`.
 
 - **History (`log.rs`):** `log [REV]` walks both merge parents breadth-first, visiting each commit once. `A..B` excludes A and its ancestors from B's history; one omitted endpoint defaults to HEAD. Instead of a revision, `--all` starts at HEAD and all local, remote and tag refs. `--author` filters before `-n`. `--oneline` prints 12-character IDs and subjects; `--graph` includes parent IDs even for parents outside the selection.
@@ -161,10 +171,11 @@ Both `rusty` and `rty` share `src/cli.rs` and `src/lib.rs`. Single-letter shortc
 
 - **Conflict resolution (`merge.rs`, `rebase.rs`):** `MERGE_STATE.conflicts` lists unresolved paths. The optional `text_conflicts` list retains the original text conflicts after staging. `rusty add` keeps a path unresolved if its staged text contains opening or closing conflict markers. Both `rusty commit -m "..."` and `rusty rebase --continue` check the staged content, so stage the file again after editing it. Deletion is a valid resolution.
 - **Abort and skip:** `rusty merge --abort`, `rusty rebase --abort` and `rusty rebase --skip` preserve unrelated staged and unstaged changes independently. If recovery would overwrite a manual edit on an affected path, it stops and names the path. Save both versions of your work separately before restoring that path to the intended target and retrying. Skip undoes only the current replay; later commits still require a clean index and working tree.
-- **Checkout and switch (`checkout.rs`):** `checkout -b` and `switch -c` create and switch in one transaction, preserving staged and unstaged edits at the current commit and refusing dirty trees or untracked collisions when changing revisions. Both commands resolve `refs/heads/<name>` as a local branch. New branch names cannot start with `refs/`. Short names can create a local branch from `origin/<branch>`. Use `checkout <commit>` or `--detach` to detach HEAD.
+- **Checkout and switch (`checkout.rs`):** Verify the destination snapshot and write only changed paths. Compare each affected index entry and working file with HEAD before replacement. Journal tracked descendants individually when replacing a directory with a file. `checkout -b` and `switch -c` publish the branch and HEAD in one transaction. `switch --orphan` starts with an empty index. Conflict-side checkout uses `restore` without staging.
+- **Navigation (`branch.rs`):** `.rusty/navigation.json` stores the previous branch and explicit upstreams as full refs. A missing entry allows same-name origin tracking; a null entry disables it. Rename and delete update navigation in the ref transaction. `status`, `pull` and `@{u}` share this mapping.
 - **Path checkout (`restore.rs`):** `checkout [<revision>] -- <paths>` requires at least one path and validates the batch before writing. It restores working files and Unix executable bits from the index or the specified revision. Neither form writes the index or HEAD.
 - **Clean (`clean.rs`):** previews and removals protect `.rustyignore` and `.gitignore` at every directory depth so later runs still honor the same rules.
-- **Integrity audit (`fsck.rs`):** verifies object hashes, refs, and graph connectivity. Supports `--dangling false`, `--unreachable`, `--connectivity-only`, `--strict` (extra entry-name, hash-syntax, and commit-message checks), `--lost-found`, and `--json`. Exits non-zero on errors.
+- **Integrity audit (`fsck.rs`):** verifies object hashes, refs, and graph connectivity. Supports opt-in `--dangling`, `--unreachable`, `--connectivity-only`, `--strict` (extra entry-name, hash-syntax, and non-blank commit-message checks), `--lost-found`, and `--json`. Diagnostics carry actionable hints, including in stderr text output. Exits non-zero on errors.
 
 ---
 
@@ -178,19 +189,43 @@ Remote commands talk to a JSON REST backend via `reqwest` (no external shell exe
 |---|---|---|
 | `POST` | `/api/v1/auth/cli/login` | Verify email + PAT (fallbacks: `/api/v1/auth/cli-login`, `/auth/verify-token`) |
 | `GET` / `POST` | `<repo>/refs` | List all remote branches or update one branch ref |
+| `POST` | `<repo>/refs/compare-and-swap` | Optional `ref-cas-v1` conditional update or deletion |
+| `GET` / `POST` | `<repo>/tags` | Optional extension: list tags or atomically create a batch of missing tags |
 | `GET` | `<repo>/objects/<hash>/exists` | Single-object existence check |
 | `POST` / `GET` | `<repo>/objects` / `<repo>/objects/<hash>` | Upload or download one object |
 | `POST` | `<repo>/objects/batch-{check,store,get}` | Batch operations (100 objects/chunk on push, automatic per-object fallback) |
 
-Credentials are stored at `~/.rusty/credentials.json` (`0600` on Unix) and sent via `Authorization: Bearer <PAT>`, `X-Rusty-Email`, and `X-Rusty-Token`. Non-loopback authentication requires HTTPS, and HTTP requests disable proxies (`no_proxy()`).
+`auth/profiles.rs` reads legacy credentials and ordered account profiles from `~/.rusty/credentials.json`. Writers lock `credentials.lock`, serialize into a private temporary file (`0600` on Unix), sync and atomically replace the store. The last matching login is active per origin. Environment credentials require an explicit `RUSTY_SERVER`, `RUSTY_EMAIL` and `RUSTY_TOKEN`.
+
+`auth/session.rs` shares login and online identity verification between CLI and TUI. Only HTTP 404 advances to the next endpoint. The first two endpoints receive `{email, pat}`; the third receives `{email, token}`. A successful response must contain a positive verification flag or account identity. Explicit negative flags and mismatched email addresses fail verification. Redirects are disabled. Sync sends `Authorization: Bearer <PAT>`, `X-Rusty-Email`, and `X-Rusty-Token` only to the matching origin. Non-loopback authentication requires HTTPS, and HTTP requests disable proxies (`no_proxy()`).
 
 ### Wire Encoding & Sync Rules
 
+`push --tags` and `fetch --tags` require a server implementing `GET <repo>/tags` and `POST <repo>/tags`. The GET response and POST body share this schema:
+
+```json
+{"tags":[{"name":"release/v1","target":"<64-hex commit ID>","annotation":{"message":"Release","tagger":"A","timestamp":1770000000}},{"name":"stable","target":"<64-hex commit ID>","annotation":null}]}
+```
+
+Signed annotations also carry the `signature` string. The client validates the complete advertisement, rejects conflicting names and definitions, and transfers reachable objects using the normal object endpoints. POST contains only missing tags. The server must check object connectivity and create the batch atomically, returning 2xx on success or 409 on a conflicting concurrent creation. Fetch publishes local refs together after verifying the objects. No branch fallback, deletion or remote replacement is attempted.
+
 - Objects are transferred as JSON with `type`, `hash`, `data` (base64), and `encoding: "base64"`. Downloaded objects verify their SHA-256 hash against the requested digest (both base64-encoded and legacy raw UTF-8 payloads).
-- **`push`:** requires an attached `HEAD`, collects all reachable objects, batch-checks missing hashes, uploads in chunks of 100, and updates the remote ref (reporting `409`/`400` conflicts). No force-push or multi-branch push.
-- **`fetch`:** downloads commits → trees → blobs level by level, validates branch names, atomically updates `refs/remotes/origin/*`, and prunes deleted remote branches.
-- **`pull`:** runs `fetch` followed by `merge origin/<current-branch>`.
-- **`clone`:** creates the target directory, initializes, configures `origin`, fetches, and checks out `main`, `master`, or the first remote branch.
+- **`push`:** resolves the source branch or detached `HEAD:<destination>`, reads the branch advertisement, and stops traversal at the destination tip for ordinary updates. For creation or a leased rewrite, any advertised branch tip can stop traversal. Tag pushes use advertised tag targets. The client checks remaining objects in batches of 100, uploads missing objects and publishes the ref. Ordinary `POST /refs` servers must enforce fast-forward and connectivity checks at write time. Local tracking and `-u` changes share a transaction after remote success.
+- **`remote`:** updates local definitions under the repository lock. Rename and remove journal configuration, navigation and tracking refs together.
+- **`fetch`:** validates advertisements, plans pruning and checks for conflicts with retained refs, then downloads commits → trees → blobs level by level. Each remote publishes its `refs/remotes/<name>/*` changes in one recoverable transaction. Branch selection disables pruning.
+- **`pull`:** holds one repository lock across selective fetch and merge or rebase. Explicit `[remote] [branch]` overrides the configured upstream for one invocation. Local upstreams skip fetch. Remote previews use the advertised tip; uncached commits are verified in memory through `objects/batch-get`. Fetch and integration commit separately. Autostash creation shares the checkout transaction. Pending merges persist the stash key in `MERGE_STATE` for restoration after commit or abort. Failed restoration leaves the entry in the stash.
+- **`clone`:** initializes a private sibling directory, records the requested URL as local `origin`, verifies objects, then publishes the result by rename. Linux uses `RENAME_NOREPLACE`; other platforms recheck the destination before rename. `--branch` overrides the `main`, `master`, sorted-first fallback. `--no-checkout` creates the local ref and upstream without writing tracked files or the index.
+- **Shallow history:** `clone --depth N` limits breadth-first traversal to N generations from one tip. `.rusty/shallow` maps boundary commit hashes to intentionally omitted parent hashes. Stored objects remain byte-identical. History reads exclude those edges; `fsck` and GC still account for any parents present on disk. Fetch walks the original objects and removes reached boundaries in the same transaction as ref publication.
+
+### Atomic branch updates
+
+For `push --force-with-lease` and `push --delete`, `GET <repo>/refs` must include `"capabilities":["ref-cas-v1"]` alongside `branches`. The client sends a separate `POST <repo>/refs/compare-and-swap`:
+
+```json
+{"branch":"team/topic","expectedCommitHash":"<current 64-hex hash>","commitHash":"<new 64-hex hash>"}
+```
+
+`expectedCommitHash: null` requires an absent branch. `commitHash: null` deletes an existing branch. The server must authorize the action, check connectivity for a new tip, and compare and replace the branch atomically. Return 409 or 412 on mismatch. A successful 2xx response must include `{"updated":true,"branch":"team/topic","commitHash":"<new 64-hex hash>"}` with an explicit `null` for deletion. No fallback to ordinary `/refs` is allowed. Fetch to reconcile after a lost or unconfirmed response.
 
 ---
 

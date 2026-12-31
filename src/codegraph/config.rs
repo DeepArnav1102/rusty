@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use serde::Deserialize;
 
@@ -130,6 +130,99 @@ impl KgConfig {
             strict: self.semantic_check == SemanticCheck::Strict,
         }
     }
+}
+
+// Check new writes separately so older configs with unfamiliar keys remain
+// readable and users can still unset a bad setting.
+pub(crate) fn validate_setting(
+    repo: Option<&Path>,
+    field: &str,
+    value: &serde_json::Value,
+) -> Result<()> {
+    #[cfg(feature = "knowledge-graph")]
+    use kg::query::{HARD_MAX_IMPACT_DEPTH, HARD_MAX_IMPACT_NODES};
+    #[cfg(not(feature = "knowledge-graph"))]
+    const HARD_MAX_IMPACT_DEPTH: usize = 32;
+    #[cfg(not(feature = "knowledge-graph"))]
+    const HARD_MAX_IMPACT_NODES: usize = 5000;
+
+    let config: KgConfig = serde_json::from_value(serde_json::json!({(field): value}))?;
+    match field {
+        "enabled" | "required" | "semantic_check" | "semantic_check_threshold" => {}
+        "max_impact_depth" => ensure!(
+            (1..=HARD_MAX_IMPACT_DEPTH).contains(&config.max_impact_depth),
+            "expected 1..={HARD_MAX_IMPACT_DEPTH}"
+        ),
+        "max_impact_nodes" => ensure!(
+            (1..=HARD_MAX_IMPACT_NODES).contains(&config.max_impact_nodes),
+            "expected 1..={HARD_MAX_IMPACT_NODES}"
+        ),
+        "ignore_files" => {
+            for file in config.ignore_files {
+                ensure!(!file.trim().is_empty(), "empty ignore filename");
+                crate::path_check::validate_component(&file)?;
+            }
+        }
+        "store_dir" => validate_store_setting(repo, &config.store_dir)?,
+        _ => anyhow::bail!("unknown knowledge-graph setting"),
+    }
+    Ok(())
+}
+
+fn validate_store_setting(repo: Option<&Path>, path: &Path) -> Result<()> {
+    let name = path.to_str().context("Invalid directory")?;
+    let metadata = name.strip_prefix(".rusty/");
+    let relative = metadata.unwrap_or(name);
+    crate::path_check::validate_worktree_path(relative)?;
+    ensure!(
+        relative.split('/').all(|part| !part.trim().is_empty()),
+        "empty directory name"
+    );
+    if metadata.is_some() {
+        const RESERVED: &[&str] = &[
+            "refs",
+            "objects",
+            "operations",
+            "ledger",
+            "HEAD",
+            "config",
+            "index",
+            "lock",
+            "format",
+            "shallow",
+            "navigation.json",
+            "stashes.json",
+            "MERGE_HEAD",
+            "MERGE_STATE",
+            "REBASE_STATE",
+            "BISECT_STATE",
+            "REPLAY_STATE",
+        ];
+        let first = relative.split('/').next().unwrap();
+        ensure!(
+            !RESERVED.iter().any(|s| first.eq_ignore_ascii_case(s)),
+            "reserved repository path"
+        );
+    }
+    // Global settings have no repository to inspect until they are loaded.
+    let Some(p) = repo else { return Ok(()) };
+    let root = if metadata.is_some() {
+        p
+    } else {
+        p.parent().context("Missing repository root")?
+    };
+    let dest = crate::path_check::safe_join(root, relative)?;
+    ensure!(!dest.try_exists()? || dest.is_dir(), "expected a directory");
+    if metadata.is_none() {
+        let store = normalize_slashes_for_overlap(path);
+        for tracked in crate::index::Index::load(p)?.entries.keys() {
+            ensure!(
+                !paths_overlap(&normalize_slashes_for_overlap(Path::new(tracked)), &store),
+                "overlaps tracked path {tracked}"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Resolved enforcement policy for knowledge-graph hooks and checks.

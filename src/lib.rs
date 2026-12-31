@@ -59,6 +59,7 @@ pub fn run() -> Result<()> {
 
     let semantic_check = match &cli.command {
         Some(Commands::Merge { semantic_check, .. }) => *semantic_check,
+        Some(Commands::Pull(options)) => options.semantic_check,
         _ => None,
     };
     codegraph::set_cli_overrides(codegraph::CliOverrides {
@@ -73,17 +74,23 @@ pub fn run() -> Result<()> {
     if !matches!(
         &cmd,
         Commands::Init { .. }
+            | Commands::Login { .. }
+            | Commands::Logout { .. }
+            | Commands::Whoami { .. }
             | Commands::Fsck { .. }
             | Commands::HashObject { .. }
             | Commands::Gc(_)
             | Commands::Prune(_)
             | Commands::Log(_)
-            | Commands::Tag { .. }
+            | Commands::Tag(_)
             | Commands::Config(_)
             | Commands::Show { .. }
             | Commands::RevParse { .. }
             | Commands::Branch(_)
             | Commands::WriteTree { .. }
+            | Commands::Graph {
+                command: cli::GraphCommands::Verify { .. } | cli::GraphCommands::Recover { .. }
+            }
     ) && let Ok(repo) = Repository::discover()
     {
         anyhow::ensure!(
@@ -95,35 +102,25 @@ pub fn run() -> Result<()> {
     match cmd {
         Commands::Gc(args) | Commands::Prune(args) => fsck::collect(&find_repo_path()?, args)?,
         Commands::Switch {
+            orphan,
             create,
             detach,
             target,
         } => {
             switch::switch(
                 &find_repo_path()?,
+                orphan.as_deref(),
                 create.as_deref(),
                 detach,
                 target.as_deref(),
             )?;
         }
-        Commands::Tag {
-            delete,
-            message,
-            notes,
-            name,
-            revision,
-            ..
-        } => tag::tag(&find_repo_path()?, delete, name, revision, message, notes)?,
+        Commands::Tag(args) => tag::tag(&find_repo_path()?, args)?,
         Commands::Config(args) => config::config(args)?,
-        Commands::Show { object } => show::show(&find_repo_path()?, &object)?,
-        Commands::Grep {
-            line_number,
-            ignore_case,
-            cached,
-            pattern,
-        } => {
+        Commands::Show(args) => show::show(&find_repo_path()?, args)?,
+        Commands::Grep(args) => {
             let repo = Repository::discover()?;
-            grep::grep(&repo, line_number, ignore_case, cached, &pattern)?
+            grep::grep(&repo, args)?
         }
         Commands::Restore(args) => restore::restore(&Repository::discover()?, args)?,
         Commands::Mv {
@@ -132,22 +129,26 @@ pub fn run() -> Result<()> {
             dry_run,
         } => mv::move_files(&Repository::discover()?, paths, force, dry_run)?,
         Commands::Clean(args) => clean::clean(&Repository::discover()?, args)?,
-        Commands::CherryPick(args) => cherry_pick::run(&find_repo_path()?, args, false)?,
+        Commands::CherryPick(args) => cherry_pick::run(&find_repo_path()?, args, false, None)?,
         Commands::Revert {
+            mainline,
+            no_commit,
             revision,
             resume,
             abort,
         } => cherry_pick::run(
             &find_repo_path()?,
             cli::ReplayArgs {
+                no_commit,
                 revision,
                 resume,
                 abort,
                 skip: false,
             },
             true,
+            mainline,
         )?,
-        Commands::Reflog => reflog::reflog(&find_repo_path()?)?,
+        Commands::Reflog(args) => reflog::reflog(&find_repo_path()?, args)?,
         Commands::RevParse {
             short,
             show_toplevel,
@@ -171,11 +172,7 @@ pub fn run() -> Result<()> {
                 println!("{}", ids.join("\n"));
             }
         }
-        Commands::Bisect {
-            action,
-            revision,
-            good,
-        } => bisect::bisect(&find_repo_path()?, &action, revision, good)?,
+        Commands::Bisect { action } => bisect::bisect(&find_repo_path()?, action)?,
         Commands::Tui => {
             tui::run_tui()?;
         }
@@ -254,17 +251,9 @@ pub fn run() -> Result<()> {
             log::show_log(&find_repo_path()?, args)?;
         }
 
-        Commands::Push => {
-            let repo_path = find_repo_path()?;
+        Commands::Push(options) => push::run(&find_repo_path()?, options)?,
 
-            push::push(&repo_path)?;
-        }
-
-        Commands::Fetch => {
-            let repo_path = find_repo_path()?;
-
-            fetch::fetch(&repo_path)?;
-        }
+        Commands::Fetch(options) => fetch::run(&find_repo_path()?, &options)?,
 
         Commands::Diff {
             from,
@@ -282,6 +271,12 @@ pub fn run() -> Result<()> {
             stat,
             numstat,
             json,
+            exit_code,
+            quiet,
+            name_only,
+            name_status,
+            word_diff,
+            ext_diff,
             color,
         } => {
             let repo_path = find_repo_path()?;
@@ -292,6 +287,12 @@ pub fn run() -> Result<()> {
                 diff::renderer::DiffFormat::Stat
             } else if numstat {
                 diff::renderer::DiffFormat::Numstat
+            } else if name_only {
+                diff::renderer::DiffFormat::NameOnly
+            } else if name_status {
+                diff::renderer::DiffFormat::NameStatus
+            } else if word_diff {
+                diff::renderer::DiffFormat::WordDiff
             } else {
                 format.unwrap_or_default()
             };
@@ -300,6 +301,8 @@ pub fn run() -> Result<()> {
                 from,
                 to,
                 cached,
+                quiet,
+                ext_diff,
                 pathspec,
                 algorithm,
                 context,
@@ -312,54 +315,61 @@ pub fn run() -> Result<()> {
                 color,
             };
 
-            diff::run_diff(&repo_path, &args, &mut std::io::stdout())?;
-        }
-
-        Commands::Clone { url, directory } => {
-            clone::clone(&url, directory)?;
-        }
-
-        Commands::Login { server } => {
-            auth::login(server.as_deref())?;
-        }
-
-        Commands::Logout => {
-            auth::logout()?;
-        }
-
-        Commands::Whoami => match auth::load_credentials()? {
-            Some(creds) => {
-                println!("Logged in as: {}", creds.email);
-
-                if let Some(username) = creds.username {
-                    println!("Username:     {}", username);
-                }
-
-                println!("Server:       {}", creds.server);
-            }
-
-            None => {
-                println!("Not logged in. Run `rusty login` to authenticate.");
-            }
-        },
-
-        Commands::Remote { command } => {
-            let repo_path = find_repo_path()?;
-
-            match command {
-                cli::RemoteCommands::Add { name, url } => {
-                    remote::add_remote(&repo_path, &name, &url)?;
-                }
+            let changed = diff::run_diff(&repo_path, &args, &mut std::io::stdout())?;
+            if changed && (quiet || exit_code) {
+                use std::io::Write;
+                std::io::stdout().flush()?;
+                std::process::exit(1);
             }
         }
+
+        Commands::Clone(options) => clone::run(options)?,
+
+        Commands::Login {
+            server,
+            email,
+            token_stdin,
+        } => auth::login(server, email, token_stdin)?,
+        Commands::Logout {
+            server,
+            account,
+            all,
+        } => auth::logout(server.as_deref(), account.as_deref(), all)?,
+        Commands::Whoami {
+            server,
+            account,
+            json,
+        } => auth::whoami(server.as_deref(), account.as_deref(), json)?,
+
+        Commands::Remote { command, verbose } => remote::run(&find_repo_path()?, command, verbose)?,
         Commands::Checkout {
+            ours,
+            theirs,
             branch,
             detach,
             target,
             paths,
         } => {
             let repo = Repository::discover()?;
-            if paths.is_empty() {
+            if ours || theirs {
+                let paths = match target {
+                    Some(path) if paths.is_empty() && !std::env::args_os().any(|a| a == "--") => {
+                        vec![path]
+                    }
+                    Some(_) => anyhow::bail!("Cannot combine a revision and a conflict side"),
+                    None => paths,
+                };
+                anyhow::ensure!(!paths.is_empty(), "Expected conflict paths");
+                restore::restore(
+                    &repo,
+                    cli::RestoreArgs {
+                        ours,
+                        theirs,
+                        paths,
+                        ..Default::default()
+                    },
+                )?;
+            } else if paths.is_empty() {
                 // Clap discards the separator when no path follows it.
                 anyhow::ensure!(
                     !std::env::args_os().any(|arg| arg == "--"),
@@ -377,6 +387,7 @@ pub fn run() -> Result<()> {
         }
         Commands::Rm(args) => rm::remove(&Repository::discover()?, args)?,
         Commands::Merge {
+            options,
             branch,
             abort,
             allow_missing_graph,
@@ -386,17 +397,13 @@ pub fn run() -> Result<()> {
             if abort {
                 merge::merge_abort(&repo_path)?;
             } else if let Some(branch_name) = branch {
-                merge::merge(&repo_path, &branch_name, allow_missing_graph)?;
+                merge::run(&repo_path, &branch_name, allow_missing_graph, options)?;
             } else {
                 anyhow::bail!("Usage: rusty merge <branch> | rusty merge --abort");
             }
         }
         Commands::Branch(args) => branch::run(&Repository::discover()?, args)?,
-        Commands::Pull => {
-            let repo_path = find_repo_path()?;
-
-            pull::pull(&repo_path)?;
-        }
+        Commands::Pull(options) => pull::run(&find_repo_path()?, options)?,
         Commands::Fsck {
             dangling,
             unreachable,
@@ -467,14 +474,38 @@ pub fn run() -> Result<()> {
                         state::transaction::recover(&repo)?;
                     }
                 }
-                cli::RecoverCommands::Reset { dry_run, json, yes } => {
+                cli::RecoverCommands::Reset {
+                    dry_run,
+                    json,
+                    yes,
+                    list,
+                    operation,
+                    index,
+                    worktree,
+                    hard,
+                } => {
                     reset::recover::run_recover_reset(
                         &repo,
-                        &reset::recover::RecoverOptions { dry_run, json, yes },
+                        &reset::recover::RecoverOptions {
+                            dry_run,
+                            json,
+                            yes,
+                            list,
+                            operation,
+                            restore_index: hard || index,
+                            restore_worktree: hard || worktree,
+                        },
                     )?;
                 }
             }
         }
+        // Include discovery and lock errors in machine-readable diagnostics.
+        Commands::Graph {
+            command: cli::GraphCommands::Verify { json },
+        } => codegraph::Diagnostic::Verify.run(json)?,
+        Commands::Graph {
+            command: cli::GraphCommands::Recover { json, dry_run },
+        } => codegraph::Diagnostic::Recover { dry_run }.run(json)?,
         Commands::Graph { command } => {
             // The benchmark builds its own isolated fixture and must also work
             // outside a Rusty repository (including its hidden worker mode).
@@ -529,11 +560,8 @@ pub fn run() -> Result<()> {
             let _guard = match &command {
                 cli::GraphCommands::Init
                 | cli::GraphCommands::Backup
-                | cli::GraphCommands::Recover
                 | cli::GraphCommands::Rebuild
                 | cli::GraphCommands::Index { .. }
-                | cli::GraphCommands::Update { .. }
-                | cli::GraphCommands::Remove { .. }
                 | cli::GraphCommands::Hook { .. } => Some(state::lock::begin(
                     &repo_path,
                     state::lock::Mutation::Normal,
@@ -542,20 +570,24 @@ pub fn run() -> Result<()> {
             };
             match command {
                 cli::GraphCommands::Init => codegraph::run_graph_init(&repo_path)?,
-                cli::GraphCommands::Verify
-                | cli::GraphCommands::Backup
-                | cli::GraphCommands::Recover
-                | cli::GraphCommands::Rebuild => codegraph::maintenance(&repo_path, command)?,
+                cli::GraphCommands::Verify { .. } | cli::GraphCommands::Recover { .. } => {
+                    unreachable!("handled before discovery")
+                }
+                cli::GraphCommands::Backup | cli::GraphCommands::Rebuild => {
+                    codegraph::maintenance(&repo_path, command)?
+                }
                 cli::GraphCommands::Status { stats, json } => {
                     codegraph::run_status(&repo_path, stats, json)?
                 }
-                cli::GraphCommands::Index { no_ignore } => {
-                    codegraph::run_index(&repo_path, no_ignore)?
+                cli::GraphCommands::Index { no_ignore, rev, .. } => {
+                    codegraph::run_index(&repo_path, no_ignore, rev.as_deref())?
                 }
-                cli::GraphCommands::Update { force, files } => {
-                    codegraph::run_update(&repo_path, &files, force)?
+                cli::GraphCommands::Update { force, paths } => {
+                    codegraph::edit_paths(&repo_path, paths, codegraph::Edit::Update { force })?
                 }
-                cli::GraphCommands::Remove { files } => codegraph::run_remove(&repo_path, &files)?,
+                cli::GraphCommands::Remove(paths) => {
+                    codegraph::edit_paths(&repo_path, paths, codegraph::Edit::Remove)?
+                }
                 cli::GraphCommands::Hook {
                     commit,
                     files,
@@ -565,11 +597,21 @@ pub fn run() -> Result<()> {
                     codegraph::run_query(&repo_path, command, started, discovery)?
                 }
                 cli::GraphCommands::Export {
+                    rev,
+                    output,
                     format,
                     edges,
                     max_nodes,
                     max_edges,
-                } => codegraph::run_export(&repo_path, format, &edges, max_nodes, max_edges)?,
+                } => codegraph::run_export(
+                    &repo_path,
+                    format,
+                    &edges,
+                    max_nodes,
+                    max_edges,
+                    rev.as_deref(),
+                    output.as_deref(),
+                )?,
                 cli::GraphCommands::Mcp { max_nodes, format } => {
                     codegraph::run_mcp(&repo_path, max_nodes, format)?
                 }
@@ -584,6 +626,9 @@ pub fn run() -> Result<()> {
             short,
             show_message,
             working_tree,
+            ignore_whitespace,
+            find_copies,
+            incremental,
             json,
         } => {
             let repo_path = find_repo_path()?;
@@ -595,20 +640,33 @@ pub fn run() -> Result<()> {
                 short,
                 show_message,
                 working_tree,
+                ignore_whitespace,
+                find_copies,
+                incremental,
                 json,
             };
             blame::run_blame(&repo_path, &options)?;
         }
         Commands::Stash {
+            staged,
             message,
             command,
             include_untracked,
             keep_index,
         } => {
             let repo_path = find_repo_path()?;
-            stash::run_stash(&repo_path, message, command, include_untracked, keep_index)?;
+            stash::run_stash(
+                &repo_path,
+                message,
+                command,
+                include_untracked,
+                keep_index,
+                staged,
+            )?;
         }
         Commands::Rebase {
+            rebase_merges,
+            autostash,
             interactive,
             upstream,
             onto,
@@ -620,6 +678,8 @@ pub fn run() -> Result<()> {
         } => {
             let repo_path = find_repo_path()?;
             let options = rebase::RebaseOptions {
+                rebase_merges,
+                autostash,
                 interactive,
                 upstream,
                 onto,

@@ -145,6 +145,8 @@ pub enum TreeSpec {
     /// A concrete tree hash.
     #[allow(dead_code)]
     Tree(String),
+    /// An empty tree, used for root commits and unborn HEAD.
+    Empty,
     /// The staging index.
     Index,
     /// The working tree.
@@ -165,6 +167,7 @@ pub fn resolve_spec(spec: &str) -> Result<TreeSpec> {
     match s {
         "index" => Ok(TreeSpec::Index),
         "worktree" => Ok(TreeSpec::Worktree),
+        "@empty" => Ok(TreeSpec::Empty),
         _ if s.starts_with("tree:") => {
             let hash = &s[5..];
             crate::path_check::validate_object_hash(hash)?;
@@ -188,6 +191,10 @@ pub fn load_side(
                 files,
             })
         }
+        TreeSpec::Empty => Ok(Side::Tree {
+            tree_hash: "empty".to_string(),
+            files: Files::new(),
+        }),
         TreeSpec::Index => Ok(Side::Index {
             files: Index::load(repo_path)?.entries,
         }),
@@ -323,9 +330,11 @@ mod tests {
 
     #[test]
     fn changed_paths_touched_sorted_deduped() {
-        let mut p = ChangedPaths::default();
-        p.added = vec!["z.rs".into(), "a.rs".into()];
-        p.modified = vec!["m.rs".into()];
+        let p = ChangedPaths {
+            added: vec!["z.rs".into(), "a.rs".into()],
+            modified: vec!["m.rs".into()],
+            ..Default::default()
+        };
         let touched = p.touched();
         assert_eq!(
             touched,

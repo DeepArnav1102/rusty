@@ -11,6 +11,17 @@ use std::time::Duration;
 mod fixture;
 use fixture::Repo;
 
+#[path = "phase0/auth.rs"]
+mod auth;
+#[path = "phase0/clone.rs"]
+mod clone;
+#[path = "phase0/graph_settings.rs"]
+mod graph_settings;
+#[path = "phase0/pull.rs"]
+mod pull;
+#[path = "phase0/push.rs"]
+mod push;
+
 impl Repo {
     fn remote(&self, server: &str, destination: &str) {
         let creds = json!({"server":server,"email":"test@example.org","token":"test-secret"});
@@ -27,9 +38,14 @@ fn checkout_preserves_staged_add_modify_and_delete_before_tracking() {
     for change in ["add", "modify", "delete"] {
         let repo = Repo::new();
         repo.base();
+        repo.run(&["switch", "topic"]);
+        repo.stage("file", "incoming");
+        repo.stage("added", "incoming");
+        repo.run(&["commit", "-m", "overlapping edits"]);
+        repo.run(&["switch", "main"]);
         repo.put(
             ".rusty/refs/remotes/origin/incoming",
-            repo.read(".rusty/refs/heads/main"),
+            repo.read(".rusty/refs/heads/topic"),
         );
         match change {
             "add" => repo.stage("added", "mine"),
@@ -174,6 +190,130 @@ fn server(responses: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Vec<
 }
 
 #[test]
+fn tag_sync_round_trips_annotations_and_reachable_objects_without_branches() {
+    let r = Repo::new();
+    r.stage("file", "only tagged");
+    r.run(&["commit", "-m", "tag base"]);
+    r.run(&["tag", "team/v1", "-m", "release"]);
+    r.run(&["tag", "stable"]);
+    let hash = String::from_utf8(r.read(".rusty/refs/tags/stable")).unwrap();
+    let commit: Value =
+        serde_json::from_slice(&r.read(&format!(".rusty/objects/commits/{hash}"))).unwrap();
+    let tree = commit["tree"].as_str().unwrap();
+    let blob = crate::hash(b"only tagged");
+    r.stage("file", "different");
+    r.run(&["commit", "-m", "not tagged"]);
+    let (origin, handle) = server(vec![
+        (200, json!({"tags":[]})),
+        (200, json!({"existing":[],"missing":[hash,tree,blob]})),
+        (200, json!({})),
+        (200, json!({})),
+    ]);
+    r.remote(&origin, &origin);
+    r.run(&["push", "--tags"]);
+    let requests = handle.join().unwrap();
+    assert!(requests[0].starts_with("get /repo/tags "));
+    assert!(requests[3].starts_with("post /repo/tags "));
+    let body = |i: usize| {
+        serde_json::from_str::<Value>(requests[i].split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    let uploaded = body(2);
+    let tags = body(3);
+    assert_eq!(tags["tags"].as_array().unwrap().len(), 2);
+    let mut responses = vec![(200, tags)];
+    for kind in ["commit", "tree", "blob"] {
+        let obj = uploaded["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["type"] == kind)
+            .unwrap();
+        responses.push((200, json!({"objects":[obj]})));
+    }
+    let (origin, handle) = server(responses);
+    let dst = Repo::new();
+    dst.remote(&origin, &origin);
+    dst.run(&["fetch", "--tags"]);
+    handle.join().unwrap();
+    assert_eq!(
+        dst.read(".rusty/refs/tags/team/v1"),
+        r.read(".rusty/refs/tags/team/v1")
+    );
+    assert_eq!(dst.read(".rusty/refs/tags/stable"), hash.as_bytes());
+    assert!(!dst.root.join(".rusty/refs/heads/main").exists());
+    dst.run(&["show", "team/v1:file"]);
+    dst.run(&["fsck", "--strict"]);
+}
+
+#[test]
+fn fetch_tags_rejects_duplicate_and_conflicting_names_and_preserves_signed_data() {
+    let r = Repo::new();
+    r.base();
+    let id = String::from_utf8(r.read(".rusty/refs/heads/main")).unwrap();
+    let note =
+        json!({"message":"release","tagger":"A","timestamp":42,"signature":"armored test payload"});
+    let item = json!({"name":"team","target":id.trim(),"annotation":note});
+    let (origin, handle) = server(vec![
+        (200, json!({"tags":[item,item]})),
+        (
+            200,
+            json!({"tags":[item,{"name":"team/v1","target":id.trim()}]}),
+        ),
+        (200, json!({"tags":[item]})),
+        (200, json!({"tags":[item]})),
+    ]);
+    r.remote(&origin, &origin);
+    r.refuse(&["fetch", "--tags"], "Duplicate");
+    r.refuse(&["fetch", "--tags"], "Conflicting");
+    assert!(!r.root.join(".rusty/refs/tags/team").exists());
+    r.run(&["fetch", "--tags"]);
+    r.run(&["push", "--tags"]);
+    let tag: Value = serde_json::from_slice(&r.read(".rusty/refs/tags/team")).unwrap();
+    assert_eq!(tag["annotation"], note);
+    assert!(
+        handle
+            .join()
+            .unwrap()
+            .iter()
+            .all(|s| s.starts_with("get /repo/tags "))
+    );
+}
+
+#[test]
+fn tag_sync_refuses_collisions_unsafe_names_and_incomplete_objects() {
+    let r = Repo::new();
+    r.base();
+    r.run(&["tag", "v1"]);
+    let before = r.read(".rusty/refs/tags/v1");
+    let conflict = json!({"tags":[{"name":"a","target":"a".repeat(64)},{"name":"v1","target":"b".repeat(64)}]});
+    let (origin, handle) = server(vec![
+        (200, conflict.clone()),
+        (200, conflict),
+        (
+            200,
+            json!({"tags":[{"name":"../heads/main","target":"a".repeat(64)}]}),
+        ),
+        (
+            200,
+            json!({"tags":[{"name":"new","target":"a".repeat(64)}]}),
+        ),
+        (200, json!({"objects":[]})),
+        (404, json!({})),
+    ]);
+    r.remote(&origin, &origin);
+    r.refuse(&["fetch", "--tags"], "v1");
+    r.refuse(&["push", "--tags"], "v1");
+    r.refuse(&["fetch", "--tags"], "ref");
+    r.refuse(&["fetch", "--tags"], "Incomplete");
+    r.refuse(&["push", "--tags"], "404");
+    handle.join().unwrap();
+    assert_eq!(r.read(".rusty/refs/tags/v1"), before);
+    for name in ["a", "new"] {
+        assert!(!r.root.join(".rusty/refs/tags").join(name).exists());
+    }
+}
+
+#[test]
 fn push_negotiates_only_missing_objects_and_stops_on_invalid_checks() {
     let repo = Repo::new();
     repo.stage("file", "payload");
@@ -184,11 +324,16 @@ fn push_negotiates_only_missing_objects_and_stops_on_invalid_checks() {
         serde_json::from_slice(&repo.read(&format!(".rusty/objects/commits/{tip}"))).unwrap();
     let blob = hash(b"payload");
     let check = json!({"existing":[tip,commit["tree"]],"missing":[blob]});
+    let ad = (200, json!({"branches":[]}));
     let (origin, handle) = server(vec![
+        ad.clone(),
         (403, json!({})),
+        ad.clone(),
         (200, json!({"existing":[tip],"missing":[]})),
+        ad.clone(),
         (200, check.clone()),
         (500, json!({})),
+        ad,
         (200, check),
         (200, json!({})),
         (200, json!({})),
@@ -197,13 +342,112 @@ fn push_negotiates_only_missing_objects_and_stops_on_invalid_checks() {
     repo.refuse(&["push"], "403");
     repo.refuse(&["push"], "Incomplete object check");
     repo.refuse(&["push"], "500");
+    assert!(!repo.root.join(".rusty/refs/remotes/origin/main").exists());
     repo.run(&["push"]);
+    assert_eq!(repo.read(".rusty/refs/remotes/origin/main"), tip.as_bytes());
     let requests = handle.join().unwrap();
-    assert!(requests[5].starts_with("post /repo/objects/batch-store "));
+    assert!(requests[9].starts_with("post /repo/objects/batch-store "));
     let upload: Value =
-        serde_json::from_str(requests[5].split_once("\r\n\r\n").unwrap().1).unwrap();
+        serde_json::from_str(requests[9].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(upload, json!({"objects":[object("blob", b"payload")]}));
-    assert!(requests[6].starts_with("post /repo/refs "));
+    assert!(requests[10].starts_with("post /repo/refs "));
+}
+
+#[test]
+fn fetch_all_respects_config_and_named_tag_preview_is_read_only() {
+    let r = Repo::new();
+    let empty = (200, json!({"branches":[]}));
+    let tags = (200, json!({"tags":[{"name":"v2","target":"b".repeat(64)}]}));
+    let (origin, handle) = server(vec![empty.clone(), empty.clone(), empty, tags]);
+    r.remote(&origin, &origin);
+    r.run(&["remote", "add", "team", &format!("{origin}/team")]);
+    r.put(".rusty/refs/remotes/team/keep", "unchanged");
+    r.refuse(&["config", "fetch.prune", "sometimes"], "boolean");
+    r.run(&["config", "fetch.prune", "false"]);
+    r.run(&["fetch", "--all"]);
+    assert_eq!(r.read(".rusty/refs/remotes/team/keep"), b"unchanged");
+    r.run(&["fetch", "team", "--prune"]);
+    assert!(!r.root.join(".rusty/refs/remotes/team/keep").exists());
+    r.run(&["fetch", "team", "--tags", "--dry-run"]);
+    assert!(!r.root.join(".rusty/refs/tags/v2").exists());
+    let requests = handle.join().unwrap();
+    assert!(requests[0].starts_with("get /repo/refs "));
+    assert!(requests[1].starts_with("get /team/refs "));
+    assert!(requests[3].starts_with("get /team/tags "));
+}
+
+#[test]
+fn named_fetch_plans_pruning_and_both_tracking_ref_transitions() {
+    let r = Repo::new();
+    r.base();
+    let bytes = r.read(".rusty/refs/heads/main");
+    let tip = std::str::from_utf8(&bytes).unwrap().trim();
+    let refs = |branch: &str| {
+        (
+            200,
+            json!({"branches":[{"branch":branch,"commitHash":tip}]}),
+        )
+    };
+    let (origin, handle) = server(vec![
+        refs("release"),
+        refs("release"),
+        refs("release"),
+        refs("release/v2"),
+    ]);
+    r.remote(&origin, &origin);
+    r.run(&["remote", "add", "team", &format!("{origin}/team")]);
+    r.put(".rusty/refs/remotes/team/release/v1", tip);
+    r.put(".rusty/refs/remotes/origin/keep", tip);
+    r.run(&["fetch", "team", "--dry-run"]);
+    r.refuse(&["fetch", "team", "--no-prune"], "--prune");
+    assert_eq!(
+        r.read(".rusty/refs/remotes/team/release/v1"),
+        tip.as_bytes()
+    );
+    r.run(&["fetch", "team", "--prune", "--progress"]);
+    assert_eq!(r.read(".rusty/refs/remotes/team/release"), tip.as_bytes());
+    r.run(&["fetch", "team"]);
+    assert_eq!(
+        r.read(".rusty/refs/remotes/team/release/v2"),
+        tip.as_bytes()
+    );
+    assert_eq!(r.read(".rusty/refs/remotes/origin/keep"), tip.as_bytes());
+    assert!(
+        handle
+            .join()
+            .unwrap()
+            .iter()
+            .all(|req| req.starts_with("get /team/refs "))
+    );
+}
+
+#[test]
+fn selective_fetch_and_pull_use_the_requested_remote_only() {
+    let r = Repo::new();
+    r.base();
+    let bytes = r.read(".rusty/refs/heads/main");
+    let tip = std::str::from_utf8(&bytes).unwrap().trim();
+    let refs = (
+        200,
+        json!({"branches":[{"branch":"release","commitHash":tip},{"branch":"ignore","commitHash":"a".repeat(64)}]}),
+    );
+    let (origin, handle) = server(vec![refs.clone(), refs.clone(), refs]);
+    r.remote(&origin, &origin);
+    r.run(&["remote", "add", "team", &format!("{origin}/team")]);
+    r.put(".rusty/refs/remotes/team/keep", tip);
+    r.refuse(&["fetch", "team", "missing"], "not found");
+    r.run(&["fetch", "team", "release"]);
+    r.run(&["branch", "-u", "team/release"]);
+    r.run(&["pull"]);
+    assert_eq!(r.read(".rusty/refs/remotes/team/keep"), tip.as_bytes());
+    assert!(!r.root.join(".rusty/refs/remotes/team/ignore").exists());
+    assert!(
+        handle
+            .join()
+            .unwrap()
+            .iter()
+            .all(|req| req.starts_with("get /team/refs "))
+    );
 }
 
 #[test]
@@ -302,6 +546,9 @@ fn login_does_not_forward_pat_on_redirect() {
         .env("HOME", &repo.home)
         .env("USERPROFILE", &repo.home)
         .args(["login", "--server", &origin])
+        .env_remove("RUSTY_TOKEN")
+        .env_remove("RUSTY_SERVER")
+        .env_remove("RUSTY_EMAIL")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

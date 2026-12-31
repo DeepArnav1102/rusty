@@ -278,7 +278,7 @@ pub fn delta(
     delta
 }
 
-fn body_hash(source: &str, span: SourceSpan) -> String {
+pub(super) fn body_hash(source: &str, span: SourceSpan) -> String {
     let start = span.byte_start().min(source.len());
     let end = span.byte_end().min(source.len());
     let bytes = source.as_bytes().get(start..end).unwrap_or_default();

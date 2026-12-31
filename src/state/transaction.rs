@@ -27,15 +27,45 @@ enum Target {
 }
 
 impl Target {
+    // File/directory swaps are permitted only inside a single namespace.
+    fn subtree<'a>(&'a self, repo: &'a Repository) -> Option<(&'a Path, &'a str)> {
+        match self {
+            Self::File(name) => Some((&repo.root, name)),
+            Self::Metadata(name) if name.starts_with("refs/remotes/") => {
+                Some((&repo.rusty_dir, name))
+            }
+            _ => None,
+        }
+    }
+    fn sibling(&self, name: String) -> Self {
+        match self {
+            Self::File(_) => Self::File(name),
+            Self::Metadata(_) => Self::Metadata(name),
+        }
+    }
     fn path(&self, repo: &Repository) -> Result<PathBuf> {
         match self {
             Self::File(path) => safe_join(&repo.root, path),
             Self::Metadata(name) => {
                 match name.as_str() {
-                    "HEAD" | "index" | "MERGE_HEAD" | "MERGE_STATE" | "REBASE_STATE"
-                    | "stashes.json" | "BISECT_STATE" | "REPLAY_STATE" => {}
-                    _ if name.starts_with("refs/remotes/origin/") => {
+                    "HEAD"
+                    | "index"
+                    | "MERGE_HEAD"
+                    | "MERGE_STATE"
+                    | "REBASE_STATE"
+                    | "stashes.json"
+                    | "BISECT_STATE"
+                    | "REPLAY_STATE"
+                    | "navigation.json"
+                    | "config"
+                    | "shallow"
+                    | "ledger/refs.jsonl"
+                    | "ledger/reflog-expiry" => {}
+                    _ if name.starts_with("refs/remotes/") => {
                         crate::path_check::validate_ref_path(name)?
+                    }
+                    _ if name.starts_with("refs/tags/") => {
+                        crate::repository::check_ref_name(&name["refs/tags/".len()..])?
                     }
                     _ => validate_branch_ref(name)?,
                 }
@@ -274,7 +304,25 @@ impl<'a> Transaction<'a> {
             if let Content::Blob(entry) = content {
                 crate::objects::verify(&repo.rusty_dir, "blobs", &entry.blob_hash)?;
             }
-            let original = current(&path)?.map(|bytes| (hash_bytes(&bytes), bytes));
+            // A tracked subtree will disappear as its last file is removed.
+            // Back up each child separately, never recursively delete a directory.
+            let original = if let Some((root, name)) = target.subtree(repo)
+                && path.is_dir()
+                && !matches!(content, Content::Absent)
+            {
+                let children = worktree::list_files_under(root, name)?;
+                ensure!(
+                    !children.is_empty()
+                        && children.into_iter().all(|child| matches!(
+                            self.changes.get(&target.sibling(child)),
+                            Some(Content::Absent)
+                        )),
+                    "Cannot replace untracked directory contents at '{name}'"
+                );
+                None
+            } else {
+                current(&path)?.map(|bytes| (hash_bytes(&bytes), bytes))
+            };
             let mode = if original.is_some() && matches!(target, Target::File(_)) {
                 worktree::file_mode(&fs::symlink_metadata(&path)?)
             } else {
@@ -475,6 +523,12 @@ fn replace(
             }
             match &change.target {
                 Target::File(name) => worktree::prune_empty_parents(&repo.root, name),
+                Target::Metadata(name) if name.starts_with("refs/remotes/") => {
+                    worktree::prune_empty_parents(
+                        &repo.rusty_dir.join("refs/remotes"),
+                        &name["refs/remotes/".len()..],
+                    );
+                }
                 Target::Metadata(name) if name.starts_with("refs/heads/") => {
                     super::refs::prune_empty_ref_dirs(repo, &path);
                 }
@@ -546,7 +600,24 @@ impl Journal {
         for change in &self.changes {
             self.original(repo, change)?;
             let path = change.target.path(repo)?;
-            if let Target::File(name) = &change.target
+            if let Some((root, name)) = change.target.subtree(repo)
+                && path.is_dir()
+                && change.before.is_none()
+            {
+                let prefix = format!("{name}/");
+                ensure!(
+                    self.changes.iter().any(
+                        |c| matches!(c.target.subtree(repo),Some((r,p)) if r == root && p.starts_with(&prefix))
+                            && c.after.is_none()
+                            && c.before.is_some()
+                    ),
+                    "Unexpected directory at {name}"
+                );
+                // The replacement file hasn't been written, or was already
+                // undone. Descendant changes are verified individually.
+                continue;
+            }
+            if let Some((root, name)) = change.target.subtree(repo)
                 && path.is_dir()
                 && change.after.is_none()
             {
@@ -554,16 +625,18 @@ impl Journal {
                 let children: BTreeSet<_> = self
                     .changes
                     .iter()
-                    .filter_map(|c| match &c.target {
-                        Target::File(p) if p.starts_with(&prefix) && c.before.is_none() => {
-                            Some(p.as_str())
+                    .filter_map(|c| match c.target.subtree(repo) {
+                        Some((r, p))
+                            if r == root && p.starts_with(&prefix) && c.before.is_none() =>
+                        {
+                            Some(p)
                         }
                         _ => None,
                     })
                     .collect();
                 ensure!(
                     !children.is_empty()
-                        && worktree::list_files_under(&repo.root, name)?
+                        && worktree::list_files_under(root, name)?
                             .iter()
                             .all(|p| children.contains(p.as_str())),
                     "Unexpected directory contents at {name}"
@@ -683,6 +756,30 @@ mod tests {
                 "branch delete refs/heads/new: (deleted)".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn interrupted_tracking_ref_swaps_restore_both_shapes() {
+        let parent = "refs/remotes/team/release";
+        let child = "refs/remotes/team/release/v1";
+        for (old, new) in [(parent, child), (child, parent)] {
+            for count in 0..=2 {
+                let (_dir, repo) = fixture();
+                let lock = repo.lock().unwrap();
+                let p = &repo.rusty_dir;
+                write_bytes_atomic(&p.join(old), b"old").unwrap();
+                let mut tx = Transaction::new(p, "fetch refs");
+                tx.remove(old);
+                tx.metadata(new, "new");
+                let mut journal = tx.prepare(&repo).unwrap();
+                journal.changes.truncate(count);
+                tx.apply(&repo, &journal).unwrap();
+                drop(lock);
+                recover(&repo).unwrap();
+                assert_eq!(fs::read(p.join(old)).unwrap(), b"old");
+                assert!(!p.join(new).is_file());
+            }
+        }
     }
 
     #[test]
@@ -825,6 +922,29 @@ mod tests {
         recover(&repo).unwrap();
         assert_eq!(mode(), 0o640);
         assert_eq!(fs::read(file).unwrap(), b"before");
+    }
+
+    #[test]
+    fn recover_directory_to_file_at_every_write_boundary() {
+        for count in 0..=3 {
+            let (_dir, repo) = fixture();
+            let p = &repo.rusty_dir;
+            let lock = repo.lock().unwrap();
+            fs::create_dir_all(repo.root.join("dir/sub")).unwrap();
+            fs::write(repo.root.join("dir/a"), "a").unwrap();
+            fs::write(repo.root.join("dir/sub/b"), "b").unwrap();
+            let mut tx = Transaction::new(p, "checkout");
+            tx.file("dir/a", None);
+            tx.file("dir/sub/b", None);
+            tx.bytes("dir", b"replacement".to_vec());
+            let mut journal = tx.prepare(&repo).unwrap();
+            journal.changes.truncate(count);
+            tx.apply(&repo, &journal).unwrap();
+            drop(lock);
+            recover(&repo).unwrap();
+            assert_eq!(fs::read(repo.root.join("dir/a")).unwrap(), b"a");
+            assert_eq!(fs::read(repo.root.join("dir/sub/b")).unwrap(), b"b");
+        }
     }
 
     #[test]

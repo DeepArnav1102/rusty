@@ -172,15 +172,48 @@ fn parse_modifiers(input: &str) -> Result<(String, Vec<Modifier>)> {
 
 type BaseRevision = (String, Option<String>, Option<crate::tag::Annotation>);
 
+// A command may resolve the same base repeatedly (e.g. topic and topic~1).
+// Deduplicate diagnostics only; always resolve the current ref contents.
+pub(crate) fn warn_ambiguous(repo: &Path, base: &str, selected: &str, alternatives: &[String]) {
+    let others: Vec<_> = alternatives
+        .iter()
+        .filter(|name| safe_join(repo, name).is_ok_and(|path| path.is_file()))
+        .map(String::as_str)
+        .collect();
+    if others.is_empty() {
+        return;
+    }
+    let message = format!(
+        "warning: ambiguous revision '{base}'; using {selected}, also matches {}. Use a fully qualified ref to disambiguate.",
+        others.join(", ")
+    );
+    type Warnings = std::collections::HashSet<(std::path::PathBuf, String)>;
+    thread_local! {
+        static WARNED: std::cell::RefCell<Warnings> = Default::default();
+    }
+    if WARNED.with_borrow_mut(|seen| seen.insert((repo.to_owned(), message.clone()))) {
+        eprintln!("{message}");
+    }
+}
+
 fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<BaseRevision> {
-    if let Some(selector) = base.strip_prefix("HEAD@{") {
-        let index = selector
-            .strip_suffix('}')
-            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-            .context("Expected HEAD@{number}")?
-            .parse::<usize>()
-            .context("Invalid HEAD reflog index")?;
-        return Ok((crate::reflog::head_at(repo_path, index)?, None, None));
+    if matches!(
+        base,
+        "@{u}" | "@{upstream}" | "HEAD@{u}" | "HEAD@{upstream}"
+    ) {
+        let branch = crate::repository::current_branch_ref(repo_path)?;
+        let name = crate::branch::Navigation::load(repo_path)?
+            .upstream(repo_path, &branch)?
+            .context("No upstream configured")?;
+        let id = fs::read_to_string(safe_join(repo_path, &name)?)?
+            .trim()
+            .to_owned();
+        validate_object_hash(&id)?;
+        return Ok((id, None, None));
+    }
+    if base.contains("@{") {
+        let (name, index) = crate::reflog::selector(base)?;
+        return Ok((crate::reflog::at(repo_path, name, index)?, None, None));
     }
     validate_ref_path(base).context("Unsafe revision")?;
     if base.eq_ignore_ascii_case("HEAD") {
@@ -217,7 +250,8 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<BaseRevision> {
             format!("refs/tags/{base}"),
         ]
     };
-    for name in candidates {
+    let mut remaining = candidates.into_iter();
+    while let Some(name) = remaining.next() {
         if name.starts_with("refs/heads/") {
             super::refs::validate_branch_ref(&name)?;
         }
@@ -229,6 +263,7 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<BaseRevision> {
                 return Ok((tag.target, None, tag.annotation));
             }
             validate_object_hash(&hash)?;
+            warn_ambiguous(repo_path, base, &name, remaining.as_slice());
             return Ok((hash, name.starts_with("refs/heads/").then_some(name), None));
         }
     }

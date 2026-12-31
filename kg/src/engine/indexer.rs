@@ -108,6 +108,17 @@ pub fn discover_source_files_with_options(
     registry: &LanguageRegistry,
     options: &DiscoveryOptions,
 ) -> Result<Vec<String>, EngineError> {
+    discover_source_files_under(repo_root, registry, options, &[])
+}
+
+/// Restrict discovery to repository-relative directories while still loading
+/// ignore rules from their ancestors. An empty selection covers the whole tree.
+pub fn discover_source_files_under(
+    repo_root: &Path,
+    registry: &LanguageRegistry,
+    options: &DiscoveryOptions,
+    directories: &[PathBuf],
+) -> Result<Vec<String>, EngineError> {
     if crate::repository::is_bare_repository(repo_root) {
         return Err(EngineError::BareRepository {
             path: repo_root.display().to_string(),
@@ -140,8 +151,14 @@ pub fn discover_source_files_with_options(
 
     let extra_skipped_for_filter = extra_skipped.clone();
     let root_for_filter = repo_root.to_path_buf();
-    builder
-        .filter_entry(move |entry| !is_skipped(entry, &root_for_filter, &extra_skipped_for_filter));
+    let selected: Vec<_> = directories.iter().map(|dir| repo_root.join(dir)).collect();
+    builder.filter_entry(move |entry| {
+        (selected.is_empty()
+            || selected
+                .iter()
+                .any(|dir| entry.path().starts_with(dir) || dir.starts_with(entry.path())))
+            && !is_skipped(entry, &root_for_filter, &extra_skipped_for_filter)
+    });
 
     for entry in builder.build() {
         let entry = entry.map_err(|source| EngineError::InspectFile {
@@ -214,7 +231,7 @@ fn is_skipped(entry: &ignore::DirEntry, repo_root: &Path, extra_skipped: &[PathB
     }
 
     let path = entry.path();
-    if has_nested_repository_marker(path) {
+    if has_nested_repository_marker(path) || crate::repository::is_bare_repository(path) {
         return true;
     }
     if extra_skipped

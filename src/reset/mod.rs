@@ -1,16 +1,18 @@
 pub mod apply;
+pub mod history;
 pub mod plan;
 pub mod recover;
 pub mod validate;
 
 use anyhow::{Context, Result, bail};
+use serde::Serialize;
 use std::io::{self, IsTerminal, Write};
 
 pub use plan::{ResetDestinations, ResetRequest};
 pub use validate::{plan_has_destructive_warnings, validate_plan, validate_request};
 
 use crate::state::Repository;
-use crate::state::operation::{cleanup_orphan_operation_dirs, recover_if_needed};
+use crate::state::operation::recover_if_needed;
 
 /// A Git-compatible reset alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,14 +104,48 @@ pub fn resolve_destinations(
     Ok((destinations, alias))
 }
 
+#[derive(Serialize)]
+struct ResetJsonReport<'a> {
+    status: &'a str,
+    dry_run: bool,
+    executed: bool,
+    plan: &'a plan::ResetPlan,
+    result: Option<&'a apply::ApplyResult>,
+}
+
+fn emit_reset_json(
+    status: &str,
+    dry_run: bool,
+    executed: bool,
+    plan: &plan::ResetPlan,
+    result: Option<&apply::ApplyResult>,
+) -> Result<()> {
+    let report = ResetJsonReport {
+        status,
+        dry_run,
+        executed,
+        plan,
+        result,
+    };
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report)
+            .context("Failed to serialize reset result to JSON")?
+    );
+    Ok(())
+}
+
 /// Execute the `rusty reset` command according to the request.
 pub fn run_reset(repo: &Repository, request: &ResetRequest) -> Result<()> {
     // 1. Validate the argument combination before touching repository state.
     validate_request(request)?;
 
-    // Previews refuse a pending journal rather than running recovery.
-    let preview = request.dry_run || request.json;
-    if !preview && let Some(outcome) = recover_if_needed(repo)? {
+    // Automatic journal recovery can write refs and files before a plan is
+    // available to confirm. Require advance consent for that case.
+    if request.yes
+        && !request.dry_run
+        && let Some(outcome) = recover_if_needed(repo)?
+    {
         eprintln!("Recovery: {}.", outcome);
     }
 
@@ -117,15 +153,12 @@ pub fn run_reset(repo: &Repository, request: &ResetRequest) -> Result<()> {
     //    exactly the state the applier will see. For preview-only modes the
     //    lock is released when this function returns.
     let _lock = crate::state::lock::begin(&repo.rusty_dir, crate::state::lock::Mutation::Reset)?;
-    if !preview {
-        cleanup_orphan_operation_dirs(repo, None)?;
-    }
 
-    // 4. Preview-only modes never mutate state.
-    if request.dry_run || request.json {
+    // 4. Preview-only mode never mutates state.
+    if request.dry_run {
         let plan = plan::create_plan(repo, request)?;
         if request.json {
-            println!("{}", plan.render_json()?);
+            emit_reset_json("preview", true, false, &plan, None)?;
         } else {
             print!("{}", plan.render_text_preview());
         }
@@ -134,7 +167,9 @@ pub fn run_reset(repo: &Repository, request: &ResetRequest) -> Result<()> {
 
     // 5. Execution: the confirmed plan is never recomputed by the applier.
     let plan = plan::create_plan(repo, request)?;
-    print!("{}", plan.render_text_preview());
+    if !request.json {
+        print!("{}", plan.render_text_preview());
+    }
 
     validate_plan(&plan)?;
 
@@ -144,14 +179,30 @@ pub fn run_reset(repo: &Repository, request: &ResetRequest) -> Result<()> {
     let aborts_merge = plan.is_full_reset() && crate::merge::is_merge_in_progress(&repo.rusty_dir);
 
     if !plan.has_mutations() && !aborts_merge {
-        println!("Nothing to do: the selected destinations already match the target.");
+        if request.json {
+            let none = apply::ApplyResult::none();
+            emit_reset_json("noop", false, false, &plan, Some(&none))?;
+        } else {
+            println!("Nothing to do: the selected destinations already match the target.");
+        }
         return Ok(());
     }
 
+    if request.json && !request.yes && io::stdin().is_terminal() {
+        eprint!("{}", plan.render_text_preview());
+    }
     confirm_execution(&plan, request.yes)?;
 
     let command_args: Vec<String> = std::env::args().skip(1).collect();
-    apply::apply_plan(repo, &plan, command_args)?;
+    let result = if request.json {
+        apply::apply_plan_with_output(repo, &plan, command_args, false)?
+    } else {
+        apply::apply_plan(repo, &plan, command_args)?
+    };
+
+    if request.json {
+        emit_reset_json("completed", false, true, &plan, Some(&result))?;
+    }
 
     Ok(())
 }
@@ -197,8 +248,8 @@ pub(crate) fn confirm_action(yes: bool, prompt: &str, warnings: &[String]) -> Re
         );
     }
 
-    print!("{} [y/N] ", prompt);
-    io::stdout().flush().context("Failed to flush prompt")?;
+    eprint!("{} [y/N] ", prompt);
+    io::stderr().flush().context("Failed to flush prompt")?;
 
     let mut answer = String::new();
     io::stdin()

@@ -9,7 +9,7 @@ fn global_path() -> Result<std::path::PathBuf> {
         ".rustyconfig",
     )
 }
-fn read(path: &Path) -> Result<Value> {
+pub(crate) fn read(path: &Path) -> Result<Value> {
     if !path.try_exists()? {
         return Ok(serde_json::json!({}));
     }
@@ -35,10 +35,16 @@ pub fn effective(p: &Path) -> Result<Value> {
 }
 pub fn validate(config: &Value) -> Result<()> {
     ensure!(config.is_object(), "Invalid configuration root");
-    for section in ["remotes", "ignore", "kg", "user"] {
+    for section in ["remotes", "ignore", "kg", "user", "fetch"] {
         if let Some(v) = config.get(section) {
             ensure!(v.is_object(), "Invalid section {section}");
         }
+    }
+    if let Some(prune) = config["fetch"].get("prune") {
+        ensure!(
+            prune.is_boolean(),
+            "Invalid fetch.prune: expected a boolean"
+        );
     }
     for section in ["remotes", "user"] {
         if let Some(entries) = config[section].as_object() {
@@ -70,7 +76,7 @@ fn typed(s: &str, kind: Option<&str>, key: &str) -> Result<Value> {
             .display()
             .to_string()
             .into(),
-        None if key.starts_with("kg.") || key.starts_with("ignore.") => {
+        None if key.starts_with("kg.") || key.starts_with("ignore.") || key == "fetch.prune" => {
             serde_json::from_str(s).unwrap_or_else(|_| s.into())
         }
         _ => s.into(),
@@ -172,6 +178,10 @@ pub fn config(args: crate::cli::ConfigArgs) -> Result<()> {
         map.remove(leaf).context("Setting not found")?;
     } else if let Some(s) = value {
         let val = typed(&s, kind, &key)?;
+        if let Some(field) = key.strip_prefix("kg.") {
+            crate::codegraph::config::validate_setting(p.as_deref(), field, &val)
+                .with_context(|| format!("Invalid {key}"))?;
+        }
         map.insert(leaf.into(), val);
     } else {
         let val = map.get(leaf).context("Setting not found")?;

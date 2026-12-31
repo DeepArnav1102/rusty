@@ -12,6 +12,33 @@ use crate::repository::{Files, get_head_commit, snapshot};
 use crate::state::transaction::Transaction;
 use crate::state::worktree::check_destinations;
 use crate::tree::{load_tree_entries, load_tree_files};
+pub(crate) mod text;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, clap::ValueEnum, PartialEq, Eq)]
+pub enum Strategy {
+    #[default]
+    ThreeWay,
+    /// Record the incoming parent while retaining our entire tree
+    Ours,
+}
+
+#[derive(Default, Debug, clap::Args)]
+pub struct Options {
+    /// Prepare a two-parent merge even when fast-forwarding is possible
+    #[arg(long,conflicts_with_all=["ff_only","squash"])]
+    pub(crate) no_ff: bool,
+    /// Refuse divergent histories
+    #[arg(long,conflicts_with_all=["squash","strategy"])]
+    pub(crate) ff_only: bool,
+    /// Stage the combined result for a single-parent commit
+    #[arg(long, conflicts_with = "strategy")]
+    pub(crate) squash: bool,
+    /// Show changes and conflicts without writing objects, refs or files
+    #[arg(short = 'n', long, visible_alias = "preview")]
+    pub(crate) dry_run: bool,
+    #[arg(long, value_enum)]
+    pub(crate) strategy: Option<Strategy>,
+}
 
 // ============================================================================
 // MERGE STATE TYPES
@@ -45,6 +72,12 @@ pub struct MergeConflict {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MergeState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autostash: Option<String>,
+    #[serde(default)]
+    pub squash: bool,
+    #[serde(default)]
+    pub strategy: Option<Strategy>,
     pub merge_head: String,
     pub conflicts: Vec<MergeConflict>,
     /// Retain the original text conflicts across `add`, including re-staging.
@@ -129,7 +162,7 @@ impl MergeState {
             &legacy
         } else {
             let head = get_head_commit(repo)?.context("Missing merge HEAD")?;
-            let plan = pending_merge(repo, &head, &snapshot(repo, &head)?, &self.merge_head)?;
+            let plan = pending_merge(repo, &head, &snapshot(repo, &head)?, self)?;
             legacy = plan.text_conflicts();
             &legacy
         };
@@ -170,6 +203,60 @@ pub(crate) struct MergePlan {
 }
 
 impl MergePlan {
+    fn preview(&self, ours: &Files) {
+        for path in crate::codegraph::changed_paths(ours, &self.files, &[]) {
+            if self.conflicts.iter().any(|c| c.path == path) {
+                println!("CONFLICT: {path}");
+            } else if ours.get(&path) != self.files.get(&path) {
+                println!("Would update {path}");
+            }
+        }
+        println!("{} conflict(s) predicted", self.conflicts.len());
+    }
+
+    fn resolve_text(
+        &mut self,
+        p: &Path,
+        base: &Files,
+        ours: &Files,
+        theirs: &Files,
+        preview: bool,
+    ) -> Result<()> {
+        for conflict in std::mem::take(&mut self.conflicts) {
+            let path = &conflict.path;
+            if let (Some(b), Some(o), Some(t)) = (base.get(path), ours.get(path), theirs.get(path))
+            {
+                let read = |e: &crate::index::IndexEntry| {
+                    crate::state::worktree::read_blob(p, &e.blob_hash)
+                };
+                if let Some((merged, has_conflict)) =
+                    text::merge(&read(b)?, &read(o)?, &read(t)?, "ours", "theirs")
+                {
+                    if has_conflict {
+                        self.markers.insert(path.clone(), merged.into_bytes());
+                        self.conflicts.push(conflict);
+                        continue;
+                    }
+                    let bytes = merged.as_bytes();
+                    let blob_hash = if preview {
+                        crate::objects::hash_bytes(bytes)
+                    } else {
+                        crate::objects::publish(p, "blobs", bytes)?
+                    };
+                    self.files.insert(
+                        path.clone(),
+                        crate::index::IndexEntry {
+                            blob_hash,
+                            executable: o.merge_mode(b, t),
+                        },
+                    );
+                    continue;
+                }
+            }
+            self.conflicts.push(conflict);
+        }
+        Ok(())
+    }
     fn text_conflicts(&self) -> Vec<MergeConflict> {
         self.conflicts
             .iter()
@@ -188,6 +275,9 @@ impl MergePlan {
                 .or_else(|| theirs.get(path))
                 .context("Missing conflict blob")?;
             self.files.insert(path.clone(), hash.clone());
+            if self.markers.contains_key(path) {
+                continue;
+            }
             if let (Some(a), Some(b)) = (ours.get(path), theirs.get(path)) {
                 let a = crate::state::worktree::read_blob(repo, &a.blob_hash)?;
                 let b = crate::state::worktree::read_blob(repo, &b.blob_hash)?;
@@ -212,7 +302,14 @@ impl MergePlan {
     ) -> Result<(Index, MergeState)> {
         check_destinations(repo, self.files.keys())?;
         let index = tx.tree(&self.files)?;
+        Ok((index, self.finish(tx, merge_head)))
+    }
+
+    fn finish(self, tx: &mut Transaction<'_>, merge_head: String) -> MergeState {
         let state = MergeState {
+            autostash: None,
+            squash: false,
+            strategy: None,
             merge_head,
             text_conflicts: Some(self.text_conflicts()),
             conflicts: self.conflicts,
@@ -220,7 +317,7 @@ impl MergePlan {
         for (path, bytes) in self.markers {
             tx.bytes(&path, bytes);
         }
-        Ok((index, state))
+        state
     }
 }
 
@@ -250,8 +347,24 @@ pub fn read_merge_head(repo_path: &Path) -> Result<Option<String>> {
 // ============================================================================
 
 pub fn merge(repo_path: &Path, target: &str, allow_missing_graph: bool) -> Result<()> {
+    run(repo_path, target, allow_missing_graph, Options::default())
+}
+
+pub fn run(
+    repo_path: &Path,
+    target: &str,
+    allow_missing_graph: bool,
+    options: Options,
+) -> Result<()> {
     let lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
-    merge_locked(repo_path, target, allow_missing_graph, &lock)
+    merge_locked(
+        repo_path,
+        target,
+        allow_missing_graph,
+        &lock,
+        options,
+        false,
+    )
 }
 
 pub(crate) fn merge_locked(
@@ -259,6 +372,8 @@ pub(crate) fn merge_locked(
     target: &str,
     allow_missing_graph: bool,
     _lock: &crate::state::lock::RepoLock,
+    options: Options,
+    autostash: bool,
 ) -> Result<()> {
     // ------------------------------------------------------------
     // 0. Block if another merge is in progress
@@ -322,7 +437,9 @@ pub(crate) fn merge_locked(
     // 4. Working tree must be clean
     // ------------------------------------------------------------
 
-    ensure_clean_working_tree(repo_path, &current_hash)?;
+    if !autostash {
+        ensure_clean_working_tree(repo_path, &current_hash)?;
+    }
 
     let config = codegraph::requested_config(repo_path);
 
@@ -342,17 +459,40 @@ pub(crate) fn merge_locked(
         return Ok(());
     }
 
-    if is_ancestor(repo_path, &current_hash, &target_hash)? {
+    let ff = is_ancestor(repo_path, &current_hash, &target_hash)?;
+    anyhow::ensure!(
+        ff || !options.ff_only,
+        "Cannot fast-forward divergent histories"
+    );
+    let strategy = options.strategy.unwrap_or_default();
+    if ff && !options.no_ff && !options.squash && strategy == Strategy::ThreeWay {
         println!("Fast-forwarding...");
 
         let target_files = load_tree_entries(repo_path, &target_commit.tree)?;
 
-        check_destinations(repo_path, target_files.keys())?;
+        if options.dry_run {
+            check_destinations(repo_path, target_files.keys())?;
+            let ours = load_tree_entries(repo_path, &current_commit.tree)?;
+            MergePlan {
+                files: target_files,
+                conflicts: vec![],
+                markers: BTreeMap::new(),
+            }
+            .preview(&ours);
+            return Ok(());
+        }
 
         let mut tx = Transaction::new(repo_path, "merge fast-forward");
-        tx.tree(&target_files)?;
+        let saved = crate::stash::checkout_with_autostash(
+            repo_path,
+            &current_hash,
+            &target_files,
+            autostash,
+            &mut tx,
+        )?;
         tx.metadata(branch_ref, &target_hash);
         tx.commit()?;
+        crate::stash::restore_auto(repo_path, saved.as_deref())?;
 
         // A fast-forward has no two-sided semantic conflict, so only the
         // post-apply sync runs. The branch ref already names the target, so
@@ -402,19 +542,52 @@ pub(crate) fn merge_locked(
     // 9. Build merge plan
     // ------------------------------------------------------------
 
-    let mut plan = build_merge_plan(repo_path, &base_files, &ours_files, &theirs_files)?;
+    let mut plan = if strategy == Strategy::Ours {
+        MergePlan {
+            files: ours_files.clone(),
+            conflicts: vec![],
+            markers: BTreeMap::new(),
+        }
+    } else {
+        let mut plan = build_merge_plan(repo_path, &base_files, &ours_files, &theirs_files)?;
+        plan.resolve_text(
+            repo_path,
+            &base_files,
+            &ours_files,
+            &theirs_files,
+            options.dry_run,
+        )?;
+        plan
+    };
 
     // ------------------------------------------------------------
     // 10. Prevent untracked files from being overwritten
     // ------------------------------------------------------------
 
     plan.prepare_conflicts(repo_path, &ours_files, &theirs_files)?;
+    if options.dry_run {
+        check_destinations(repo_path, plan.files.keys())?;
+        plan.preview(&ours_files);
+        return Ok(());
+    }
     let conflict_paths: Vec<_> = plan.conflicts.iter().map(|c| c.path.clone()).collect();
     let changed = codegraph::changed_paths(&ours_files, &plan.files, &conflict_paths);
     let mut tx = Transaction::new(repo_path, "merge");
-    tx.metadata("MERGE_HEAD", &target_hash);
-    let (_, mut state) = plan.apply(repo_path, &mut tx, target_hash)?;
-    tx.json("MERGE_STATE", &state)?;
+    let saved = crate::stash::checkout_with_autostash(
+        repo_path,
+        &current_hash,
+        &plan.files,
+        autostash,
+        &mut tx,
+    )?;
+    let mut state = plan.finish(&mut tx, target_hash);
+    state.autostash = saved;
+    if !options.squash || !state.conflicts.is_empty() {
+        state.squash = options.squash;
+        state.strategy = Some(strategy);
+        tx.metadata("MERGE_HEAD", &state.merge_head);
+        tx.json("MERGE_STATE", &state)?;
+    }
     tx.commit()?;
 
     // ------------------------------------------------------------
@@ -424,6 +597,9 @@ pub(crate) fn merge_locked(
     // There is no merge commit yet, so pass `None`; the later commit's
     // post-commit hook records the final tree.
 
+    if state.autostash.is_some() {
+        println!("Local edits saved. They will be restored after commit or merge --abort.");
+    }
     codegraph::on_merge_applied(repo_path, None, &changed, &config)?;
 
     // ------------------------------------------------------------
@@ -432,7 +608,9 @@ pub(crate) fn merge_locked(
 
     println!();
 
-    if state.conflicts.is_empty() {
+    if state.conflicts.is_empty() && options.squash {
+        println!("Squashed changes staged. Run 'rusty commit' to create a single-parent commit.");
+    } else if state.conflicts.is_empty() {
         println!("Merge successful (no conflicts).");
         println!("Run 'rusty commit' to create the merge commit.");
     } else {
@@ -460,6 +638,7 @@ pub(crate) fn merge_locked(
              'rusty add' followed by 'rusty commit'.",
             state.conflicts.len()
         );
+        anyhow::bail!("Merge paused with conflicts");
     }
 
     Ok(())
@@ -471,10 +650,7 @@ pub(crate) fn merge_locked(
 
 pub fn merge_abort(repo_path: &Path) -> Result<()> {
     let _lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::MergeAbort)?;
-    if !is_merge_in_progress(repo_path) {
-        println!("No merge in progress.");
-        return Ok(());
-    }
+    anyhow::ensure!(is_merge_in_progress(repo_path), "No merge in progress.");
 
     let current_hash = get_head_commit(repo_path)?.context("Cannot abort: HEAD has no commits")?;
 
@@ -486,12 +662,13 @@ pub fn merge_abort(repo_path: &Path) -> Result<()> {
         "Inconsistent merge state"
     );
     let head_files = snapshot(repo_path, &current_hash)?;
-    let plan = pending_merge(repo_path, &current_hash, &head_files, &state.merge_head)?;
+    let plan = pending_merge(repo_path, &current_hash, &head_files, &state)?;
     let mut tx = Transaction::new(repo_path, "merge abort");
     tx.restore_operation(&plan.files, &plan.markers, &head_files)?;
     tx.remove("MERGE_HEAD");
     tx.remove("MERGE_STATE");
     tx.commit()?;
+    crate::stash::restore_auto(repo_path, state.autostash.as_deref())?;
 
     // The cursor cannot describe the aborted working tree reliably, so rebuild
     // from the restored tree. A graph failure must never fail the abort.
@@ -506,10 +683,23 @@ pub fn merge_abort(repo_path: &Path) -> Result<()> {
 // BUILD MERGE PLAN
 // ============================================================================
 
-fn pending_merge(repo: &Path, head: &str, ours: &Files, incoming: &str) -> Result<MergePlan> {
+fn pending_merge(repo: &Path, head: &str, ours: &Files, state: &MergeState) -> Result<MergePlan> {
+    if state.strategy == Some(Strategy::Ours) {
+        return Ok(MergePlan {
+            files: ours.clone(),
+            conflicts: vec![],
+            markers: BTreeMap::new(),
+        });
+    }
+    let incoming = &state.merge_head;
     let base = find_common_ancestor(repo, head, incoming)?.context("No common merge ancestor")?;
     let theirs = snapshot(repo, incoming)?;
-    let mut plan = build_merge_plan(repo, &snapshot(repo, &base)?, ours, &theirs)?;
+    let base = snapshot(repo, &base)?;
+    let mut plan = build_merge_plan(repo, &base, ours, &theirs)?;
+    // Old pauses used whole-file conflicts. Reconstruct the same inputs on abort.
+    if state.strategy.is_some() {
+        plan.resolve_text(repo, &base, ours, &theirs, true)?;
+    }
     plan.prepare_conflicts(repo, ours, &theirs)?;
     Ok(plan)
 }
@@ -810,7 +1000,7 @@ mod tests {
     #[allow(dead_code)]
     fn write_and_commit(
         dir: &TempDir,
-        repo_path: &std::path::PathBuf,
+        repo_path: &std::path::Path,
         files: &[(&str, &[u8])],
         msg: &str,
     ) -> String {
@@ -847,7 +1037,7 @@ mod tests {
 
     #[allow(dead_code)]
     fn raw_commit(
-        repo_path: &std::path::PathBuf,
+        repo_path: &std::path::Path,
         tree: &str,
         parents: Vec<String>,
         message: &str,
@@ -914,6 +1104,9 @@ mod tests {
         let (_dir, repo_path) = setup_repo();
 
         let state = MergeState {
+            autostash: None,
+            squash: false,
+            strategy: None,
             text_conflicts: None,
             merge_head: "a".repeat(64),
             conflicts: vec![MergeConflict {
@@ -934,6 +1127,9 @@ mod tests {
     #[test]
     fn test_merge_state_resolve_path() {
         let mut state = MergeState {
+            autostash: None,
+            squash: false,
+            strategy: None,
             text_conflicts: None,
             merge_head: "abc123".to_string(),
             conflicts: vec![
@@ -1241,6 +1437,9 @@ mod tests {
         let (_dir, repo_path) = setup_repo();
 
         let state = MergeState {
+            autostash: None,
+            squash: false,
+            strategy: None,
             text_conflicts: None,
             merge_head: "abc".to_string(),
             conflicts: Vec::new(),

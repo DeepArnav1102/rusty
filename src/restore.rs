@@ -51,21 +51,7 @@ fn apply(repo: &Repository, args: RestoreArgs, overlay: bool) -> Result<()> {
     let mut sides = None;
     let from = if ours || theirs {
         let merge = crate::merge::MergeState::load(p)?.context("No conflict in progress")?;
-        let id = if ours {
-            resolve(p, "HEAD")?
-        } else if let Some(state) = crate::rebase::RebaseState::load(p)? {
-            state.current_commit.context("No current commit")?
-        } else if let Some(pending) = crate::cherry_pick::Pending::load(p)?
-            && pending.action() == "revert"
-        {
-            crate::commit::get_commit(p, &pending.target)?
-                .parents
-                .into_iter()
-                .next()
-                .unwrap_or_default()
-        } else {
-            merge.merge_head
-        };
+        let pending = crate::cherry_pick::Pending::load(p)?;
         sides = Some(
             merge
                 .conflicts
@@ -73,10 +59,24 @@ fn apply(repo: &Repository, args: RestoreArgs, overlay: bool) -> Result<()> {
                 .map(|c| c.path)
                 .collect::<BTreeSet<_>>(),
         );
-        if id.is_empty() {
-            Default::default()
+        if ours && let Some(index) = pending.as_ref().and_then(|s| s.accumulated.as_ref()) {
+            index.validate()?;
+            index.entries.clone()
+        } else if ours {
+            snapshot(p, &resolve(p, "HEAD")?)?
+        } else if let Some(state) = crate::rebase::RebaseState::load(p)? {
+            state.incoming(p)?
+        } else if let Some(pending) = pending
+            && pending.action() == "revert"
+        {
+            crate::commit::get_commit(p, &pending.target)?
+                .parents
+                .get(pending.mainline.unwrap_or(1).saturating_sub(1))
+                .map(|parent| snapshot(p, parent))
+                .transpose()?
+                .unwrap_or_default()
         } else {
-            snapshot(p, &id)?
+            snapshot(p, &merge.merge_head)?
         }
     } else if let Some(rev) = source {
         snapshot(p, &resolve(p, &rev)?)?
@@ -108,6 +108,7 @@ fn apply(repo: &Repository, args: RestoreArgs, overlay: bool) -> Result<()> {
         selected.extend(matches);
     }
     let mut tx = Transaction::new(p, if overlay { "checkout" } else { "restore" });
+    let mut selections = crate::prompt::Selections::new();
     for path in selected {
         let mut blob = from.get(&path);
         if let Some(id) = blob {
@@ -123,17 +124,17 @@ fn apply(repo: &Repository, args: RestoreArgs, overlay: bool) -> Result<()> {
                 old
             };
             let before = old.as_ref().map(Version::entry);
-            chosen = crate::prompt::select(
-                p,
+            let version = crate::prompt::select(
                 &format!("Restore {path}"),
                 old,
                 Version::stored(p, blob)?,
                 true,
-                false,
             )?;
+            chosen = version.as_ref().map(Version::entry);
             if chosen == before {
                 continue;
             }
+            selections.push(version)?;
             blob = chosen.as_ref();
         }
         if disk {
@@ -155,5 +156,6 @@ fn apply(repo: &Repository, args: RestoreArgs, overlay: bool) -> Result<()> {
     if staged {
         tx.index(&index)?;
     }
+    selections.publish(p)?;
     tx.commit()
 }

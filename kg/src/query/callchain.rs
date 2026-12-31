@@ -74,7 +74,7 @@ pub(crate) fn build(
         .expect("callchain endpoints must exist in the graph")
         .uri()
         .clone();
-    build_source(graph, &from_uri, &to_uri, opts, depth_cap, path_cap)
+    build_source(graph, &from_uri, &to_uri, opts, depth_cap, path_cap, None)
 }
 
 pub(crate) fn build_source<S: QuerySource>(
@@ -84,6 +84,7 @@ pub(crate) fn build_source<S: QuerySource>(
     opts: CallchainOptions,
     depth_cap: usize,
     path_cap: usize,
+    allow: Option<&dyn Fn(&str) -> bool>,
 ) -> Result<CallchainReport, QueryError> {
     let max_depth = opts
         .max_depth
@@ -94,6 +95,17 @@ pub(crate) fn build_source<S: QuerySource>(
 
     let from_ref = from_node(source, from)?;
     let to_ref = from_node(source, to)?;
+
+    if let Some(allow) = allow {
+        for endpoint in [&from_ref, &to_ref] {
+            if !allow(&endpoint.file_path) {
+                return Err(QueryError::InvalidOption {
+                    field: "path filter".into(),
+                    reason: format!("excluded endpoint {}", endpoint.file_path),
+                });
+            }
+        }
+    }
 
     if from == to {
         return Ok(CallchainReport {
@@ -135,6 +147,14 @@ pub(crate) fn build_source<S: QuerySource>(
 
             match existing {
                 None => {
+                    if let Some(allow) = allow {
+                        let node = source.get_node(&neighbor)?.ok_or_else(|| {
+                            QueryError::Storage(format!("missing node '{neighbor}'"))
+                        })?;
+                        if !allow(node.file_path()) {
+                            continue;
+                        }
+                    }
                     if distances.len() == MAX_VISITED {
                         return Err(QueryError::BudgetExceeded("visited nodes"));
                     }
@@ -288,6 +308,61 @@ mod tests {
     }
 
     #[test]
+    fn filtered_cycles_preserve_shortest_paths_and_caps() {
+        let mut f = Fixture::new("kg");
+        let entry = f.add("src/main.rs", None, "entry", NodeKind::Function, 1);
+        let end = f.add("src/end.rs", None, "end", NodeKind::Function, 1);
+        for i in 0..8 {
+            let middle = f.add(
+                &format!("src/m{i}.rs"),
+                None,
+                &format!("mid{i}"),
+                NodeKind::Function,
+                1,
+            );
+            f.edge(&entry, &middle, EdgeKind::Calls);
+            f.edge(&middle, &entry, EdgeKind::Calls);
+            f.edge(&middle, &end, EdgeKind::Calls);
+        }
+        let engine = crate::query::QueryEngine::new(&f.graph, Default::default());
+        let run = |allow: &dyn Fn(&str) -> bool| {
+            engine.callchain_filtered(
+                "entry",
+                "end",
+                CallchainOptions {
+                    max_paths: 99,
+                    max_depth: 99,
+                },
+                Some(allow),
+            )
+        };
+        let capped = run(&|path| path != "src/m0.rs").unwrap();
+        assert_eq!(capped.max_depth, HARD_MAX_CALLCHAIN_DEPTH);
+        assert_eq!(capped.paths.len(), HARD_MAX_CALLCHAIN_PATHS);
+        assert!(capped.truncated);
+        assert!(
+            capped
+                .paths
+                .iter()
+                .all(|path| path.symbols[1].name != "mid0")
+        );
+        let only =
+            run(&|path| !path.starts_with("src/m") || path == "src/main.rs" || path == "src/m7.rs")
+                .unwrap();
+        assert_eq!(only.paths.len(), 1);
+        assert_eq!(only.paths[0].symbols[1].name, "mid7");
+        assert!(!only.truncated);
+        assert!(matches!(
+            run(&|path| path == "src/main.rs" || path == "src/end.rs"),
+            Err(QueryError::NoPath { reachable: 1, .. })
+        ));
+        assert!(matches!(
+            engine.callchain_filtered("entry", "entry", Default::default(), Some(&|_| false)),
+            Err(QueryError::InvalidOption { .. })
+        ));
+    }
+
+    #[test]
     fn wide_layers_exhaust_predecessors_instead_of_claiming_no_path() {
         let mut f = Fixture::new("wide");
         let start = f.add("a.rs", None, "start", NodeKind::Function, 1);
@@ -308,6 +383,15 @@ mod tests {
         let engine = crate::query::QueryEngine::new(&f.graph, Default::default());
         assert!(matches!(
             engine.callchain(start.as_str(), end.as_str(), Default::default()),
+            Err(QueryError::BudgetExceeded("predecessors"))
+        ));
+        assert!(matches!(
+            engine.callchain_filtered(
+                start.as_str(),
+                end.as_str(),
+                Default::default(),
+                Some(&|_| true)
+            ),
             Err(QueryError::BudgetExceeded("predecessors"))
         ));
     }

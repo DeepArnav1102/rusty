@@ -7,14 +7,14 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
 };
 
 pub fn confirm(question: &str) -> Result<bool> {
     loop {
-        print!("{question} [y/n/q] ");
-        io::stdout().flush()?;
+        eprint!("{question} [y/n/q] ");
+        io::stderr().flush()?;
         let mut line = String::new();
         ensure!(
             io::stdin().read_line(&mut line)? > 0,
@@ -62,15 +62,48 @@ impl Version {
     }
 }
 
-/// Compute a new snapshot, without altering the index or working tree.
+/// Delay object publication until all prompts succeed. Spill larger selections
+/// to a private temporary file instead of keeping the whole batch in memory.
+pub struct Selections {
+    data: tempfile::SpooledTempFile,
+    lengths: Vec<usize>,
+}
+
+impl Selections {
+    pub fn new() -> Self {
+        Self {
+            data: tempfile::spooled_tempfile(1024 * 1024),
+            lengths: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, chosen: Option<Version>) -> Result<()> {
+        if let Some(version) = chosen {
+            self.data.write_all(&version.bytes)?;
+            self.lengths.push(version.bytes.len());
+        }
+        Ok(())
+    }
+
+    pub fn publish(mut self, repo: &Path) -> Result<()> {
+        self.data.rewind()?;
+        let mut bytes = Vec::new();
+        for length in self.lengths {
+            bytes.resize(length, 0);
+            self.data.read_exact(&mut bytes)?;
+            objects::publish(repo, "blobs", &bytes)?;
+        }
+        Ok(())
+    }
+}
+
+/// Compute a selection without publishing any blobs.
 pub fn select(
-    p: &Path,
     label: &str,
     old: Option<Version>,
     new: Option<Version>,
     patch: bool,
-    preview: bool,
-) -> Result<Option<IndexEntry>> {
+) -> Result<Option<Version>> {
     let selected = if old == new {
         old
     } else if patch
@@ -95,14 +128,7 @@ pub fn select(
     } else {
         old
     };
-    selected
-        .map(|v| {
-            if !preview {
-                objects::publish(p, "blobs", &v.bytes)?;
-            }
-            Ok(v.entry())
-        })
-        .transpose()
+    Ok(selected)
 }
 
 fn hunks(label: &str, x: &str, y: &str) -> Result<String> {
@@ -120,17 +146,17 @@ fn hunks(label: &str, x: &str, y: &str) -> Result<String> {
             continue;
         }
         let (mut before, mut after) = (String::new(), String::new());
-        println!("@@ {label}:{line} @@");
+        eprintln!("@@ {label}:{line} @@");
         while let Some(op) = ops.next_if(|op| !matches!(op, Op::Equal { .. })) {
             match *op {
                 Op::Delete { a_index } => {
                     before.push_str(a[a_index]);
                     line += 1;
-                    println!("-{}", a[a_index].trim_end_matches('\n'));
+                    eprintln!("-{}", a[a_index].trim_end_matches('\n'));
                 }
                 Op::Insert { b_index } => {
                     after.push_str(b[b_index]);
-                    println!("+{}", b[b_index].trim_end_matches('\n'));
+                    eprintln!("+{}", b[b_index].trim_end_matches('\n'));
                 }
                 Op::Equal { .. } => unreachable!(),
             }

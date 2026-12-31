@@ -60,6 +60,38 @@ struct LegacyCommit {
     timestamp: Option<u64>,
 }
 
+/// Only these edges are intentionally absent. Stored commit bytes and IDs
+/// always retain the original parents for transfer and hash verification.
+pub(crate) type Shallow = std::collections::BTreeMap<String, Vec<String>>;
+
+pub(crate) fn shallow(p: &Path) -> Result<Shallow> {
+    let path = crate::path_check::safe_join(p, "shallow")?;
+    if !path.try_exists()? {
+        return Ok(Shallow::new());
+    }
+    let map: Shallow =
+        serde_json::from_slice(&fs::read(path)?).context("Invalid shallow history")?;
+    for (id, parents) in &map {
+        crate::path_check::validate_object_hash(id)?;
+        anyhow::ensure!(!parents.is_empty(), "Empty shallow boundary");
+        for parent in parents {
+            crate::path_check::validate_object_hash(parent)?;
+        }
+    }
+    Ok(map)
+}
+
+pub(crate) fn apply_boundary(map: &Shallow, id: &str, commit: &mut Commit) -> Result<()> {
+    if let Some(omitted) = map.get(id) {
+        anyhow::ensure!(
+            omitted.iter().all(|p| commit.parents.contains(p)),
+            "Invalid shallow parents at {id}"
+        );
+        commit.parents.retain(|p| !omitted.contains(p));
+    }
+    Ok(())
+}
+
 pub fn get_commit(repo_path: &Path, commit_hash: &str) -> Result<Commit> {
     let (commit, _) = get_commit_details(repo_path, commit_hash)?;
     Ok(commit)
@@ -79,7 +111,9 @@ pub fn get_commit_details(repo_path: &Path, commit_hash: &str) -> Result<(Commit
         crate::objects::hash_bytes(&data) == commit_hash,
         "Corrupt commit object {commit_hash}"
     );
-    parse_commit(&data, commit_hash)
+    let (mut commit, meta) = parse_commit(&data, commit_hash)?;
+    apply_boundary(&shallow(repo_path)?, commit_hash, &mut commit)?;
+    Ok((commit, meta))
 }
 
 pub(crate) fn parse_commit(data: &[u8], commit_hash: &str) -> Result<(Commit, CommitMetadata)> {
@@ -194,12 +228,13 @@ pub(crate) fn store_commit(
     tree: String,
     message: String,
     parents: Vec<String>,
+    author: Option<String>,
 ) -> Result<String> {
     let commit = StoredCommit {
         tree,
         message,
         parents,
-        author: resolve_commit_author(repo_path),
+        author: author.or_else(|| resolve_commit_author(repo_path)),
         timestamp: current_unix_timestamp(),
         signature: None,
     };
@@ -216,10 +251,10 @@ pub fn create_commit(repo_path: &Path, message: String) -> Result<String> {
     )
 }
 
-fn sign(commit: &StoredCommit, key: &str) -> Result<String> {
+pub(crate) fn sign(payload_bytes: &[u8], key: &str, kind: &str) -> Result<String> {
     let dir = tempfile::tempdir()?;
-    let payload = dir.path().join("commit");
-    fs::write(&payload, serde_json::to_vec(commit)?)?;
+    let payload = dir.path().join("payload");
+    fs::write(&payload, payload_bytes)?;
     let mut cmd = std::process::Command::new("gpg");
     cmd.args(["--armor", "--detach-sign", "--output", "-"]);
     if !key.is_empty() {
@@ -229,10 +264,10 @@ fn sign(commit: &StoredCommit, key: &str) -> Result<String> {
         .arg(payload)
         .stderr(std::process::Stdio::inherit())
         .output()
-        .context("Cannot run gpg to sign commit")?;
+        .with_context(|| format!("Cannot run gpg to sign {kind}"))?;
     anyhow::ensure!(
         out.status.success() && !out.stdout.is_empty(),
-        "Failed to sign commit"
+        "Failed to sign {kind}"
     );
     Ok(String::from_utf8(out.stdout)?)
 }
@@ -281,7 +316,8 @@ pub fn run(repo_path: &Path, args: crate::cli::CommitArgs) -> Result<String> {
     if let Some(state) = &state {
         state.validate_resolution(repo_path, &index)?;
     }
-    if state.is_some_and(|s| s.has_unresolved_conflicts()) {
+    let squash = state.as_ref().is_some_and(|s| s.squash);
+    if state.as_ref().is_some_and(|s| s.has_unresolved_conflicts()) {
         anyhow::bail!(
             "Cannot commit: unresolved merge conflicts remain. \
              Resolve them with 'rusty add' first."
@@ -290,7 +326,11 @@ pub fn run(repo_path: &Path, args: crate::cli::CommitArgs) -> Result<String> {
 
     // Build parent list.
     let head = crate::repository::get_head_commit(repo_path)?;
-    let mut parents: Vec<_> = head.clone().into_iter().chain(merge_head.clone()).collect();
+    let mut parents: Vec<_> = head
+        .clone()
+        .into_iter()
+        .chain(merge_head.clone().filter(|_| !squash))
+        .collect();
     for hash in &parents {
         crate::objects::verify(repo_path, "commits", hash)?;
     }
@@ -298,6 +338,12 @@ pub fn run(repo_path: &Path, args: crate::cli::CommitArgs) -> Result<String> {
     let edit = args.edit || (message.is_none() && !args.no_edit);
     let mut author = args.author;
     if args.amend {
+        if let Some(id) = &head {
+            anyhow::ensure!(
+                !shallow(repo_path)?.contains_key(id),
+                "Fetch full history before amending a shallow boundary"
+            );
+        }
         let (old, meta) =
             get_commit_details(repo_path, head.as_deref().context("No commit to amend")?)?;
         parents = old.parents;
@@ -345,7 +391,7 @@ pub fn run(repo_path: &Path, args: crate::cli::CommitArgs) -> Result<String> {
         signature: None,
     };
     if let Some(key) = args.sign {
-        commit.signature = Some(sign(&commit, &key)?);
+        commit.signature = Some(sign(&serde_json::to_vec(&commit)?, &key, "commit")?);
     }
     let commit_hash = crate::objects::publish(repo_path, "commits", &serde_json::to_vec(&commit)?)?;
     let mut tx = crate::state::transaction::Transaction::new(repo_path, "commit");
@@ -358,6 +404,10 @@ pub fn run(repo_path: &Path, args: crate::cli::CommitArgs) -> Result<String> {
         tx.remove("MERGE_STATE");
     }
     tx.commit()?;
+    crate::stash::restore_auto(
+        repo_path,
+        state.as_ref().and_then(|s| s.autostash.as_deref()),
+    )?;
 
     // The commit is durable at this point. A graph failure may therefore
     // return an error only when `kg.required` is set; the commit is never lost.

@@ -16,6 +16,7 @@ pub fn add(repo: &Repository, args: AddArgs) -> Result<()> {
     let mut merge = MergeState::load(p)?;
     let selected = select(repo, &args, &index, merge.as_ref())?;
     let mut changes = Vec::new();
+    let mut selections = crate::prompt::Selections::new();
 
     for path in selected {
         let file = safe_join(&repo.root, &path)?;
@@ -28,14 +29,9 @@ pub fn add(repo: &Repository, args: AddArgs) -> Result<()> {
             let entry = index.entries.get(&path);
             let before = Version::stored(p, entry)?;
             let after = Version::disk(&file, entry.is_some_and(|e| e.executable))?;
-            let chosen = crate::prompt::select(
-                p,
-                &format!("Stage {path}"),
-                before,
-                after,
-                args.patch,
-                args.dry_run,
-            )?;
+            let version =
+                crate::prompt::select(&format!("Stage {path}"), before, after, args.patch)?;
+            let chosen = version.as_ref().map(Version::entry);
             if chosen.as_ref() == entry {
                 continue;
             }
@@ -44,20 +40,13 @@ pub fn add(repo: &Repository, args: AddArgs) -> Result<()> {
             } else {
                 index.remove(&path);
             }
-            if !args.dry_run
-                && let Some(state) = &mut merge
-            {
-                state.stage_path(p, &path, &index)?;
+            if !args.dry_run {
+                selections.push(version)?;
             }
         } else if present {
             let changed = index.stage_file(&path, &file, p, args.dry_run)?;
             if !changed && !unresolved {
                 continue;
-            }
-            if !args.dry_run
-                && let Some(state) = &mut merge
-            {
-                state.stage_path(p, &path, &index)?;
             }
         } else {
             // A directory replacing a tracked file also deletes the old entry.
@@ -66,9 +55,6 @@ pub fn add(repo: &Repository, args: AddArgs) -> Result<()> {
                 "Path disappeared: {path}"
             );
             index.remove(&path);
-            if let Some(state) = &mut merge {
-                state.resolve_path(&path);
-            }
         }
         changes.push((path, present));
     }
@@ -76,6 +62,14 @@ pub fn add(repo: &Repository, args: AddArgs) -> Result<()> {
     if changes.is_empty() {
         println!("Nothing added");
         return Ok(());
+    }
+    if !args.dry_run {
+        selections.publish(p)?;
+        if let Some(state) = &mut merge {
+            for (path, _) in &changes {
+                state.stage_path(p, path, &index)?;
+            }
+        }
     }
     let mut tx = Transaction::new(p, "add");
     tx.index(&index)?;

@@ -9,6 +9,10 @@
 //! diagnostics; the commit/checkout/merge hooks and TUI views build on it.
 
 pub mod config;
+mod diagnostics;
+mod paths;
+pub(crate) use diagnostics::Diagnostic;
+pub(crate) use paths::{Edit, edit_paths};
 
 #[cfg(feature = "knowledge-graph")]
 mod bench;
@@ -17,7 +21,11 @@ mod changes;
 #[cfg(feature = "knowledge-graph")]
 mod hooks;
 #[cfg(feature = "knowledge-graph")]
+mod impact;
+#[cfg(feature = "knowledge-graph")]
 mod merge;
+#[cfg(feature = "knowledge-graph")]
+mod snapshots;
 #[cfg(feature = "knowledge-graph")]
 mod symbols;
 
@@ -218,6 +226,7 @@ fn repo_root(repo_path: &Path) -> &Path {
 #[cfg(feature = "knowledge-graph")]
 #[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
 pub struct GraphStatusReport {
+    pub freshness: &'static str,
     pub active: bool,
     pub stale: bool,
     pub last_commit: Option<String>,
@@ -247,6 +256,7 @@ pub(crate) fn status_report(
     match kg::status_kg_repository_with_store(root, Some(&config.store_dir))? {
         kg::StatusOutcome::NotInitialized { .. } => Ok(Some((
             GraphStatusReport {
+                freshness: "uninitialized",
                 active: false,
                 stale: false,
                 last_commit: None,
@@ -267,15 +277,29 @@ pub(crate) fn status_report(
             let stale = !hooks::fresh(repo_path, &config, store, head.as_deref())?;
             let last_commit = store.last_commit()?;
             let pending = hooks::pending(store)?.unwrap_or_default();
+            let snapshot_kind = store.get_meta("snapshot_kind")?;
+            let excluded_blobs = hooks::exclusions(store)?;
+            let freshness = if !stale {
+                "synced"
+            } else if snapshot_kind.as_deref() == Some("worktree") {
+                "worktree"
+            } else if pending.remaining > 0 || !excluded_blobs.is_empty() {
+                "incomplete"
+            } else if last_commit.is_some() && last_commit != head {
+                "different_commit"
+            } else {
+                "stale"
+            };
             Ok(Some((
                 GraphStatusReport {
+                    freshness,
                     active: true,
                     stale,
                     last_commit,
                     head,
-                    snapshot_kind: store.get_meta("snapshot_kind")?,
+                    snapshot_kind,
                     storage_schema_version: Some(store.schema_version()?),
-                    excluded_blobs: hooks::exclusions(store)?,
+                    excluded_blobs,
                     pending_paths: pending.remaining,
                     failures: pending.failures,
                     schema_version: Some(manifest.schema_version),
@@ -291,50 +315,49 @@ pub(crate) fn status_report(
 pub fn run_status(repo_path: &Path, stats: bool, json: bool) -> Result<()> {
     #[cfg(feature = "knowledge-graph")]
     {
-        match status_report(repo_path)? {
-            None => {
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({
-                            "active": false,
-                            "enabled": false,
-                        })
-                    );
-                } else {
-                    println!("knowledge graph: disabled (CLI, environment, or .rusty/config)");
-                }
+        let status = status_report(repo_path)?;
+        if json {
+            let mut value = match &status {
+                Some((report, _)) => serde_json::to_value(report)?,
+                None => serde_json::json!({"active":false,"stale":false}),
+            };
+            value["available"] = true.into();
+            value["enabled"] = status.is_some().into();
+            if stats {
+                let engine = status.as_ref().and_then(|(_, engine)| engine.as_ref());
+                value["stats"] = serde_json::to_value(engine.map(kg::Engine::stats).transpose()?)?;
             }
-            Some((report, None)) => {
-                if json {
-                    println!("{}", serde_json::to_string(&report)?);
-                } else {
-                    println!("knowledge graph: not initialized (run `rusty graph index`)");
-                }
+            println!("{value}");
+            return Ok(());
+        }
+        match status {
+            None => {
+                println!("knowledge graph: disabled (CLI, environment, or .rusty/config)");
+            }
+            Some((_, None)) => {
+                println!("knowledge graph: not initialized (run `rusty graph index`)");
             }
             Some((report, Some(engine))) => {
-                if json {
-                    println!("{}", serde_json::to_string(&report)?);
-                } else {
-                    println!(
-                        "knowledge graph: active at {} (manifest schema version {}, storage schema version {}, snapshot: {}, status: {}, last_commit: {}, pending: {})",
-                        report.kg_dir.as_deref().unwrap_or("<unknown>"),
-                        report.schema_version.unwrap_or_default(),
-                        report.storage_schema_version.unwrap_or_default(),
-                        report.snapshot_kind.as_deref().unwrap_or("unknown"),
-                        if report.stale { "stale" } else { "synced" },
-                        report.last_commit.as_deref().unwrap_or("<none>"),
-                        report.pending_paths
-                    );
-                    for (path, hash) in report.excluded_blobs {
-                        println!("  excluded (non-UTF-8): {path} ({hash})");
-                    }
-                    for (path, error) in report.failures {
-                        println!("  failed: {path}: {error}");
-                    }
-                    if stats {
-                        print_graph_stats(&engine)?;
-                    }
+                println!(
+                    "knowledge graph: active at {} (manifest schema version {}, storage schema version {}, snapshot: {}, status: {}, last_commit: {}, pending: {}, HEAD: {}, freshness: {})",
+                    report.kg_dir.as_deref().unwrap_or("<unknown>"),
+                    report.schema_version.unwrap_or_default(),
+                    report.storage_schema_version.unwrap_or_default(),
+                    report.snapshot_kind.as_deref().unwrap_or("unknown"),
+                    if report.stale { "stale" } else { "synced" },
+                    report.last_commit.as_deref().unwrap_or("<none>"),
+                    report.pending_paths,
+                    report.head.as_deref().unwrap_or("<none>"),
+                    report.freshness
+                );
+                for (path, hash) in report.excluded_blobs {
+                    println!("  excluded (non-UTF-8): {path} ({hash})");
+                }
+                for (path, error) in report.failures {
+                    println!("  failed: {path}: {error}");
+                }
+                if stats {
+                    print_graph_stats(&engine)?;
                 }
             }
         }
@@ -342,7 +365,17 @@ pub fn run_status(repo_path: &Path, stats: bool, json: bool) -> Result<()> {
 
     #[cfg(not(feature = "knowledge-graph"))]
     {
-        let _ = (repo_path, stats, json);
+        let _ = repo_path;
+        if json {
+            let mut value = serde_json::json!({
+                "available":false, "enabled":false, "active":false, "stale":false
+            });
+            if stats {
+                value["stats"] = serde_json::Value::Null;
+            }
+            println!("{value}");
+            return Ok(());
+        }
         println!(
             "knowledge graph: unavailable in this build \
              (compiled without the `knowledge-graph` feature)"
@@ -387,43 +420,17 @@ pub fn maintenance(repo: &Path, command: crate::cli::GraphCommands) -> Result<()
     anyhow::ensure!(config.enabled, "knowledge graph is disabled");
     let root = repo_root(repo);
     match command {
-        Verify => {
-            let engine = open_existing_readonly_engine(repo, &config)?;
-            let report = engine.store().verify()?;
-            let head = crate::repository::get_head_commit(repo)?;
-            anyhow::ensure!(
-                hooks::fresh(repo, &config, engine.store(), head.as_deref())?,
-                "graph records verified but committed coverage is incomplete or stale; inspect `rusty graph status`"
-            );
-            println!(
-                "Verified {} files, {} nodes, {} edges",
-                report.files, report.nodes, report.edges
-            );
-        }
         Backup => println!(
             "Backed up graph to {}",
             kg::Engine::backup(root, config.engine_config())?.display()
         ),
-        Recover => {
-            let source = kg::Engine::recover(root, config.engine_config())?;
-            println!(
-                "Recovered graph from {}; run `rusty graph status` to check coverage",
-                source.display()
-            );
-        }
         Rebuild => {
             let head = crate::repository::get_head_commit(repo)?.ok_or_else(|| {
                 anyhow::anyhow!(
                     "no HEAD commit to rebuild; use `rusty graph index` for the worktree"
                 )
             })?;
-            let commit = crate::commit::get_commit(repo, &head)?;
-            let files = crate::tree::load_tree_files(repo, &commit.tree)?;
-            kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
-            kg::Engine::rebuild_with(root, config.engine_config(), |engine| {
-                hooks::sync_snapshot(engine, repo, &config, &head, &files, usize::MAX)
-            })?;
-            hooks::clear_stale_sentinel(root, &config);
+            snapshots::install(repo, &config, &head)?;
             println!("Rebuilt graph for {head}");
         }
         _ => unreachable!("maintenance commands only"),
@@ -431,14 +438,20 @@ pub fn maintenance(repo: &Path, command: crate::cli::GraphCommands) -> Result<()
     Ok(())
 }
 
-/// Rebuild the graph from the current working tree.
+/// Index the working tree or atomically install a committed graph.
 #[cfg(feature = "knowledge-graph")]
-pub fn run_index(repo_path: &Path, no_ignore: bool) -> Result<()> {
+pub fn run_index(repo_path: &Path, no_ignore: bool, rev: Option<&str>) -> Result<()> {
     let config = requested_config(repo_path);
     if !config.enabled {
         anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
     }
 
+    if let Some(rev) = rev {
+        let id = crate::repository::resolve(repo_path, rev)?;
+        snapshots::install(repo_path, &config, &id)?;
+        println!("Indexed committed snapshot {id}");
+        return Ok(());
+    }
     let root = repo_root(repo_path);
     kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
     let mut engine_config = config.engine_config();
@@ -447,7 +460,7 @@ pub fn run_index(repo_path: &Path, no_ignore: bool) -> Result<()> {
     let report = engine.index_repository()?;
     hooks::clear_stale_sentinel(root, &config);
     println!(
-        "Indexed {} file(s), removed {}: {} nodes, {} edges, {} calls linked, {} imports linked",
+        "Indexed {} file(s), removed {}: {} nodes, {} edges, {} calls linked, {} imports linked (worktree)",
         report.files_indexed,
         report.files_removed,
         report.nodes_written,
@@ -455,69 +468,6 @@ pub fn run_index(repo_path: &Path, no_ignore: bool) -> Result<()> {
         report.resolved_calls,
         report.imports_linked
     );
-
-    Ok(())
-}
-
-/// Incrementally update one or more files (`kg update` equivalent).
-#[cfg(feature = "knowledge-graph")]
-pub fn run_update(repo_path: &Path, files: &[String], force: bool) -> Result<()> {
-    let config = requested_config(repo_path);
-    if !config.enabled {
-        anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
-    }
-
-    let root = repo_root(repo_path);
-    kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
-    let mut engine = kg::Engine::open_with_config(root, config.engine_config())?;
-    let cwd = std::env::current_dir()?;
-    hooks::worktree(&engine)?;
-
-    for file in files {
-        let path = cwd.join(file);
-        let report = if force {
-            engine.update_file_forced(&path)?
-        } else {
-            engine.update_file(&path)?
-        };
-        println!(
-            "{}: {} ({} nodes written, {} nodes removed, {} edges linked, {} imports linked)",
-            file,
-            report.status.as_str(),
-            report.nodes_written,
-            report.nodes_removed,
-            report.edges_linked,
-            report.imports_linked
-        );
-    }
-
-    Ok(())
-}
-
-/// Remove one or more files from the graph (`kg remove` equivalent).
-#[cfg(feature = "knowledge-graph")]
-pub fn run_remove(repo_path: &Path, files: &[String]) -> Result<()> {
-    let config = requested_config(repo_path);
-    if !config.enabled {
-        anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
-    }
-
-    let root = repo_root(repo_path);
-    kg::init_kg_repository_with_store(root, Some(&config.store_dir))?;
-    let mut engine = kg::Engine::open_with_config(root, config.engine_config())?;
-    let cwd = std::env::current_dir()?;
-    hooks::worktree(&engine)?;
-
-    for file in files {
-        let path = cwd.join(file);
-        let report = engine.remove_file(&path)?;
-        println!(
-            "{}: {} ({} nodes removed)",
-            file,
-            report.status.as_str(),
-            report.nodes_removed
-        );
-    }
 
     Ok(())
 }
@@ -616,10 +566,31 @@ pub fn run_query(
     use crate::cli::GraphQueryCommands;
     use std::time::Instant;
 
+    if let GraphQueryCommands::Overview {
+        view,
+        format,
+        max_entries,
+        ..
+    } = &command
+        && view == "inventory"
+    {
+        use crate::cli::GraphFormat::*;
+        anyhow::ensure!(
+            matches!(format, None | Some(Compact | Llm | Json)),
+            "Invalid --format for --view inventory: expected compact, llm or json"
+        );
+        anyhow::ensure!(
+            (1..=200).contains(max_entries),
+            "--max-entries must be between 1 and 200"
+        );
+    }
     let configuring = Instant::now();
     let config = requested_config(repo_path);
     if !config.enabled {
         anyhow::bail!("knowledge graph is disabled (CLI, environment, or .rusty/config)");
+    }
+    if matches!(&command, GraphQueryCommands::Impact { symbol: None, .. }) {
+        return impact::run(repo_path, &config, command);
     }
     let opening = Instant::now();
     let engine = open_existing_readonly_engine(repo_path, &config)?;
@@ -631,18 +602,50 @@ pub fn run_query(
         GraphQueryCommands::Symbol {
             symbol,
             pick,
+            language,
+            module,
+            file,
             field,
             format,
         } => {
-            let result = query
-                .resolve_symbol(pick.as_deref().unwrap_or(&symbol))
-                .map_err(query_error)?;
+            let result = if language.is_none() && module.is_none() && file.is_none() {
+                query
+                    .resolve_symbol(pick.as_deref().unwrap_or(&symbol))
+                    .map_err(query_error)?
+            } else {
+                for path in file.iter().chain(module.iter()) {
+                    crate::path_check::validate_worktree_path(path)?;
+                }
+                let mut candidates = query.resolve_symbols(&symbol).map_err(query_error)?;
+                candidates.retain(|item| {
+                    let path = Path::new(&item.file_path);
+                    language
+                        .as_ref()
+                        .is_none_or(|lang| item.language.eq_ignore_ascii_case(lang))
+                        && file.as_ref().is_none_or(|f| f == &item.file_path)
+                        && module.as_ref().is_none_or(|m| {
+                            path.starts_with(m) || path.with_extension("") == Path::new(m)
+                        })
+                });
+                match candidates.len() {
+                    0 => anyhow::bail!("no symbol matched `{symbol}` with the specified filters"),
+                    1 => candidates.remove(0),
+                    _ => {
+                        return Err(query_error(kg::QueryError::AmbiguousSymbol {
+                            query: symbol,
+                            candidates,
+                        }));
+                    }
+                }
+            };
             rendering = Instant::now();
             print!(
                 "{}",
                 result
                     .render_lookup(
-                        output_format(format, kg::OutputFormat::Compact),
+                        format
+                            .map(brief_format)
+                            .unwrap_or(kg::OutputFormat::Compact),
                         field.as_deref()
                     )
                     .map_err(query_error)?
@@ -696,6 +699,7 @@ pub fn run_query(
             expand,
             pick,
             max_nodes,
+            format,
         } => {
             let report = query
                 .caller_view(
@@ -707,7 +711,14 @@ pub fn run_query(
                 )
                 .map_err(query_error)?;
             rendering = Instant::now();
-            print!("{}", report.render());
+            print!(
+                "{}",
+                if format == "json" {
+                    report.render_json()
+                } else {
+                    report.render()
+                }
+            );
         }
         GraphQueryCommands::Impact {
             symbol,
@@ -720,6 +731,7 @@ pub fn run_query(
             format,
             pick,
             all,
+            ..
         } => {
             if pick.is_some() && all {
                 anyhow::bail!("--pick and --all are mutually exclusive");
@@ -730,7 +742,10 @@ pub fn run_query(
                 include_structural,
             };
             let render_max_nodes = opts.max_nodes;
-            let target = pick.as_deref().unwrap_or(&symbol);
+            let target = pick
+                .as_deref()
+                .or(symbol.as_deref())
+                .ok_or_else(|| anyhow::anyhow!("Missing impact symbol"))?;
             let report = if all {
                 query.blast_radius_all(target, opts)
             } else {
@@ -786,6 +801,8 @@ pub fn run_query(
             }
         }
         GraphQueryCommands::Callchain {
+            modules,
+            exclude,
             view,
             from,
             to,
@@ -793,13 +810,29 @@ pub fn run_query(
             max_paths,
             format,
         } => {
+            for path in modules.iter().chain(&exclude) {
+                crate::path_check::validate_worktree_path(path)?;
+            }
+            let allow = |file: &str| {
+                let path = Path::new(file);
+                (modules.is_empty()
+                    || modules
+                        .iter()
+                        .any(|m| path.starts_with(m) || path.with_extension("") == Path::new(m)))
+                    && !exclude.iter().any(|p| path.starts_with(p))
+            };
             let report = query
-                .callchain(
+                .callchain_filtered(
                     &from,
                     &to,
                     kg::CallchainOptions {
                         max_depth,
                         max_paths,
+                    },
+                    if modules.is_empty() && exclude.is_empty() {
+                        None
+                    } else {
+                        Some(&allow)
                     },
                 )
                 .map_err(query_error)?;
@@ -841,6 +874,8 @@ pub fn run_export(
     edges: &[String],
     max_nodes: Option<usize>,
     max_edges: Option<usize>,
+    rev: Option<&str>,
+    output: Option<&Path>,
 ) -> Result<()> {
     let config = requested_config(repo_path);
     if !config.enabled {
@@ -848,7 +883,6 @@ pub fn run_export(
     }
     use std::io::Write as _;
 
-    let engine = open_existing_readonly_engine(repo_path, &config)?;
     let options = kg::ExportOptions {
         edge_kinds: parse_edge_kinds(edges)?,
         max_nodes: max_nodes.unwrap_or(usize::MAX),
@@ -858,14 +892,28 @@ pub fn run_export(
         max_bytes: usize::MAX,
         ..Default::default()
     };
-    let mut stdout = std::io::stdout().lock();
-    engine.export_to_writer(
-        &options,
-        output_format(format, kg::OutputFormat::Json),
-        &render,
-        &mut stdout,
-    )?;
-    stdout.flush()?;
+    let dest = output
+        .map(|path| snapshots::destination(repo_path, &config, path))
+        .transpose()?;
+    let scratch;
+    let engine = if let Some(rev) = rev {
+        let id = crate::repository::resolve(repo_path, rev)?;
+        scratch = tempfile::tempdir()?;
+        snapshots::isolated(repo_path, &config, &id, scratch.path())?
+    } else {
+        open_existing_readonly_engine(repo_path, &config)?
+    };
+    let format = output_format(format, kg::OutputFormat::Json);
+    if let Some(path) = dest {
+        snapshots::publish(&path, |writer| {
+            engine.export_to_writer(&options, format, &render, writer)?;
+            Ok(())
+        })?;
+    } else {
+        let mut stdout = std::io::stdout().lock();
+        engine.export_to_writer(&options, format, &render, &mut stdout)?;
+        stdout.flush()?;
+    }
 
     Ok(())
 }
@@ -886,7 +934,7 @@ pub fn run_mcp(
         repo_path: repo_root(repo_path).to_path_buf(),
         store_dir: config.store_dir,
         max_nodes,
-        default_format: mcp_format(format),
+        default_format: brief_format(format),
     };
     kg::mcp::run_stdio_with_freshness(
         config,
@@ -960,11 +1008,11 @@ fn output_format(
 }
 
 #[cfg(feature = "knowledge-graph")]
-fn mcp_format(format: crate::cli::GraphMcpFormat) -> kg::OutputFormat {
+fn brief_format(format: crate::cli::GraphBriefFormat) -> kg::OutputFormat {
     match format {
-        crate::cli::GraphMcpFormat::Llm => kg::OutputFormat::LlmCompact,
-        crate::cli::GraphMcpFormat::Compact => kg::OutputFormat::Compact,
-        crate::cli::GraphMcpFormat::Json => kg::OutputFormat::Json,
+        crate::cli::GraphBriefFormat::Llm => kg::OutputFormat::LlmCompact,
+        crate::cli::GraphBriefFormat::Compact => kg::OutputFormat::Compact,
+        crate::cli::GraphBriefFormat::Json => kg::OutputFormat::Json,
     }
 }
 
@@ -1051,17 +1099,7 @@ pub fn run_graph_init(_repo_path: &Path) -> Result<()> {
 }
 
 #[cfg(not(feature = "knowledge-graph"))]
-pub fn run_index(_repo_path: &Path, _no_ignore: bool) -> Result<()> {
-    Err(unavailable())
-}
-
-#[cfg(not(feature = "knowledge-graph"))]
-pub fn run_update(_repo_path: &Path, _files: &[String], _force: bool) -> Result<()> {
-    Err(unavailable())
-}
-
-#[cfg(not(feature = "knowledge-graph"))]
-pub fn run_remove(_repo_path: &Path, _files: &[String]) -> Result<()> {
+pub fn run_index(_repo_path: &Path, _no_ignore: bool, _rev: Option<&str>) -> Result<()> {
     Err(unavailable())
 }
 
@@ -1092,6 +1130,8 @@ pub fn run_export(
     _edges: &[String],
     _max_nodes: Option<usize>,
     _max_edges: Option<usize>,
+    _rev: Option<&str>,
+    _output: Option<&Path>,
 ) -> Result<()> {
     Err(unavailable())
 }

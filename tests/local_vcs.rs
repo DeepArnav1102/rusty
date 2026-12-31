@@ -102,7 +102,7 @@ fn cached_deletion_resolves_only_the_selected_conflict() {
         repo.stage("file", branch);
         repo.run(&["commit", "-m", branch]);
     }
-    repo.run(&["merge", "topic"]);
+    repo.refuse(&["merge", "topic"], "paused with conflicts");
     let markers = repo.read("file");
     repo.run(&["rm", "--cached", "file"]);
     let state: Value = serde_json::from_slice(&repo.read(".rusty/MERGE_STATE")).unwrap();

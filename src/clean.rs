@@ -37,6 +37,7 @@ pub fn clean(repo: &Repository, args: crate::cli::CleanArgs) -> Result<()> {
     let store = repo.root.join(graph.store_dir);
     let cwd = std::env::current_dir()?;
     let remove = (args.force || args.interactive) && !args.dry_run;
+    let mut removals = Vec::new();
     let mut scopes = Vec::new();
     for path in args.paths {
         anyhow::ensure!(!path.is_empty(), "Empty path");
@@ -87,14 +88,16 @@ pub fn clean(repo: &Repository, args: crate::cli::CleanArgs) -> Result<()> {
             }
             tx.expect_file(&path, expected);
             tx.file(&path, None);
+            removals.push(path);
+        } else {
+            println!("Would remove {path}");
         }
-        println!(
-            "{} {path}",
-            if remove { "Removing" } else { "Would remove" }
-        );
     }
     if remove {
         tx.commit()?;
+        for path in removals {
+            println!("Removing {path}");
+        }
     }
     Ok(())
 }

@@ -160,3 +160,83 @@ fn bad_ranges_do_not_print_partial_history() {
         assert!(!result.status.success() && result.stdout.is_empty());
     }
 }
+
+#[test]
+fn date_filters_and_json_include_commit_metadata() {
+    let repo = Repo::new();
+    repo.base();
+    commit(&repo, "older change");
+    commit(&repo, "newest change\nwith body");
+
+    let json: serde_json::Value = serde_json::from_str(&log(&repo, &["--json"])).unwrap();
+    let entries = json.as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0]["subject"], "newest change");
+    assert_eq!(entries[0]["message"], "newest change\nwith body");
+    assert_eq!(entries[0]["hash"].as_str().unwrap().len(), 64);
+    assert_eq!(entries[0]["short_hash"].as_str().unwrap().len(), 12);
+    assert_eq!(entries[0]["parents"].as_array().unwrap().len(), 1);
+    assert!(entries[0]["timestamp"].as_u64().is_some());
+    assert_eq!(entries[1]["subject"], "older change");
+
+    let limited: serde_json::Value = serde_json::from_str(&log(&repo, &["--json", "-n1"])).unwrap();
+    assert_eq!(limited.as_array().unwrap().len(), 1);
+    assert_eq!(limited[0]["subject"], "newest change");
+
+    assert_eq!(
+        log(&repo, &["--since", "1 hour ago", "--oneline"])
+            .lines()
+            .count(),
+        3
+    );
+    assert_eq!(
+        log(&repo, &["--until", "1 hour ago", "--oneline"])
+            .lines()
+            .count(),
+        0
+    );
+    assert_eq!(
+        log(&repo, &["--since", "2099-01-01T00:00:00Z", "--oneline"])
+            .lines()
+            .count(),
+        0
+    );
+    assert_eq!(
+        log(&repo, &["--until", "4102444800", "--oneline"])
+            .lines()
+            .count(),
+        3
+    );
+    assert_eq!(
+        log(
+            &repo,
+            &["--since", "2000-01-01T00:00:00+02:00", "--oneline"]
+        )
+        .lines()
+        .count(),
+        3
+    );
+    assert_eq!(
+        log(&repo, &["--until", "2000-01-01", "--oneline"])
+            .lines()
+            .count(),
+        0
+    );
+
+    for args in [
+        &["--since", "not-a-date", "--oneline"][..],
+        &["--until", "2026-02-31", "--oneline"][..],
+        &[
+            "--since",
+            "2 days ago",
+            "--until",
+            "3 days ago",
+            "--oneline",
+        ][..],
+    ] {
+        let result = repo.command(&[&["log"][..], args].concat());
+        assert!(!result.status.success(), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?} printed partial output");
+    }
+    repo.refuse(&["log", "--json", "--graph"], "cannot be used with");
+}

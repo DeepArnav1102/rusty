@@ -330,7 +330,7 @@ fn interactive_reword_survives_a_conflict_pause() {
     commit(&r, "file", "second\n");
     commit(&r, "extra", "after");
     assert!(
-        interactive(&r, "main", "1s/pick/reword/;2s/pick/fixup/")
+        !interactive(&r, "main", "1s/pick/reword/;2s/pick/fixup/")
             .status
             .success()
     );

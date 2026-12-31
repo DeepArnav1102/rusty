@@ -59,6 +59,8 @@ impl Default for StashStore {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StashEntry {
     #[serde(default)]
+    staged_only: bool,
+    #[serde(default)]
     kept_index: bool,
     message: String,
     #[serde(default)]
@@ -256,11 +258,114 @@ fn default_stash_message(repo_path: &Path, head_commit: Option<&str>) -> String 
     }
 }
 
+/// Keep the backup in the regular stash store, atomically with the initial
+/// checkout. A crash after reattaching HEAD still leaves a usable stash.
+pub(crate) fn checkout_with_autostash(
+    p: &Path,
+    head: &str,
+    target: &Files,
+    enabled: bool,
+    tx: &mut Transaction<'_>,
+) -> Result<Option<String>> {
+    if !enabled {
+        crate::state::worktree::check_destinations(p, target.keys())?;
+        tx.tree(target)?;
+        return Ok(None);
+    }
+    let repo = Repository::from_path(p)?;
+    let base = head_files(p, Some(head))?;
+    let index = Index::load(p)?.entries;
+    for item in index.values() {
+        objects::verify(p, "blobs", &item.blob_hash)?;
+    }
+    let mut tracked = base.clone();
+    tracked.extend(index.clone());
+    let work = capture_worktree(p, &repo.root, &tracked)?;
+    // A cached removal can still have a working copy. It belongs to the
+    // backup, even though tx.tree would not find it in the current index.
+    for path in tracked.keys() {
+        tx.expect_file(path, work.get(path).cloned());
+        if !index.contains_key(path) {
+            tx.file(path, None);
+        }
+    }
+    for path in target.keys().filter(|path| !tracked.contains_key(*path)) {
+        tx.expect_file(path, None);
+    }
+    crate::state::worktree::check_destinations_with_index(
+        p,
+        target.keys(),
+        &Index { entries: tracked },
+    )?;
+    tx.tree(target)?;
+    if base == index && base == work {
+        return Ok(None);
+    }
+    let entry = StashEntry {
+        staged_only: false,
+        kept_index: false,
+        message: "autostash".into(),
+        branch: repo.current_branch_name()?,
+        base_commit: Some(head.into()),
+        created_at_unix_secs: crate::commit::current_unix_timestamp().unwrap_or_default(),
+        index_files: index,
+        worktree_files: work,
+    };
+    let key = objects::hash_bytes(&serde_json::to_vec(&entry)?);
+    let mut store = load_store(p)?;
+    store.stashes.insert(0, entry);
+    tx.json(STASH_FILE, &store)?;
+    Ok(Some(key))
+}
+
+pub(crate) fn restore_auto(p: &Path, key: Option<&str>) -> Result<()> {
+    let Some(key) = key else { return Ok(()) };
+    let repo = Repository::from_path(p)?;
+    let mut store = load_store(p)?;
+    let entry = store.stashes.first().context("Missing autostash")?;
+    anyhow::ensure!(
+        objects::hash_bytes(&serde_json::to_vec(entry)?) == key,
+        "Autostash changed; inspect `rusty stash list`"
+    );
+    let mut tx = Transaction::new(p, "restore autostash");
+    restore_rebased(p, &repo, entry, &mut tx)
+        .context("Operation finished but autostash could not be applied; saved as stash@{0}")?;
+    store.stashes.remove(0);
+    tx.json(STASH_FILE, &store)?;
+    tx.commit()
+}
+
+fn restore_rebased(
+    p: &Path,
+    repo: &Repository,
+    entry: &StashEntry,
+    tx: &mut Transaction<'_>,
+) -> Result<()> {
+    let mut rebased = entry.clone();
+    rebased.base_commit = repo.head_commit()?;
+    if entry.base_commit != rebased.base_commit {
+        let base = head_files(p, entry.base_commit.as_deref())?;
+        let current = head_files(p, rebased.base_commit.as_deref())?;
+        // Merge both layers independently. The working version may even
+        // undo an edit still present in the staged version.
+        for files in [&mut rebased.index_files, &mut rebased.worktree_files] {
+            let (index, conflicts) = crate::cherry_pick::combine(p, &base, &current, files)?;
+            if let Some(conflict) = conflicts.first() {
+                bail!("Conflicting changes in '{}'", conflict.path);
+            }
+            *files = index.entries;
+        }
+    }
+    restore_entry(p, &repo.root, &rebased, tx)
+}
+
 fn push_stash(
     repo_path: &Path,
     custom_message: Option<&str>,
     include_untracked: bool,
     keep_index: bool,
+    staged_only: bool,
+    paths: &[String],
 ) -> Result<()> {
     if crate::merge::is_merge_in_progress(repo_path) {
         bail!(
@@ -271,11 +376,11 @@ fn push_stash(
 
     let repo = Repository::from_path(repo_path)?;
     let repo_path = repo.rusty_dir.as_path();
-    let _lock = begin(repo_path, Mutation::Normal)?;
+    let _lock = begin(repo_path, Mutation::StashPush)?;
 
     let head_commit = repo.head_commit()?;
     let head = head_files(repo_path, head_commit.as_deref())?;
-    let index = Index::load(repo_path)?;
+    let mut index = Index::load(repo_path)?;
     for item in index.entries.values() {
         objects::verify(repo_path, "blobs", &item.blob_hash)?;
     }
@@ -289,6 +394,29 @@ fn push_stash(
             }
         }
     }
+    let mut selected: BTreeSet<_> = tracked.keys().chain(&extra).cloned().collect();
+    if !paths.is_empty() {
+        let mut matches = BTreeSet::new();
+        for raw in paths {
+            anyhow::ensure!(!raw.is_empty(), "Empty pathspec");
+            let path = crate::repository::relative_path(&repo, raw)?;
+            let prefix = format!("{path}/");
+            let mut found = false;
+            for name in &selected {
+                if path.is_empty() || *name == path || name.starts_with(&prefix) {
+                    matches.insert(name.clone());
+                    found = true;
+                }
+            }
+            anyhow::ensure!(found, "No matching stash path: {raw}");
+        }
+        selected = matches;
+    }
+    if staged_only {
+        selected.retain(|path| index.entries.get(path) != head.get(path));
+    }
+    tracked.retain(|path, _| selected.contains(path));
+    extra.retain(|path| selected.contains(path));
     let mut worktree_files = capture_worktree(repo_path, &repo.root, &tracked)?;
     for path in &extra {
         let file = safe_join(&repo.root, path)?;
@@ -303,7 +431,27 @@ fn push_stash(
         );
     }
 
-    if index.entries == head && worktree_files == head {
+    // Keep full snapshots for compatibility. Outside the selection both
+    // layers match the base, so apply/pop cannot touch those paths.
+    let mut saved_index = head.clone();
+    for path in &selected {
+        if let Some(entry) = index.entries.get(path) {
+            saved_index.insert(path.clone(), entry.clone());
+        } else {
+            saved_index.remove(path);
+        }
+    }
+    worktree_files.extend(
+        head.iter()
+            .filter(|(path, _)| !selected.contains(*path))
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let saved_work = if staged_only {
+        &saved_index
+    } else {
+        &worktree_files
+    };
+    if saved_index == head && *saved_work == head {
         println!("No local changes to save");
         return Ok(());
     }
@@ -319,13 +467,14 @@ fn push_stash(
         .unwrap_or(0);
 
     let entry = StashEntry {
+        staged_only,
         kept_index: keep_index,
         message: message.clone(),
         branch: branch.clone(),
         base_commit: head_commit.clone(),
         created_at_unix_secs,
-        index_files: index.entries,
-        worktree_files,
+        worktree_files: saved_work.clone(),
+        index_files: saved_index,
     };
 
     let mut store = load_store(repo_path)?;
@@ -333,23 +482,52 @@ fn push_stash(
     let mut tx = Transaction::new(repo_path, "stash push");
     tx.json(STASH_FILE, &store)?;
     let saved = &store.stashes[0];
-    if keep_index {
-        for (path, file) in &saved.index_files {
-            tx.file(path, Some(file));
+    let residual;
+    let target = if staged_only {
+        residual = merge_staged(repo_path, &saved.index_files, &worktree_files, &head)?;
+        // A working edit can exactly undo a staged hunk. In that case
+        // reversing the staged patch appears clean but loses the undo.
+        let restored = merge_staged(repo_path, &head, &residual, &saved.index_files)?;
+        if let Some(path) = selected
+            .iter()
+            .find(|p| restored.get(*p) != worktree_files.get(*p))
+        {
+            bail!("Staged and working changes overlap in '{path}'");
         }
+        &residual
+    } else if keep_index {
+        &saved.index_files
     } else {
-        tx.tree(&head)?;
+        &head
+    };
+    for path in &selected {
+        tx.expect_file(path, worktree_files.get(path).cloned());
+        if worktree_files.get(path) != target.get(path) {
+            tx.file(path, target.get(path));
+        }
+        if !keep_index {
+            if let Some(entry) = head.get(path) {
+                index.entries.insert(path.clone(), entry.clone());
+            } else {
+                index.remove(path);
+            }
+        }
     }
-    for path in tracked.keys() {
-        tx.expect_file(path, saved.worktree_files.get(path).cloned());
-    }
-    for path in extra {
-        tx.remove_tracked(&path, saved.worktree_files.get(&path));
+    if !keep_index {
+        tx.index(&index)?;
     }
     tx.commit()?;
 
     println!("Saved working directory and index state {}", message);
     Ok(())
+}
+
+fn merge_staged(p: &Path, base: &Files, work: &Files, target: &Files) -> Result<Files> {
+    let (result, conflicts) = crate::cherry_pick::combine(p, base, work, target)?;
+    if let Some(c) = conflicts.first() {
+        bail!("Staged and working changes overlap in '{}'", c.path);
+    }
+    Ok(result.entries)
 }
 
 fn list_stashes(repo_path: &Path) -> Result<()> {
@@ -474,7 +652,21 @@ fn restore_entry(
         }
     }
 
-    for path in &worktree_affected {
+    let merged;
+    let target_files = if entry.staged_only {
+        let mut tracked = base.clone();
+        tracked.extend(entry.index_files.clone());
+        tracked.retain(|path, _| worktree_affected.contains(path));
+        let work = capture_worktree(repo_path, root, &tracked)?;
+        for path in &worktree_affected {
+            tx.expect_file(path, work.get(path).cloned());
+        }
+        merged = merge_staged(repo_path, &base, &work, &entry.index_files)?;
+        &merged
+    } else {
+        &entry.worktree_files
+    };
+    for path in worktree_affected.iter().filter(|_| !entry.staged_only) {
         let base_hash = base.get(path);
         let target_hash = entry.worktree_files.get(path);
         let current_hash = disk_entry(
@@ -498,13 +690,13 @@ fn restore_entry(
     // Ensure every blob needed by the restore is readable before touching the
     // worktree, so a corrupt/missing object cannot leave a partial apply.
     for path in &worktree_affected {
-        if let Some(file) = entry.worktree_files.get(path) {
+        if let Some(file) = target_files.get(path) {
             read_blob(repo_path, &file.blob_hash)?;
         }
     }
 
     for path in &worktree_affected {
-        tx.file(path, entry.worktree_files.get(path));
+        tx.file(path, target_files.get(path));
     }
 
     let mut updated_index = current_index;
@@ -518,6 +710,55 @@ fn restore_entry(
         }
     }
     tx.index(&updated_index)
+}
+
+fn stash_branch(p: &Path, name: &str, selector: Option<&str>) -> Result<()> {
+    let repo = Repository::from_path(p)?;
+    let _lock = begin(p, Mutation::Normal)?;
+    let branch = crate::branch::new_ref(p, name)?;
+    let mut store = load_store(p)?;
+    let (position, entry) = select_entry(&store, selector, "branch")?;
+    let base = entry
+        .base_commit
+        .as_deref()
+        .context("Stash has no base commit")?;
+    let original = head_files(p, Some(base))?;
+    let current = head_files(p, repo.head_commit()?.as_deref())?;
+    crate::state::worktree::ensure_clean_working_tree(
+        p,
+        &current,
+        &entry.worktree_files,
+        "stash branch",
+    )?;
+    // A saved staged addition may have been deleted from the working tree.
+    // Do not turn a later untracked file into an edit of that staged blob.
+    crate::state::worktree::check_destinations(p, entry.index_files.keys())?;
+    for item in original.values().chain(entry.index_files.values()) {
+        objects::verify(p, "blobs", &item.blob_hash)?;
+    }
+    let mut tx = Transaction::new(p, "stash branch");
+    for path in current.keys().chain(entry.worktree_files.keys()) {
+        tx.expect_file(path, current.get(path).cloned());
+    }
+    tx.tree(&entry.worktree_files)?;
+    tx.index(&Index {
+        entries: entry.index_files.clone(),
+    })?;
+    tx.metadata(&branch, base);
+    tx.metadata("HEAD", format!("ref: {branch}\n"));
+    let mut nav = crate::branch::Navigation::load(p)?;
+    if let Some(previous) = repo.current_symbolic_ref()?
+        && repo.head_commit()?.is_some()
+    {
+        nav.previous = Some(previous);
+        nav.save(&mut tx)?;
+    }
+    let base = base.to_owned();
+    store.stashes.remove(position);
+    tx.json(STASH_FILE, &store)?;
+    tx.commit()?;
+    println!("Restored stash on branch '{name}'");
+    crate::codegraph::on_checkout(p, None, &base, &crate::codegraph::requested_config(p))
 }
 
 fn apply_stash(repo_path: &Path, selector: Option<&str>, pop: bool) -> Result<()> {
@@ -584,10 +825,13 @@ fn clear_stashes(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
-    let base = head_files(repo_path, entry.base_commit.as_deref())?;
-    let target = &entry.worktree_files;
-
+fn build_stash_diff(
+    repo_path: &Path,
+    base: &Files,
+    target: &Files,
+    from: &str,
+    to: &str,
+) -> Result<Diff> {
     let mut paths: BTreeSet<String> = base.keys().cloned().collect();
     paths.extend(target.keys().cloned());
 
@@ -659,8 +903,8 @@ fn build_stash_diff(repo_path: &Path, entry: &StashEntry) -> Result<Diff> {
 
     Ok(Diff {
         schema_version: DIFF_SCHEMA_VERSION,
-        from: entry.base_commit.clone(),
-        to: Some("stash".to_string()),
+        from: Some(from.into()),
+        to: Some(to.into()),
         files,
         total_added,
         total_deleted,
@@ -673,19 +917,37 @@ fn show_stash(repo_path: &Path, selector: Option<&str>, patch: bool) -> Result<(
     let repo_path = repo.rusty_dir.as_path();
     let store = load_store(repo_path)?;
     let (index, entry) = select_entry(&store, selector, "show")?;
-    let diff = build_stash_diff(repo_path, entry)?;
-
-    if patch {
-        let renderer = build_renderer(DiffFormat::Unified, ColorChoice::Auto);
-        renderer.render(&diff, &mut std::io::stdout())?;
-        return Ok(());
+    let base = head_files(repo_path, entry.base_commit.as_deref())?;
+    let staged = build_stash_diff(repo_path, &base, &entry.index_files, "base", "index")?;
+    let working = build_stash_diff(
+        repo_path,
+        &entry.index_files,
+        &entry.worktree_files,
+        "index",
+        "worktree",
+    )?;
+    if !patch {
+        println!("stash@{{{}}}: {}", index, entry.message);
     }
-
-    println!("stash@{{{}}}: {}", index, entry.message);
-    if diff.files.is_empty() {
+    if staged.files.is_empty() && working.files.is_empty() && !patch {
         println!("No changes");
-        return Ok(());
     }
+    for (label, diff) in [("Staged", staged), ("Working tree", working)] {
+        if diff.files.is_empty() {
+            continue;
+        }
+        println!("{label}:");
+        if patch {
+            build_renderer(DiffFormat::Unified, ColorChoice::Auto)
+                .render(&diff, &mut std::io::stdout())?;
+        } else {
+            summary(&diff);
+        }
+    }
+    Ok(())
+}
+
+fn summary(diff: &Diff) {
     for file in &diff.files {
         match &file.binary {
             Some(summary) => {
@@ -719,7 +981,6 @@ fn show_stash(repo_path: &Path, selector: Option<&str>, patch: bool) -> Result<(
         diff.total_deleted,
         if diff.total_deleted == 1 { "" } else { "s" }
     );
-    Ok(())
 }
 
 /// Entry point used by `main.rs` for all `rusty stash ...` invocations.
@@ -729,19 +990,42 @@ pub fn run_stash(
     command: Option<StashCommands>,
     include_untracked: bool,
     keep_index: bool,
+    staged: bool,
 ) -> Result<()> {
     anyhow::ensure!(
-        !(include_untracked || keep_index)
+        !(include_untracked || keep_index || staged)
             || matches!(command, None | Some(StashCommands::Push { .. })),
-        "--include-untracked and --keep-index require stash push"
+        "--include-untracked, --keep-index and --staged require stash push"
     );
     match command {
-        None => push_stash(repo_path, message.as_deref(), include_untracked, keep_index),
+        None => push_stash(
+            repo_path,
+            message.as_deref(),
+            include_untracked,
+            keep_index,
+            staged,
+            &[],
+        ),
+        Some(StashCommands::Branch { name, stash }) => {
+            stash_branch(repo_path, &name, stash.as_deref())
+        }
         Some(StashCommands::Push {
+            paths,
             message: sub_message,
         }) => {
             let msg = sub_message.as_deref().or(message.as_deref());
-            push_stash(repo_path, msg, include_untracked, keep_index)
+            anyhow::ensure!(
+                !paths.is_empty() || !std::env::args_os().any(|a| a == "--"),
+                "Expected paths after --"
+            );
+            push_stash(
+                repo_path,
+                msg,
+                include_untracked,
+                keep_index,
+                staged,
+                &paths,
+            )
         }
         Some(StashCommands::List) => list_stashes(repo_path),
         Some(StashCommands::Pop { stash }) => apply_stash(repo_path, stash.as_deref(), true),
@@ -775,6 +1059,7 @@ mod tests {
 
         let mut store = StashStore::default();
         store.stashes.push(StashEntry {
+            staged_only: false,
             kept_index: false,
             message: "first".to_string(),
             branch: Some("main".to_string()),

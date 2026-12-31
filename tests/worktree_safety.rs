@@ -82,6 +82,10 @@ mod unix {
     fn checkout_protects_unstaged_and_staged_permission_changes() {
         let repo = Repo::new();
         repo.base();
+        repo.run(&["switch", "topic"]);
+        repo.stage("file", "other content");
+        repo.run(&["commit", "-m", "change file across branches"]);
+        repo.run(&["switch", "main"]);
         chmod(&repo, "file", 0o700);
         let status = String::from_utf8(repo.command(&["status"]).stdout).unwrap();
         assert!(status.contains("file (unstaged modification)"), "{status}");

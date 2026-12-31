@@ -226,6 +226,7 @@ impl ResetPlan {
         out
     }
 
+    #[allow(dead_code)]
     pub fn render_json(&self) -> Result<String> {
         serde_json::to_string_pretty(self).context("Failed to serialize reset plan to JSON")
     }

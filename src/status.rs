@@ -62,7 +62,7 @@ pub fn check_status(
     branch: bool,
     json: bool,
 ) -> Result<()> {
-    let report = collect_status(repo_path, include_ignored)?;
+    let mut report = collect_status(repo_path, include_ignored)?;
 
     // ── Merge state banner ─────────────────────────────────────────────
     let merge = MergeState::load(repo_path)?;
@@ -94,9 +94,24 @@ pub fn check_status(
             op["completed"] = done.into();
             op["total"] = total.into();
             progress = format!("rebase in progress: {done}/{total} completed");
+            if let Some(state) = &merge {
+                progress.push_str(&format!(" (replaying {})", short_hash(&state.merge_head)));
+            }
         } else if action == Some("bisect") {
             let s: crate::bisect::BisectState = serde_json::from_slice(&fs::read(bisect)?)?;
-            progress = format!("bisect in progress: testing {}", s.testing);
+            progress = match s.candidates.as_slice() {
+                [] => format!(
+                    "bisect in progress: testing {}\nRun `rusty bisect good`, `rusty bisect bad` or `rusty bisect skip` after testing.\nUse `rusty bisect reset` to stop.",
+                    s.testing
+                ),
+                [id] => format!("bisect finished: first bad commit {id}; run `rusty bisect reset`"),
+                ids => format!(
+                    "bisect inconclusive: {} possible first bad commits; see `rusty bisect log` or run `rusty bisect reset`",
+                    ids.len()
+                ),
+            };
+            op["finished"] = (!s.candidates.is_empty()).into();
+            op["candidates"] = s.candidates.into();
             op["testing"] = s.testing.into();
             op["bad"] = s.bad.into();
             op["good"] = s.good.into();
@@ -110,16 +125,18 @@ pub fn check_status(
         let head = get_head_commit(repo_path)?;
         let mut upstream = None;
         let (mut ahead, mut behind) = (0, 0);
-        if let (Some(name), Some(head)) = (name, &head) {
-            let path =
-                crate::path_check::safe_join(repo_path, &format!("refs/remotes/origin/{name}"))?;
+        if let (Some(branch), Some(head)) = (symbolic.as_deref(), &head)
+            && let Some(target) =
+                crate::branch::Navigation::load(repo_path)?.upstream(repo_path, branch)?
+        {
+            let path = crate::path_check::safe_join(repo_path, &target)?;
+            upstream = Some(crate::branch::short_upstream(&target).to_string());
             if path.is_file() {
                 let local = crate::merge::collect_ancestors(repo_path, head)?;
                 let remote =
                     crate::merge::collect_ancestors(repo_path, fs::read_to_string(path)?.trim())?;
                 ahead = local.difference(&remote).count();
                 behind = remote.difference(&local).count();
-                upstream = Some(format!("origin/{name}"));
             }
         }
         if json {
@@ -142,6 +159,26 @@ pub fn check_status(
             name.unwrap_or("HEAD (detached)")
         );
     }
+    // Conflict paths have their own section (UU in short output). Keep the
+    // underlying index/disk comparisons available in the JSON report above.
+    if let Some(state) = &merge
+        && state.has_unresolved_conflicts()
+    {
+        let unmerged: std::collections::HashSet<_> =
+            state.conflicts.iter().map(|c| c.path.as_str()).collect();
+        for paths in [
+            &mut report.staged_new,
+            &mut report.staged_modified,
+            &mut report.staged_deleted,
+            &mut report.unstaged_modified,
+            &mut report.unstaged_deleted,
+            &mut report.untracked,
+            &mut report.ignored,
+            &mut report.tracked_ignored,
+        ] {
+            paths.retain(|path| !unmerged.contains(path.as_str()));
+        }
+    }
     if short {
         short_report(&report, merge.as_ref());
         return Ok(());
@@ -151,28 +188,40 @@ pub fn check_status(
     }
     if let Some(state) = &merge {
         if let Some(action) = action {
-            println!("{action} in progress: {}", short_hash(&state.merge_head));
-            println!(
-                "Stage resolutions and run 'rusty {action} --continue', or run 'rusty {action} --abort'."
-            );
+            if progress.is_empty() {
+                println!("{action} in progress: {}", short_hash(&state.merge_head));
+            }
         } else {
             println!("You are currently merging.");
             println!("  MERGE_HEAD: {}", short_hash(&state.merge_head));
         }
         println!();
 
+        let kind = action.unwrap_or("merge");
         if state.conflicts.is_empty() {
-            println!("All {} conflicts resolved.", action.unwrap_or("merge"));
-            if action.is_none() {
-                println!("Run 'rusty commit' to complete the merge.");
-            }
+            println!("All {kind} conflicts resolved.");
         } else {
             println!("Unmerged paths:");
             for conflict in &state.conflicts {
                 println!("  {}: {}", conflict.kind, conflict.path);
             }
+            println!(
+                "Use 'rusty add <path>' for resolved files or 'rusty rm <path>' for deletions."
+            );
+        }
+        match action {
+            Some(name) => println!(
+                "Run 'rusty {name} --continue' to resume or 'rusty {name} --abort' to cancel."
+            ),
+            None => println!(
+                "Run 'rusty commit' to complete the merge or 'rusty merge --abort' to cancel."
+            ),
         }
         println!();
+    } else if action == Some("rebase") {
+        // A blocked destination can stop replay between commits without
+        // creating MERGE_STATE. There is no conflicted commit to skip.
+        println!("Run 'rusty rebase --continue' to retry or 'rusty rebase --abort' to cancel.");
     }
 
     // Show detached HEAD notice if applicable.
