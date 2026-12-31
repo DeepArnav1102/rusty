@@ -17,6 +17,7 @@ target/
 # Publish the readmes, release policy, audit and implementation records.
 # Local working notes and generated reports stay private to each checkout.
 *.md
+!/installer/exe.md
 !README.md
 !/BENCHMARK.md
 !/RELEASE.md

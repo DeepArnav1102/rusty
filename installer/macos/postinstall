@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+dir=/usr/local/lib/rusty-vcs
+for tool in rusty rty kg; do
+  [ -x "$dir/$tool" ] && [ ! -L "$dir/$tool" ] || exit 1
+done
+mkdir -p /usr/local/bin
+touch "$dir/.installed"
+for tool in rusty rty kg; do
+  link=/usr/local/bin/$tool
+  [ -L "$link" ] || ln -s "$dir/$tool" "$link"
+done
