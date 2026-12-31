@@ -122,7 +122,8 @@ def windows(repo):
         def top(hwnd, _):
             handle = w.HWND(hwnd)
             gui.GetWindowTextW(handle, text, len(text))
-            if gui.IsWindowVisible(handle) and ("Rusty" in text.value or text.value in ("Exit Setup", "Setup")):
+            if gui.IsWindowVisible(handle) and ("Rusty" in text.value or text.value in (
+                    "Exit Setup", "Setup", "Folder Exists", "Confirm Folder Replace")):
                 gui.EnumChildWindows(handle, child, 0)
             return True
 
@@ -151,14 +152,15 @@ def windows(repo):
                     accepted = True
                     continue
             choices = ("Yes", "Cancel") if mode == "cancel" and (consent or accepted or "Yes" in buttons) else (
-                "Next", "Install", "Finish", "Yes")
+                "Yes", "Next", "Install", "Finish")
             for name in choices:
                 button = next((h for s, h in buttons.items() if s.rstrip(" >") == name), None)
                 if button and gui.IsWindowEnabled(button):
                     gui.PostMessageW(button, 0xF5, 0, 0)
                     break
         if proc.poll() is None:
-            proc.kill()
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False)
+            proc.wait(timeout=10)
             tail = log.read_text(errors="replace")[-600:] if log.exists() else ""
             raise RuntimeError(f"Wizard stalled {mode}: {last} {tail}")
         assert (mode == "cancel" and proc.returncode != 0) or (
@@ -191,7 +193,7 @@ def windows(repo):
 if __name__ == "__main__":
     try:
         assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             repo = Path(tmp) / "Example project"
             (windows if os.name == "nt" else mac)(repo)
             assert (repo / ".rusty").is_dir() and (repo / "demo.py").exists()
