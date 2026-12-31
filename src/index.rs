@@ -95,6 +95,7 @@ impl Index {
         Ok(index)
     }
 
+    #[cfg(any(test, feature = "knowledge-graph"))]
     pub fn save(&self, repo_path: &Path) -> Result<()> {
         self.validate()?;
         crate::state::index::save_index_atomic(self, repo_path)

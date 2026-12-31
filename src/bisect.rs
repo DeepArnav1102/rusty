@@ -17,11 +17,10 @@ use std::{
 #[derive(Debug, clap::Subcommand)]
 pub enum Action {
     /// Search first-parent history from BAD back to GOOD
-    Start {
-        bad: String,
-        good: String,
-    },
+    Start { bad: String, good: String },
+    /// Mark the current commit as working
     Good,
+    /// Mark the current commit as broken
     Bad,
     /// Leave this commit unclassified
     Skip,
@@ -33,9 +32,7 @@ pub enum Action {
     /// Print replayable JSON
     Log,
     /// Replay a saved JSON log without executing commands
-    Replay {
-        file: PathBuf,
-    },
+    Replay { file: PathBuf },
     /// Return to the original branch
     Reset,
 }

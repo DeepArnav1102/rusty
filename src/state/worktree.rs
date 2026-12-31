@@ -60,14 +60,14 @@ pub fn ensure_clean_working_tree(
 
         if !file_path.exists() {
             anyhow::bail!(
-                "Cannot proceed: local changes would be lost (deleted '{}')",
+                "Cannot {command}: local changes would be lost (deleted '{}')",
                 path
             );
         }
 
         if !file_path.is_file() || !entry.matches_disk(&file_path)? {
             bail!(
-                "Cannot proceed: local changes would be overwritten in '{}'",
+                "Cannot {command}: local changes would be overwritten in '{}'",
                 path
             );
         }
