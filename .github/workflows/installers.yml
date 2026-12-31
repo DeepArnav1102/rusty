@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [testing]
-    tags: ['v*']
+    tags: ['v*', '[0-9]+.[0-9]+.[0-9]+']
 permissions:
   contents: read
 jobs:
@@ -50,3 +50,46 @@ jobs:
           name: rusty-${{ matrix.os }}
           path: target/setup/out/*
           if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a stable version from master
+        run: |
+          set -eu
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          [[ "$GITHUB_REF_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "${GITHUB_REF_NAME#v}" == "$version" ]]
+          git merge-base --is-ancestor HEAD origin/master
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rusty-*
+          merge-multiple: true
+          path: release
+      - name: Verify installers and publish GitHub Release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          assets=()
+          for file in "Rusty-Setup-$version-x64.exe" "Rusty-Setup-$version-amd64.deb" \
+                      "Rusty-$version-arm64.pkg" "Rusty-$version-x86_64.pkg" \
+                      "Uninstall-Rusty-$version-arm64.pkg" "Uninstall-Rusty-$version-x86_64.pkg"; do
+            test -s "$file"
+            tr -d '\r' < "$file.sha256" | sha256sum --check --strict
+            assets+=("$file" "$file.sha256")
+          done
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Rusty $GITHUB_REF_NAME" \
+            --generate-notes --notes "These installers are unsigned. Use requires prior written permission under the repository LICENSE."
