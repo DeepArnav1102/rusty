@@ -200,6 +200,33 @@ pub fn safe_join(repo_root: &Path, rel: &str) -> Result<PathBuf> {
     Ok(joined)
 }
 
+/// Canonicalize the deepest existing ancestor and re-append any missing tail,
+/// so paths that do not exist yet still resolve relative to the repository.
+pub fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
+    if path.exists() {
+        return Ok(path.canonicalize()?);
+    }
+
+    let mut tail = Vec::new();
+    let mut current = path;
+    loop {
+        if let Some(name) = current.file_name() {
+            tail.push(name.to_os_string());
+        }
+        match current.parent() {
+            Some(parent) if parent.exists() => {
+                let mut resolved = parent.canonicalize()?;
+                for part in tail.iter().rev() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
+            }
+            Some(parent) => current = parent,
+            None => return Ok(path.to_path_buf()),
+        }
+    }
+}
+
 // ============================================================================
 // TESTS
 // ============================================================================
@@ -348,5 +375,17 @@ mod tests {
             assert!(safe_join(&root, "evil/pwned.txt").is_err());
             assert!(safe_join(&root, "normalfile.txt").is_ok());
         }
+    }
+
+    #[test]
+    fn canonicalize_best_effort_resolves_missing_tails() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let existing = dir.path().join("existing");
+        fs::create_dir_all(&existing).unwrap();
+        let expected = fs::canonicalize(&existing)
+            .unwrap()
+            .join("missing/file.txt");
+        let actual = canonicalize_best_effort(&existing.join("missing/file.txt")).unwrap();
+        assert_eq!(actual, expected);
     }
 }

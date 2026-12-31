@@ -370,3 +370,34 @@ fn terminal_confirmations_and_redirected_results_use_separate_streams() {
         assert_eq!(json(&yes)["dry_run"], false);
     }
 }
+
+#[test]
+fn non_interactive_commit_login_and_ff_merge_preview_stay_safe() {
+    let r = history();
+    r.run(&["switch", "topic"]);
+    let before = snapshot(&r);
+
+    let ff = run(
+        &mut cli(&r),
+        &["merge", "--dry-run", "main"],
+        Stdio::null(),
+        None,
+        0,
+    );
+    let ff_out = String::from_utf8_lossy(&ff.stdout);
+    assert!(!ff_out.contains("Fast-forwarding..."), "{ff_out}");
+    assert_eq!(snapshot(&r), before);
+
+    for args in [
+        &["commit"][..],
+        &["login"],
+        &["login", "--email", "a@example.com", "--token-stdin"],
+        &["rebase", "--abort", "--json"],
+        &["rebase", "--continue", "--json"],
+    ] {
+        let out = run(&mut cli(&r), args, Stdio::null(), None, 1);
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        assert!(!out.stderr.is_empty(), "{args:?}: {out:?}");
+        assert_eq!(snapshot(&r), before, "{args:?}");
+    }
+}

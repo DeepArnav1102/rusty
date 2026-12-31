@@ -1066,7 +1066,7 @@ fn resolve_repo_rel_path(repo_root: &Path, base_dir: &Path, raw: &str) -> Result
     };
 
     let normalized = lexical_normalize(&abs);
-    let resolved = canonicalize_deepest_existing(&normalized)?;
+    let resolved = crate::path_check::canonicalize_best_effort(&normalized)?;
 
     let relative = resolved
         .strip_prefix(repo_root)
@@ -1113,31 +1113,6 @@ fn lexical_normalize(path: &Path) -> PathBuf {
         }
     }
     stack.iter().collect()
-}
-
-fn canonicalize_deepest_existing(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return Ok(path.canonicalize()?);
-    }
-
-    let mut tail = Vec::new();
-    let mut current = path;
-    loop {
-        if let Some(name) = current.file_name() {
-            tail.push(name.to_os_string());
-        }
-        match current.parent() {
-            Some(parent) if parent.exists() => {
-                let mut resolved = parent.canonicalize()?;
-                for part in tail.iter().rev() {
-                    resolved.push(part);
-                }
-                return Ok(resolved);
-            }
-            Some(parent) => current = parent,
-            None => return Ok(path.to_path_buf()),
-        }
-    }
 }
 
 fn validate_rev_expression(rev: &str) -> Result<()> {

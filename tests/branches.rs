@@ -261,6 +261,58 @@ fn ambiguous_revisions_warn_once_and_leave_stdout_machine_readable() {
     assert!(remote.status.success());
     assert_eq!(remote.stdout, format!("{current}\n").as_bytes());
     assert!(String::from_utf8_lossy(&remote.stderr).contains("using refs/remotes/origin/main"));
+
+    let prefix = &base[..7];
+    repo.run(&["branch", prefix, "main"]);
+    let short = repo.command(&["rev-parse", "--short", &base]);
+    assert!(short.status.success() && short.stderr.is_empty());
+    assert!(String::from_utf8(short.stdout).unwrap().trim().len() > 7);
+    let collision = repo.command(&["rev-parse", prefix]);
+    assert!(collision.status.success());
+    assert_eq!(collision.stdout, format!("{current}\n").as_bytes());
+    assert!(
+        String::from_utf8_lossy(&collision.stderr)
+            .contains(&format!("also matches commit {prefix}"))
+    );
+}
+
+#[test]
+fn invalid_branch_names_are_rejected_consistently_without_publishing_refs() {
+    let repo = Repo::new();
+    repo.base();
+    let before = fs::read_dir(repo.root.join(".rusty/refs/heads"))
+        .unwrap()
+        .count();
+    for bad in [
+        "foo bar",
+        "bad..name",
+        "a~1",
+        "a^1",
+        "a.lock",
+        ".hidden",
+        "trailing.",
+        "-dash",
+        "@",
+        "HEAD",
+        "refs/heads/dup",
+        "a//b",
+    ] {
+        for args in [
+            vec!["branch", bad],
+            vec!["branch", "-m", "topic", bad],
+            vec!["switch", "-c", bad],
+            vec!["checkout", "-b", bad],
+            vec!["switch", "--orphan", bad],
+        ] {
+            let out = repo.command(&args);
+            assert!(!out.status.success(), "{args:?} unexpectedly succeeded");
+        }
+    }
+    let after = fs::read_dir(repo.root.join(".rusty/refs/heads"))
+        .unwrap()
+        .count();
+    assert_eq!(before, after);
+    assert!(repo.root.join(".rusty/refs/heads/topic").is_file());
 }
 
 #[test]
@@ -405,12 +457,17 @@ fn path_checkout_refuses_untracked_collisions_and_invalid_batches() {
     let before = snapshot(&repo);
     repo.refuse(
         &["checkout", "topic", "--", "file", "extra"],
-        "Would overwrite",
+        "Cannot checkout: untracked path 'extra' would be overwritten",
+    );
+    repo.refuse(
+        &["restore", "--source", "topic", "--", "file", "extra"],
+        "Cannot restore: untracked path 'extra' would be overwritten",
     );
     repo.refuse(&["checkout", "--", "file", "missing"], "Path not tracked");
     assert!(!repo.command(&["checkout", "--", ""]).status.success());
     assert_eq!(snapshot(&repo), before);
     assert_eq!(repo.read("extra"), b"private");
+    assert_eq!(repo.read("file"), b"local");
 }
 
 #[test]

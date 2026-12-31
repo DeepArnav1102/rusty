@@ -59,16 +59,12 @@ pub fn remove(repo: &Repository, args: RmArgs) -> Result<()> {
     }
     let merge = MergeState::load(p)?;
     if !args.dry_run {
-        if args.cached && merge.is_none() {
-            index.save(p)?;
-        } else {
-            if let Some(mut state) = merge {
-                state.conflicts.retain(|c| !selected.contains(&c.path));
-                tx.json("MERGE_STATE", &state)?;
-            }
-            tx.index(&index)?;
-            tx.commit()?;
+        if let Some(mut state) = merge {
+            state.conflicts.retain(|c| !selected.contains(&c.path));
+            tx.json("MERGE_STATE", &state)?;
         }
+        tx.index(&index)?;
+        tx.commit()?;
     }
     for path in selected {
         let action = if args.dry_run { "Would remove" } else { "rm" };

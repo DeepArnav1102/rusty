@@ -139,3 +139,82 @@ fn conflicting_pick_preserves_branch_index_and_files() {
     assert_eq!(repo.read(".rusty/index"), index);
     assert_eq!(repo.read("file"), b"theirs\n");
 }
+
+#[test]
+fn help_and_aliases_work_outside_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_help = |bin: &str, args: &[&str]| {
+        let out = Command::new(bin)
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{bin} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let rusty_help = run_help(RUSTY, &["--help"]);
+    let rty_help = run_help(RTY, &["--help"]);
+    assert_eq!(
+        rusty_help.replace("Usage: rusty", "Usage: BIN"),
+        rty_help.replace("Usage: rty", "Usage: BIN")
+    );
+    for cmd in [
+        "init",
+        "status",
+        "add",
+        "commit",
+        "log",
+        "diff",
+        "show",
+        "blame",
+        "grep",
+        "branch",
+        "switch",
+        "checkout",
+        "merge",
+        "rebase",
+        "cherry-pick",
+        "revert",
+        "tag",
+        "stash",
+        "bisect",
+        "reflog",
+        "rev-parse",
+        "reset",
+        "recover",
+        "fsck",
+        "gc",
+        "prune",
+        "remote",
+        "fetch",
+        "push",
+        "pull",
+        "clone",
+        "login",
+        "logout",
+        "whoami",
+        "graph",
+    ] {
+        assert!(rusty_help.contains(cmd), "missing {cmd} in --help");
+    }
+
+    for sub in [
+        &["remote", "--help"][..],
+        &["bisect", "--help"],
+        &["reflog", "--help"],
+        &["stash", "--help"],
+        &["recover", "--help"],
+        &["graph", "--help"],
+        &["remote", "rm", "--help"],
+        &["rebase", "--help"],
+        &["reset", "--help"],
+    ] {
+        let out = run_help(RUSTY, sub);
+        assert!(out.contains("Usage:"), "{sub:?}: {out}");
+    }
+}

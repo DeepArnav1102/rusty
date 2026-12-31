@@ -140,7 +140,11 @@ fn apply(repo: &Repository, args: RestoreArgs, overlay: bool) -> Result<()> {
         if disk {
             let file = safe_join(&repo.root, &path)?;
             if !index.contains(&path) {
-                ensure!(!file.try_exists()?, "Would overwrite {path}");
+                let command = if overlay { "checkout" } else { "restore" };
+                ensure!(
+                    !file.try_exists()?,
+                    "Cannot {command}: untracked path '{path}' would be overwritten"
+                );
                 tx.expect_file(&path, None);
             }
             tx.file(&path, blob);
