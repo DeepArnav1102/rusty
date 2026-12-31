@@ -1,11 +1,13 @@
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 
-use crate::commit::{Commit, get_commit};
-use crate::repository::get_head_commit;
-use crate::tree::load_tree_files;
+use crate::cli::LogArgs;
+use crate::commit::{Commit, CommitMetadata, get_commit, get_commit_details};
+use crate::repository::{get_head_commit, resolve};
+use crate::tree::load_tree_entries;
 
 const DEFAULT_MAX_LOG_COMMITS: usize = 5;
 const MAX_DIFF_LINES_PER_FILE: usize = 40;
@@ -34,7 +36,10 @@ pub struct FileChange {
     pub new_hash: Option<String>,
 }
 
-pub fn show_log(repo_path: &Path) -> Result<()> {
+pub fn show_log(repo_path: &Path, args: LogArgs) -> Result<()> {
+    if args != LogArgs::default() {
+        return show_history(repo_path, &args);
+    }
     let start_hash = match get_head_commit(repo_path)? {
         Some(hash) => hash,
         None => {
@@ -60,8 +65,8 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
         println!("... (showing top {} commits)", DEFAULT_MAX_LOG_COMMITS);
     }
 
-    // Skip interactive prompt when stdin is not a terminal (e.g. piped/scripts).
-    if !io::stdin().is_terminal() {
+    // Redirected logs must finish without waiting for a terminal search.
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Ok(());
     }
 
@@ -122,8 +127,307 @@ pub fn show_log(repo_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Serialize)]
+struct LogJsonEntry {
+    hash: String,
+    short_hash: String,
+    tree: String,
+    parents: Vec<String>,
+    author: Option<String>,
+    timestamp: Option<u64>,
+    subject: String,
+    message: String,
+}
+
+fn parse_date_filter(value: &str, now: u64) -> Result<u64> {
+    let input = value.trim();
+    if input.is_empty() {
+        bail!("Date filter cannot be empty");
+    }
+    if input.eq_ignore_ascii_case("now") {
+        return Ok(now);
+    }
+    if input.eq_ignore_ascii_case("yesterday") {
+        return Ok(now.saturating_sub(86_400));
+    }
+    if let Ok(epoch) = input.parse::<u64>() {
+        return Ok(epoch);
+    }
+
+    // Relative forms such as "2 days ago", "3.hours.ago" or "1 week ago".
+    let lower = input.to_ascii_lowercase();
+    if let Some(relative) = lower.strip_suffix("ago") {
+        let relative = relative.trim().replace('.', " ");
+        let mut parts = relative.split_whitespace();
+        if let (Some(count), Some(unit), None) = (parts.next(), parts.next(), parts.next())
+            && let Ok(count) = count.parse::<u64>()
+        {
+            let unit_seconds = match unit.trim_end_matches('s') {
+                "second" | "sec" => 1,
+                "minute" | "min" => 60,
+                "hour" | "hr" => 3_600,
+                "day" => 86_400,
+                "week" => 604_800,
+                "month" => 2_592_000,
+                "year" => 31_536_000,
+                _ => bail!("Unknown date unit '{unit}'"),
+            };
+            let seconds = count
+                .checked_mul(unit_seconds)
+                .context("Date filter overflow")?;
+            return Ok(now.saturating_sub(seconds));
+        }
+        bail!("Invalid relative date '{value}'; expected e.g. '2 days ago'");
+    }
+
+    // Fixed date/time forms in UTC:
+    //   YYYY-MM-DD
+    //   YYYY-MM-DDTHH:MM:SSZ / YYYY-MM-DD HH:MM:SS
+    //   optional fractional seconds and numeric timezone offset
+    let (date, rest) = if input.len() == 10 {
+        (input, "00:00:00")
+    } else if let Some((date, time)) = input.split_once('T').or_else(|| input.split_once(' ')) {
+        (date, time)
+    } else {
+        bail!("Invalid date '{value}'; expected YYYY-MM-DD, RFC3339, Unix seconds or 'N days ago'");
+    };
+    let date_parts: Vec<&str> = date.split('-').collect();
+    if date_parts.len() != 3
+        || date_parts[0].len() != 4
+        || date_parts[1].len() != 2
+        || date_parts[2].len() != 2
+    {
+        bail!("Invalid date '{value}'; expected YYYY-MM-DD");
+    }
+    let year: i64 = date_parts[0].parse().context("Invalid year")?;
+    let month: u32 = date_parts[1].parse().context("Invalid month")?;
+    let day: u32 = date_parts[2].parse().context("Invalid day")?;
+    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+        bail!("Invalid calendar date '{value}'");
+    }
+
+    let (time_part, offset_seconds) = if let Some(time) =
+        rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z'))
+    {
+        (time, 0i64)
+    } else if let Some((time, sign_pos)) = rest.rfind(['+', '-']).map(|pos| (&rest[..pos], pos)) {
+        let (sign, offset) = rest.split_at(sign_pos);
+        let sign = if sign == "-" { -1i64 } else { 1i64 };
+        let (oh, om) = offset[1..]
+            .split_once(':')
+            .context("Invalid timezone offset")?;
+        if oh.len() != 2 || om.len() != 2 {
+            bail!("Invalid timezone offset in '{value}'");
+        }
+        let offset = sign
+            * (i64::from(oh.parse::<u32>().context("Invalid timezone offset")?) * 3_600
+                + i64::from(om.parse::<u32>().context("Invalid timezone offset")?) * 60);
+        (time, offset)
+    } else {
+        (rest, 0)
+    };
+    let time_part = time_part.split('.').next().unwrap_or(time_part);
+    let time_parts: Vec<&str> = time_part.split(':').collect();
+    if time_parts.len() != 3 || time_parts.iter().any(|part| part.len() != 2) {
+        bail!("Invalid time in '{value}'; expected HH:MM:SS");
+    }
+    let hour: u32 = time_parts[0].parse().context("Invalid hour")?;
+    let minute: u32 = time_parts[1].parse().context("Invalid minute")?;
+    let second: u32 = time_parts[2].parse().context("Invalid second")?;
+    if hour > 23 || minute > 59 || second > 59 {
+        bail!("Invalid time in '{value}'");
+    }
+    let days = days_from_civil(year, month, day);
+    let seconds = days
+        .checked_mul(86_400)
+        .and_then(|s| {
+            s.checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))
+        })
+        .and_then(|s| s.checked_sub(offset_seconds))
+        .context("Date filter out of range")?;
+    u64::try_from(seconds).context("Date filter is before the Unix epoch")
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's civil calendar algorithm).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = year - i64::from(month <= 2);
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn show_history(p: &Path, args: &LogArgs) -> Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let since = args
+        .since
+        .as_deref()
+        .map(|value| parse_date_filter(value, now))
+        .transpose()?;
+    let until = args
+        .until
+        .as_deref()
+        .map(|value| parse_date_filter(value, now))
+        .transpose()?;
+    if let (Some(since), Some(until)) = (since, until)
+        && since > until
+    {
+        bail!("--since must not be later than --until");
+    }
+    let mut excluded = HashSet::new();
+    let mut tips = VecDeque::new();
+    if let Some(rev) = &args.revision {
+        let tip = if let Some((left, right)) = rev.split_once("..") {
+            anyhow::ensure!(
+                rev != ".." && !rev.contains("...") && !right.contains(".."),
+                "Expected a two-dot range A..B"
+            );
+            let base = resolve(p, if left.is_empty() { "HEAD" } else { left })?;
+            let tip = resolve(p, if right.is_empty() { "HEAD" } else { right })?;
+            excluded = crate::merge::collect_ancestors(p, &base)?;
+            tip
+        } else {
+            resolve(p, rev)?
+        };
+        tips.push_back(tip);
+    } else {
+        tips.extend(get_head_commit(p)?);
+        if args.all {
+            tips.extend(crate::state::roots::history_tips(
+                &crate::state::Repository::from_path(p)?,
+            )?);
+        }
+    }
+    let author = args.author.as_ref().map(|s| s.to_lowercase());
+    let grep = args.grep.as_ref().map(|s| s.to_lowercase());
+    let repo = crate::state::Repository::from_path(p)?;
+    let paths = args
+        .paths
+        .iter()
+        .map(|raw| {
+            anyhow::ensure!(!raw.is_empty(), "Empty pathspec");
+            crate::repository::relative_path(&repo, raw)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (entries, _) = walk(p, tips, excluded, args.max_count, |commit, meta| {
+        if author.as_ref().is_some_and(|needle| {
+            !meta
+                .author
+                .as_ref()
+                .is_some_and(|s| s.to_lowercase().contains(needle))
+        }) || grep
+            .as_ref()
+            .is_some_and(|needle| !commit.message.to_lowercase().contains(needle))
+        {
+            return Ok(false);
+        }
+        if since.is_some() || until.is_some() {
+            let Some(timestamp) = meta.timestamp else {
+                return Ok(false);
+            };
+            if since.is_some_and(|bound| timestamp < bound)
+                || until.is_some_and(|bound| timestamp > bound)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(paths.is_empty()
+            || get_commit_changes(p, commit)?.iter().any(|change| {
+                paths
+                    .iter()
+                    .any(|path| Path::new(&change.path).starts_with(path))
+            }))
+    })?;
+    if args.json {
+        // Re-walk so JSON entries keep author metadata without changing the
+        // public LogEntry shape used by the interactive preview.
+        let json_entries = collect_json_entries(p, &entries)?;
+        println!("{}", serde_json::to_string_pretty(&json_entries)?);
+        return Ok(());
+    }
+    for entry in &entries {
+        if args.graph {
+            let id = if args.oneline {
+                &entry.hash[..12]
+            } else {
+                &entry.hash
+            };
+            print!("* {id}");
+            if !entry.commit.parents.is_empty() {
+                let parents = entry
+                    .commit
+                    .parents
+                    .iter()
+                    .map(|id| &id[..12])
+                    .collect::<Vec<_>>();
+                print!(" -> {}", parents.join(", "));
+            }
+        } else if args.oneline {
+            print!("{}", &entry.hash[..12]);
+        } else {
+            print_entry(p, entry);
+            println!();
+            continue;
+        }
+        if args.oneline {
+            println!(
+                "  {}",
+                entry.commit.message.lines().next().unwrap_or_default()
+            );
+        } else {
+            println!();
+            print_details(p, entry);
+            println!();
+        }
+    }
+    Ok(())
+}
+
+fn collect_json_entries(p: &Path, entries: &[LogEntry]) -> Result<Vec<LogJsonEntry>> {
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (_, meta) = get_commit_details(p, &entry.hash)?;
+        out.push(LogJsonEntry {
+            hash: entry.hash.clone(),
+            short_hash: entry.hash[..entry.hash.len().min(12)].to_string(),
+            tree: entry.commit.tree.clone(),
+            parents: entry.commit.parents.clone(),
+            author: meta.author,
+            timestamp: meta.timestamp,
+            subject: entry
+                .commit
+                .message
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+            message: entry.commit.message.clone(),
+        });
+    }
+    Ok(out)
+}
+
 fn print_entry(repo_path: &Path, entry: &LogEntry) {
     println!("commit {}", entry.hash);
+    print_details(repo_path, entry);
+}
+
+fn print_details(repo_path: &Path, entry: &LogEntry) {
     println!("       {}", entry.commit.message);
 
     if entry.commit.parents.len() > 1 {
@@ -148,42 +452,42 @@ fn print_entries(repo_path: &Path, entries: &[LogEntry]) {
 /// Computes the file-level changes introduced by `commit` compared to its first parent
 /// (or an empty tree if it is the initial commit).
 pub fn get_commit_changes(repo_path: &Path, commit: &Commit) -> Result<Vec<FileChange>> {
-    let current_files = load_tree_files(repo_path, &commit.tree)?;
+    let current_files = load_tree_entries(repo_path, &commit.tree)?;
 
-    let parent_files: BTreeMap<String, String> = match commit.parents.first() {
+    let parent_files = match commit.parents.first() {
         Some(parent_hash) => {
             let parent_commit = get_commit(repo_path, parent_hash)?;
-            load_tree_files(repo_path, &parent_commit.tree)?
+            load_tree_entries(repo_path, &parent_commit.tree)?
         }
         None => BTreeMap::new(),
     };
 
     let mut changes = Vec::new();
 
-    for (path, new_hash) in &current_files {
+    for (path, new) in &current_files {
         match parent_files.get(path) {
             None => changes.push(FileChange {
                 path: path.clone(),
                 kind: FileChangeKind::Added,
                 old_hash: None,
-                new_hash: Some(new_hash.clone()),
+                new_hash: Some(new.blob_hash.clone()),
             }),
-            Some(old_hash) if old_hash != new_hash => changes.push(FileChange {
+            Some(old) if old != new => changes.push(FileChange {
                 path: path.clone(),
                 kind: FileChangeKind::Modified,
-                old_hash: Some(old_hash.clone()),
-                new_hash: Some(new_hash.clone()),
+                old_hash: Some(old.blob_hash.clone()),
+                new_hash: Some(new.blob_hash.clone()),
             }),
             _ => {}
         }
     }
 
-    for (path, old_hash) in &parent_files {
+    for (path, old) in &parent_files {
         if !current_files.contains_key(path) {
             changes.push(FileChange {
                 path: path.clone(),
                 kind: FileChangeKind::Deleted,
-                old_hash: Some(old_hash.clone()),
+                old_hash: Some(old.blob_hash.clone()),
                 new_hash: None,
             });
         }
@@ -373,49 +677,53 @@ pub fn collect_matching_commits(
         .filter(|q| !q.is_empty())
         .map(str::to_lowercase);
 
-    let mut queue = VecDeque::new();
-    let mut visited = HashSet::new();
-    let mut results = Vec::new();
-    let mut has_more = false;
+    walk(
+        repo_path,
+        VecDeque::from([start_hash.to_string()]),
+        HashSet::new(),
+        limit,
+        |commit, _| {
+            Ok(needle
+                .as_ref()
+                .is_none_or(|q| commit.message.to_lowercase().contains(q)))
+        },
+    )
+}
 
-    queue.push_back(start_hash.to_string());
+fn walk(
+    repo_path: &Path,
+    mut queue: VecDeque<String>,
+    mut visited: HashSet<String>,
+    limit: Option<usize>,
+    matches: impl Fn(&Commit, &CommitMetadata) -> Result<bool>,
+) -> Result<(Vec<LogEntry>, bool)> {
+    let mut results = Vec::new();
 
     while let Some(current_hash) = queue.pop_front() {
-        if let Some(max) = limit {
-            if results.len() >= max {
-                has_more = true;
-                break;
-            }
-        }
-
         // Prevent visiting the same commit multiple times.
         if !visited.insert(current_hash.clone()) {
             continue;
         }
-
-        let commit = get_commit(repo_path, &current_hash)?;
-
-        let matches = match &needle {
-            Some(q) => commit.message.to_lowercase().contains(q),
-            None => true,
-        };
-
-        if matches {
+        if limit == Some(results.len()) {
+            return Ok((results, true));
+        }
+        let (commit, meta) = get_commit_details(repo_path, &current_hash)?;
+        queue.extend(
+            commit
+                .parents
+                .iter()
+                .filter(|id| !visited.contains(*id))
+                .cloned(),
+        );
+        if matches(&commit, &meta)? {
             results.push(LogEntry {
                 hash: current_hash,
-                commit: commit.clone(),
+                commit,
             });
-        }
-
-        // Always enqueue parents so older matching commits are still found.
-        for parent_hash in &commit.parents {
-            if !visited.contains(parent_hash) {
-                queue.push_back(parent_hash.clone());
-            }
         }
     }
 
-    Ok((results, has_more))
+    Ok((results, false))
 }
 
 #[cfg(test)]
@@ -513,16 +821,19 @@ mod tests {
         let tree1 = Tree {
             entries: vec![
                 TreeEntry {
+                    executable: false,
                     name: "keep.txt".to_string(),
                     object_hash: "a".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "modify.txt".to_string(),
                     object_hash: "b".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "delete.txt".to_string(),
                     object_hash: "c".repeat(64),
                     object_type: "blob".to_string(),
@@ -532,16 +843,19 @@ mod tests {
         let tree2 = Tree {
             entries: vec![
                 TreeEntry {
+                    executable: false,
                     name: "keep.txt".to_string(),
                     object_hash: "a".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "modify.txt".to_string(),
                     object_hash: "d".repeat(64),
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "add.txt".to_string(),
                     object_hash: "e".repeat(64),
                     object_type: "blob".to_string(),
@@ -591,6 +905,7 @@ mod tests {
 
         let tree1 = Tree {
             entries: vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: b1,
                 object_type: "blob".to_string(),
@@ -598,6 +913,7 @@ mod tests {
         };
         let tree2 = Tree {
             entries: vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: b2,
                 object_type: "blob".to_string(),

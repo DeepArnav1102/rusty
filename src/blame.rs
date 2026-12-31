@@ -25,6 +25,9 @@ pub struct BlameOptions {
     pub short: bool,
     pub show_message: bool,
     pub working_tree: bool,
+    pub ignore_whitespace: bool,
+    pub find_copies: bool,
+    pub incremental: bool,
     pub json: bool,
 }
 
@@ -72,7 +75,11 @@ pub fn run_blame(repo_path: &Path, options: &BlameOptions) -> Result<()> {
     let chosen_file = match &options.file {
         Some(file) => file.clone(),
         None => {
-            if !io::stdin().is_terminal() {
+            if options.json
+                || options.incremental
+                || !io::stdin().is_terminal()
+                || !io::stdout().is_terminal()
+            {
                 bail!("Missing <FILE>. Usage: rusty blame <FILE> [REV]");
             }
             match prompt_for_file(repo_path, &options.rev)? {
@@ -96,6 +103,13 @@ pub fn run_blame(repo_path: &Path, options: &BlameOptions) -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&lines).context("Failed to serialize blame JSON")?
         );
+        return Ok(());
+    }
+
+    if effective_options.incremental {
+        if !lines.is_empty() {
+            print!("{}", render_blame_incremental(&lines, &rel_path));
+        }
         return Ok(());
     }
 
@@ -284,7 +298,7 @@ fn collect_file_commit_changes(
 }
 
 fn compute_file_diff_lines(old_lines: &[String], new_lines: &[String]) -> Vec<String> {
-    let matches = align_lines(old_lines, new_lines);
+    let matches = align_lines(old_lines, new_lines, false);
     let mut out = Vec::new();
     let (mut old_idx, mut new_idx) = (0usize, 0usize);
 
@@ -381,7 +395,7 @@ pub fn compute_blame(
 
         if let Some(head_blob) = head_tree_files.get(rel_path) {
             let head_lines = load_blob_lines(repo_path, rel_path, head_blob, &mut blob_cache)?;
-            let matches = align_lines(&head_lines, &disk_text);
+            let matches = align_lines(&head_lines, &disk_text, options.ignore_whitespace);
             head_mapping = vec![None; head_lines.len()];
             let mut matched_wt = vec![false; total];
             for (h_idx, wt_idx) in matches {
@@ -441,7 +455,7 @@ pub fn compute_blame(
             rel_path,
             &resolved.commit_id,
             initial_mapping,
-            options.first_parent,
+            options,
             &mut initial_owners,
             &mut tree_cache,
             &mut blob_cache,
@@ -484,7 +498,7 @@ fn attribute_lines(
     rel_path: &str,
     start_commit_id: &str,
     start_mapping: Vec<Option<usize>>,
-    first_parent_only: bool,
+    options: &BlameOptions,
     owners: &mut [Option<BlameOwner>],
     tree_cache: &mut HashMap<String, BTreeMap<String, String>>,
     blob_cache: &mut HashMap<String, Arc<Vec<String>>>,
@@ -492,23 +506,26 @@ fn attribute_lines(
 ) -> Result<()> {
     let mut queue = VecDeque::new();
     let mut queued_set = HashSet::new();
-    let mut pending_mappings: HashMap<String, Vec<Option<usize>>> = HashMap::new();
+    let mut pending_mappings: HashMap<(String, String), Vec<Option<usize>>> = HashMap::new();
 
-    pending_mappings.insert(start_commit_id.to_string(), start_mapping);
-    queue.push_back(start_commit_id.to_string());
-    queued_set.insert(start_commit_id.to_string());
+    let start_key = (start_commit_id.to_string(), rel_path.to_string());
+    pending_mappings.insert(start_key.clone(), start_mapping);
+    queue.push_back(start_key.clone());
+    queued_set.insert(start_key);
 
     let mut steps = 0usize;
     let max_steps = 100_000usize;
 
-    while let Some(commit_id) = queue.pop_front() {
-        queued_set.remove(&commit_id);
+    while let Some(key) = queue.pop_front() {
+        queued_set.remove(&key);
         steps += 1;
         if steps > max_steps {
             bail!("Commit history traversal exceeded safety limit (possible cycle)");
         }
+        let (commit_id, cur_path) = key;
 
-        let Some(mut cur_mapping) = pending_mappings.remove(&commit_id) else {
+        let Some(mut cur_mapping) = pending_mappings.remove(&(commit_id.clone(), cur_path.clone()))
+        else {
             continue;
         };
 
@@ -526,11 +543,11 @@ fn attribute_lines(
 
         let (commit, meta) = load_commit_cached(repo_path, &commit_id, commit_cache)?;
         let cur_tree = load_tree_cached(repo_path, &commit.tree, tree_cache)?;
-        let Some(cur_blob_hash) = cur_tree.get(rel_path).cloned() else {
+        let Some(cur_blob_hash) = cur_tree.get(&cur_path).cloned() else {
             continue;
         };
 
-        let parents_to_check: Vec<String> = if first_parent_only {
+        let parents_to_check: Vec<String> = if options.first_parent {
             commit.parents.iter().take(1).cloned().collect()
         } else {
             commit.parents.clone()
@@ -553,13 +570,28 @@ fn attribute_lines(
 
             let (parent_commit, _) = load_commit_cached(repo_path, &parent_id, commit_cache)?;
             let parent_tree = load_tree_cached(repo_path, &parent_commit.tree, tree_cache)?;
-            let Some(parent_blob_hash) = parent_tree.get(rel_path).cloned() else {
+            let parent_source = if parent_tree.contains_key(&cur_path) {
+                Some((cur_path.clone(), parent_tree[&cur_path].clone()))
+            } else {
+                find_parent_source(
+                    repo_path,
+                    &cur_tree,
+                    &parent_tree,
+                    &cur_path,
+                    &cur_blob_hash,
+                    options.find_copies,
+                    options.ignore_whitespace,
+                    blob_cache,
+                )?
+            };
+            let Some((parent_path, parent_blob_hash)) = parent_source else {
                 continue;
             };
 
+            let parent_key = (parent_id.clone(), parent_path.clone());
             if parent_blob_hash == cur_blob_hash {
                 enqueue_mapping(
-                    &parent_id,
+                    parent_key,
                     remaining_mapping.clone(),
                     &mut pending_mappings,
                     &mut queue,
@@ -569,9 +601,10 @@ fn attribute_lines(
                 break;
             }
 
-            let cur_lines = load_blob_lines(repo_path, rel_path, &cur_blob_hash, blob_cache)?;
-            let parent_lines = load_blob_lines(repo_path, rel_path, &parent_blob_hash, blob_cache)?;
-            let matches = align_lines(&parent_lines, &cur_lines);
+            let cur_lines = load_blob_lines(repo_path, &cur_path, &cur_blob_hash, blob_cache)?;
+            let parent_lines =
+                load_blob_lines(repo_path, &parent_path, &parent_blob_hash, blob_cache)?;
+            let matches = align_lines(&parent_lines, &cur_lines, options.ignore_whitespace);
 
             let mut parent_mapping = vec![None; parent_lines.len()];
             let mut forwarded_any = false;
@@ -585,7 +618,7 @@ fn attribute_lines(
 
             if forwarded_any {
                 enqueue_mapping(
-                    &parent_id,
+                    parent_key,
                     parent_mapping,
                     &mut pending_mappings,
                     &mut queue,
@@ -602,25 +635,72 @@ fn attribute_lines(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn find_parent_source(
+    repo_path: &Path,
+    cur_tree: &BTreeMap<String, String>,
+    parent_tree: &BTreeMap<String, String>,
+    cur_path: &str,
+    cur_blob_hash: &str,
+    find_copies: bool,
+    ignore_whitespace: bool,
+    blob_cache: &mut HashMap<String, Arc<Vec<String>>>,
+) -> Result<Option<(String, String)>> {
+    let cur_lines = load_blob_lines(repo_path, cur_path, cur_blob_hash, blob_cache)?;
+    if cur_lines.is_empty() {
+        return Ok(None);
+    }
+    let candidates: Vec<(&String, &String)> = parent_tree
+        .iter()
+        .filter(|(path, _)| {
+            path.as_str() != cur_path && (find_copies || !cur_tree.contains_key(*path))
+        })
+        .collect();
+    // Exact content match is always the strongest rename/copy signal.
+    for (path, hash) in &candidates {
+        if *hash == cur_blob_hash {
+            return Ok(Some(((*path).clone(), (*hash).clone())));
+        }
+    }
+    let mut best: Option<(usize, String, String)> = None;
+    for (path, hash) in candidates {
+        let parent_lines = load_blob_lines(repo_path, path, hash, blob_cache)?;
+        if parent_lines.is_empty() {
+            continue;
+        }
+        let matches = align_lines(&parent_lines, &cur_lines, ignore_whitespace);
+        let total = parent_lines.len() + cur_lines.len();
+        let similarity = (matches.len() * 200).checked_div(total).unwrap_or(100);
+        if similarity >= 50
+            && best
+                .as_ref()
+                .is_none_or(|(score, _, _)| similarity > *score)
+        {
+            best = Some((similarity, (*path).clone(), (*hash).clone()));
+        }
+    }
+    Ok(best.map(|(_, path, hash)| (path, hash)))
+}
+
 fn enqueue_mapping(
-    parent_id: &str,
+    parent_key: (String, String),
     mapping: Vec<Option<usize>>,
-    pending_mappings: &mut HashMap<String, Vec<Option<usize>>>,
-    queue: &mut VecDeque<String>,
-    queued_set: &mut HashSet<String>,
+    pending_mappings: &mut HashMap<(String, String), Vec<Option<usize>>>,
+    queue: &mut VecDeque<(String, String)>,
+    queued_set: &mut HashSet<(String, String)>,
 ) {
-    if let Some(existing) = pending_mappings.get_mut(parent_id) {
+    if let Some(existing) = pending_mappings.get_mut(&parent_key) {
         for (dst, src) in existing.iter_mut().zip(mapping) {
             if dst.is_none() {
                 *dst = src;
             }
         }
     } else {
-        pending_mappings.insert(parent_id.to_string(), mapping);
+        pending_mappings.insert(parent_key.clone(), mapping);
     }
 
-    if queued_set.insert(parent_id.to_string()) {
-        queue.push_back(parent_id.to_string());
+    if queued_set.insert(parent_key.clone()) {
+        queue.push_back(parent_key);
     }
 }
 
@@ -708,19 +788,40 @@ fn decode_utf8_lines(rel_path: &str, bytes: &[u8]) -> Result<Vec<String>> {
 
 /// Align identical lines between `old_lines` and `new_lines` using prefix/suffix
 /// trimming plus LCS (or a linear-space greedy fallback for massive diffs).
-fn align_lines(old_lines: &[String], new_lines: &[String]) -> Vec<(usize, usize)> {
+fn align_lines(
+    old_lines: &[String],
+    new_lines: &[String],
+    ignore_whitespace: bool,
+) -> Vec<(usize, usize)> {
+    let old_norm = ignore_whitespace.then(|| {
+        old_lines
+            .iter()
+            .map(|line| strip_whitespace(line))
+            .collect::<Vec<_>>()
+    });
+    let new_norm = ignore_whitespace.then(|| {
+        new_lines
+            .iter()
+            .map(|line| strip_whitespace(line))
+            .collect::<Vec<_>>()
+    });
+    let equal = |old_idx: usize, new_idx: usize| match (&old_norm, &new_norm) {
+        (Some(old), Some(new)) => old[old_idx] == new[new_idx],
+        _ => old_lines[old_idx] == new_lines[new_idx],
+    };
+
     let old_len = old_lines.len();
     let new_len = new_lines.len();
 
     let mut prefix = 0usize;
-    while prefix < old_len && prefix < new_len && old_lines[prefix] == new_lines[prefix] {
+    while prefix < old_len && prefix < new_len && equal(prefix, prefix) {
         prefix += 1;
     }
 
     let mut suffix = 0usize;
     while prefix + suffix < old_len
         && prefix + suffix < new_len
-        && old_lines[old_len - 1 - suffix] == new_lines[new_len - 1 - suffix]
+        && equal(old_len - 1 - suffix, new_len - 1 - suffix)
     {
         suffix += 1;
     }
@@ -742,7 +843,7 @@ fn align_lines(old_lines: &[String], new_lines: &[String]) -> Vec<(usize, usize)
             let mut dp = vec![vec![0usize; m + 1]; n + 1];
             for i in (0..n).rev() {
                 for j in (0..m).rev() {
-                    dp[i][j] = if old_mid[i] == new_mid[j] {
+                    dp[i][j] = if equal(prefix + i, prefix + j) {
                         1 + dp[i + 1][j + 1]
                     } else {
                         dp[i + 1][j].max(dp[i][j + 1])
@@ -752,7 +853,7 @@ fn align_lines(old_lines: &[String], new_lines: &[String]) -> Vec<(usize, usize)
 
             let (mut i, mut j) = (0usize, 0usize);
             while i < n && j < m {
-                if old_mid[i] == new_mid[j] {
+                if equal(prefix + i, prefix + j) {
                     matches.push((prefix + i, prefix + j));
                     i += 1;
                     j += 1;
@@ -765,9 +866,10 @@ fn align_lines(old_lines: &[String], new_lines: &[String]) -> Vec<(usize, usize)
         } else {
             // Greedy monotonic fallback for very large files.
             let mut old_cursor = 0usize;
-            for (j, new_line) in new_mid.iter().enumerate() {
-                if let Some(rel_i) = old_mid[old_cursor..].iter().position(|l| l == new_line) {
-                    let i = old_cursor + rel_i;
+            for j in 0..new_mid.len() {
+                if let Some(i) =
+                    (old_cursor..old_mid.len()).find(|&old_idx| equal(prefix + old_idx, prefix + j))
+                {
                     matches.push((prefix + i, prefix + j));
                     old_cursor = i + 1;
                 }
@@ -780,6 +882,43 @@ fn align_lines(old_lines: &[String], new_lines: &[String]) -> Vec<(usize, usize)
     }
 
     matches
+}
+
+fn strip_whitespace(line: &str) -> String {
+    line.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+fn render_blame_incremental(lines: &[BlameLine], rel_path: &str) -> String {
+    let mut out = String::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let start = index;
+        let commit = &lines[index].commit;
+        while index < lines.len() && lines[index].commit == *commit {
+            index += 1;
+        }
+        let group = &lines[start..index];
+        let first = &group[0];
+        out.push_str(&format!(
+            "{} {} {} {}\n",
+            first.commit,
+            first.line_number,
+            first.line_number,
+            group.len()
+        ));
+        out.push_str(&format!("author {}\n", first.author));
+        out.push_str(&format!("author-time {}\n", first.timestamp.unwrap_or(0)));
+        out.push_str("author-tz +0000\n");
+        out.push_str(&format!("filename {}\n", rel_path));
+        out.push_str(&format!(
+            "summary {}\n",
+            first.message.lines().next().unwrap_or("")
+        ));
+        for line in group {
+            out.push_str(&format!("\t{}\n", line.content));
+        }
+    }
+    out
 }
 
 fn render_blame_text(lines: &[BlameLine], options: &BlameOptions) -> String {
@@ -1141,6 +1280,9 @@ mod tests {
             short: false,
             show_message: false,
             working_tree: false,
+            ignore_whitespace: false,
+            find_copies: false,
+            incremental: false,
             json: false,
         }
     }

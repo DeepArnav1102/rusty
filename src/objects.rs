@@ -4,6 +4,47 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 
+pub fn hash_input(file: Option<String>, kind: &str, hash_only: bool) -> Result<String> {
+    let bytes = if let Some(file) = file {
+        fs::read(file)?
+    } else {
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut data)?;
+        data
+    };
+    if hash_only {
+        return Ok(hash_bytes(&bytes));
+    }
+    let p = crate::find_repo_path()?;
+    let _guard = crate::repository::write_lock(&p)?;
+    match kind {
+        "tree" => {
+            let tree: crate::tree::Tree = serde_json::from_slice(&bytes)?;
+            let mut names = std::collections::HashSet::new();
+            for e in tree.entries {
+                crate::path_check::validate_component(&e.name)?;
+                crate::path_check::validate_worktree_path(&e.name)?;
+                ensure!(
+                    names.insert(e.name) && matches!(e.object_type.as_str(), "tree" | "blob"),
+                    "Invalid tree entry"
+                );
+                verify(&p, &format!("{}s", e.object_type), &e.object_hash)?;
+            }
+        }
+        "commit" => {
+            let (c, _) = crate::commit::parse_commit(&bytes, &hash_bytes(&bytes))?;
+            ensure!(!c.message.trim().is_empty(), "Invalid commit message");
+            verify(&p, "trees", &c.tree)?;
+            for id in c.parents {
+                verify(&p, "commits", &id)?;
+            }
+        }
+        "blob" => {}
+        _ => anyhow::bail!("Invalid object type"),
+    }
+    publish(&p, &format!("{kind}s"), &bytes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ObjectType {

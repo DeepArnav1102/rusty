@@ -1,76 +1,161 @@
-use anyhow::{Context, Result};
-use std::fs;
-use std::path::Path;
+use anyhow::{Context, Result, ensure};
+use std::{collections::HashSet, path::Path};
 
-use crate::fetch::fetch_locked;
-use crate::merge;
+use crate::{
+    auth, branch::Navigation, fetch, merge, rebase, remote, repository, state::Repository,
+};
 
-pub fn pull(repo_path: &Path) -> Result<()> {
-    let lock = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
-    // ── Block pull during active merge ─────────────────────────────────
-    if merge::is_merge_in_progress(repo_path) {
-        anyhow::bail!(
-            "Merge in progress. Commit the merge or abort it first \
-             (rusty merge --abort)."
-        );
+#[derive(Debug, Default, clap::Args)]
+#[group(id = "PullOptions")]
+pub struct Options {
+    /// Use a named remote instead of the configured upstream
+    remote: Option<String>,
+    /// Remote branch (defaults to the current local branch name)
+    #[arg(requires = "remote")]
+    branch: Option<String>,
+    /// Replay local commits onto the fetched branch
+    #[arg(long,conflicts_with_all=["ff_only","no_ff","strategy","squash","semantic_check","allow_missing_graph"])]
+    rebase: bool,
+    /// Save staged and working edits during integration and restore on completion
+    #[arg(long, conflicts_with = "squash")]
+    autostash: bool,
+    #[command(flatten)]
+    merge: merge::Options,
+    /// Proceed if a strict semantic check cannot use the graph
+    #[arg(short = 'm', long)]
+    allow_missing_graph: bool,
+    /// Override the knowledge-graph merge pre-check policy
+    #[arg(short = 's', long, value_enum)]
+    pub semantic_check: Option<crate::codegraph::SemanticCheck>,
+}
+
+pub fn pull(p: &Path) -> Result<()> {
+    run(p, Options::default())
+}
+
+pub fn run(p: &Path, args: Options) -> Result<()> {
+    let lock = repository::write_lock(p)?;
+    let repo = Repository::from_path(p)?;
+    let local = repo
+        .current_symbolic_ref()?
+        .context("Cannot pull while HEAD is detached")?;
+    let head = repo
+        .head_commit()?
+        .context("Current branch has no commits")?;
+    let source = if let Some(name) = &args.remote {
+        remote::validate_name(name)?;
+        let branch = args
+            .branch
+            .as_deref()
+            .unwrap_or(&local["refs/heads/".len()..]);
+        repository::check_ref_name(branch)?;
+        format!("refs/remotes/{name}/{branch}")
+    } else {
+        Navigation::load(p)?
+            .pull_target(&local)?
+            .context("No upstream configured")?
+    };
+    println!("Pulling '{}'...", crate::branch::short_upstream(&source));
+    let mut target = source.as_str();
+    let advertised;
+    if let Some(remote_ref) = source.strip_prefix("refs/remotes/") {
+        let (name, branch) = remote_ref
+            .split_once('/')
+            .context("Invalid remote upstream")?;
+        if args.merge.dry_run {
+            let url = remote::get_remote(p, name)?;
+            let client = auth::require_auth(&url)?.connect()?;
+            advertised = remote::get_all_refs(&url, &client)?
+                .remove(branch)
+                .with_context(|| format!("Remote branch '{remote_ref}' not found"))?;
+            println!("Would fetch {remote_ref} at {}", &advertised[..8]);
+            if !crate::path_check::safe_join(p, &format!("objects/commits/{advertised}"))?
+                .try_exists()?
+                || repository::resolve(p, &advertised)? != advertised
+            {
+                return preview_incoming(p, &head, &advertised, &url, &client, &args);
+            }
+            target = &advertised;
+        } else {
+            fetch::fetch_locked(p, name, &fetch::Options::branch(branch), &lock)?;
+        }
     }
-
-    // ------------------------------------------------------------
-    // 1. Read HEAD
-    // ------------------------------------------------------------
-
-    let head_path = crate::path_check::safe_join(repo_path, "HEAD")?;
-
-    let head = fs::read_to_string(&head_path)?.trim().to_string();
-
-    // ------------------------------------------------------------
-    // 2. Pull requires an attached HEAD
-    // ------------------------------------------------------------
-
-    let branch_ref = head
-        .strip_prefix("ref: ")
-        .context("Cannot pull while HEAD is detached")?
-        .trim();
-
-    crate::state::refs::validate_branch_ref(branch_ref)?;
-    let branch = branch_ref
-        .strip_prefix("refs/heads/")
-        .context("Invalid HEAD reference")?;
-
-    if branch.is_empty() {
-        anyhow::bail!("Cannot determine current branch");
+    if args.rebase {
+        let options = rebase::RebaseOptions {
+            dry_run: args.merge.dry_run,
+            autostash: args.autostash,
+            ..Default::default()
+        };
+        rebase::start_locked(p, target, &options, &lock)
+    } else {
+        merge::merge_locked(
+            p,
+            target,
+            args.allow_missing_graph,
+            &lock,
+            args.merge,
+            args.autostash,
+        )
     }
+}
 
-    println!("Pulling branch '{}'...", branch);
-
-    // ------------------------------------------------------------
-    // 3. Fetch ALL remote branches
-    // ------------------------------------------------------------
-
-    fetch_locked(repo_path, &lock)?;
-
-    // ------------------------------------------------------------
-    // 4. Verify remote tracking branch exists
-    // ------------------------------------------------------------
-
-    let remote_branch = format!("refs/remotes/origin/{branch}");
-    let remote_branch_path = crate::path_check::safe_join(repo_path, &remote_branch)?;
-
-    if !remote_branch_path.exists() {
-        anyhow::bail!("No remote tracking branch to pull from for '{}'.", branch);
+/// Unknown tips cannot use the on-disk merge planner without publishing
+/// downloaded objects. Walk verified commit metadata in memory instead.
+fn preview_incoming(
+    p: &Path,
+    head: &str,
+    tip: &str,
+    url: &str,
+    client: &auth::RemoteClient,
+    args: &Options,
+) -> Result<()> {
+    let ours = merge::collect_ancestors(p, head)?;
+    let mut pending = vec![tip.to_owned()];
+    let mut seen = HashSet::from([tip.to_owned()]);
+    let mut incoming = 0usize;
+    let mut common = false;
+    while !pending.is_empty() {
+        let mut missing = Vec::new();
+        let mut parents = Vec::new();
+        for id in std::mem::take(&mut pending) {
+            if ours.contains(&id) {
+                common = true;
+                continue;
+            }
+            incoming += 1;
+            if crate::path_check::safe_join(p, &format!("objects/commits/{id}"))?.try_exists()? {
+                parents.extend(crate::commit::get_commit(p, &id)?.parents);
+            } else {
+                missing.push(id);
+            }
+        }
+        for batch in missing.chunks(100) {
+            for (id, bytes) in remote::get_objects_batch(url, "commit", batch, client)? {
+                parents.extend(crate::commit::parse_commit(&bytes, &id)?.0.parents);
+            }
+        }
+        pending.extend(parents.into_iter().filter(|id| seen.insert(id.clone())));
     }
-
-    let remote_hash = fs::read_to_string(&remote_branch_path)?.trim().to_string();
-
-    if remote_hash.is_empty() {
-        anyhow::bail!("No remote tracking branch to pull from for '{}'.", branch);
-    }
-
-    // ------------------------------------------------------------
-    // 5. Merge remote-tracking branch
-    // ------------------------------------------------------------
-
-    merge::merge_locked(repo_path, &remote_branch, false, &lock)?;
-
+    ensure!(common, "No common ancestor found");
+    let ff = seen.contains(head);
+    ensure!(
+        ff || !args.merge.ff_only,
+        "Cannot fast-forward divergent histories"
+    );
+    let action = if args.merge.squash {
+        "squash"
+    } else if ff
+        && !args.merge.no_ff
+        && args.merge.strategy.unwrap_or_default() == merge::Strategy::ThreeWay
+    {
+        "fast-forward"
+    } else if args.rebase {
+        "rebase"
+    } else {
+        "merge"
+    };
+    println!(
+        "Would {action} ({incoming} incoming commit(s)). Fetch first for a full local preview."
+    );
     Ok(())
 }

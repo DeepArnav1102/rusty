@@ -147,6 +147,11 @@ impl SemanticFileDiff {
 pub struct FileDiff {
     pub path: String,
     pub status: FileStatus,
+    /// Canonical file modes, present only for mode changes, additions or deletions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_mode: Option<&'static str>,
     pub old_hash: Option<String>,
     pub new_hash: Option<String>,
     pub binary: Option<BinarySummary>,
@@ -156,6 +161,20 @@ pub struct FileDiff {
     /// Populated only with `--semantic` and a `knowledge-graph` build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic: Option<SemanticFileDiff>,
+}
+
+impl FileDiff {
+    pub fn set_modes(&mut self, old: Option<bool>, new: Option<bool>) {
+        let mode = |x| if x { "100755" } else { "100644" };
+        if old != new {
+            self.old_mode = old.map(mode);
+            self.new_mode = new.map(mode);
+        }
+    }
+
+    pub fn mode_only(&self) -> bool {
+        self.old_mode != self.new_mode && self.old_hash == self.new_hash
+    }
 }
 
 /// The complete diff result.

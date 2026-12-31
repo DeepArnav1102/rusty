@@ -41,6 +41,8 @@ Recovery verifies backup SHA-256 checksums before restoring files and refuses to
 
 ## Revision & Ref Rules
 
+- `ledger/refs.jsonl` stores `[unix_nanoseconds, event_text]` pairs. Symbolic HEAD events now end with the resolved `[commit_id]` or `[unborn]`. Older events are reconstructed from recorded branch updates and resets when available. `reflog.rs` merges these events with completed ref-moving resets and reset recovery. Unrelated branch changes do not consume `HEAD@{n}` positions. Lookup requires an existing commit object.
+
 - Ref files under `refs/heads/` and `refs/remotes/origin/` contain a single lowercase 64-character SHA-256 hex digest.
 - `HEAD` is either `ref: refs/heads/<branch>` or a detached commit hash.
 - `revision.rs` resolves `HEAD`, `^` / `~N` ancestry modifiers, local branches, remote tracking branches (including non-`origin` remotes), and unambiguous commit hash prefixes.

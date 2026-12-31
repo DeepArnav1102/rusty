@@ -8,12 +8,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::Repository;
-use super::index::{fsync_dir_best_effort, serialize_index, write_bytes_atomic};
+use super::index::{
+    fsync_dir_best_effort, parse_index_bytes, read_index_bytes, serialize_index, write_bytes_atomic,
+};
 use super::refs::validate_branch_ref;
-use super::worktree::{self, PathState};
-use crate::index::Index;
+use super::worktree;
+use crate::index::{Index, IndexEntry};
 use crate::objects::hash_bytes;
 use crate::path_check::{safe_join, validate_object_hash};
+use crate::repository::Files;
 
 pub const ACTIVE: &str = "transactions/active.json";
 
@@ -24,15 +27,45 @@ enum Target {
 }
 
 impl Target {
+    // File/directory swaps are permitted only inside a single namespace.
+    fn subtree<'a>(&'a self, repo: &'a Repository) -> Option<(&'a Path, &'a str)> {
+        match self {
+            Self::File(name) => Some((&repo.root, name)),
+            Self::Metadata(name) if name.starts_with("refs/remotes/") => {
+                Some((&repo.rusty_dir, name))
+            }
+            _ => None,
+        }
+    }
+    fn sibling(&self, name: String) -> Self {
+        match self {
+            Self::File(_) => Self::File(name),
+            Self::Metadata(_) => Self::Metadata(name),
+        }
+    }
     fn path(&self, repo: &Repository) -> Result<PathBuf> {
         match self {
             Self::File(path) => safe_join(&repo.root, path),
             Self::Metadata(name) => {
                 match name.as_str() {
-                    "HEAD" | "index" | "MERGE_HEAD" | "MERGE_STATE" | "REBASE_STATE"
-                    | "stashes.json" | "BISECT_STATE" => {}
-                    _ if name.starts_with("refs/remotes/origin/") => {
+                    "HEAD"
+                    | "index"
+                    | "MERGE_HEAD"
+                    | "MERGE_STATE"
+                    | "REBASE_STATE"
+                    | "stashes.json"
+                    | "BISECT_STATE"
+                    | "REPLAY_STATE"
+                    | "navigation.json"
+                    | "config"
+                    | "shallow"
+                    | "ledger/refs.jsonl"
+                    | "ledger/reflog-expiry" => {}
+                    _ if name.starts_with("refs/remotes/") => {
                         crate::path_check::validate_ref_path(name)?
+                    }
+                    _ if name.starts_with("refs/tags/") => {
+                        crate::repository::check_ref_name(&name["refs/tags/".len()..])?
                     }
                     _ => validate_branch_ref(name)?,
                 }
@@ -43,27 +76,37 @@ impl Target {
 }
 
 enum Content {
-    Blob(String),
-    Bytes(Vec<u8>),
+    Blob(IndexEntry),
+    Bytes(Vec<u8>, Option<bool>),
     Absent,
 }
 
 impl Content {
     fn digest(&self) -> Option<String> {
         match self {
-            Self::Blob(hash) => Some(hash.clone()),
-            Self::Bytes(bytes) => Some(hash_bytes(bytes)),
+            Self::Blob(entry) => Some(entry.blob_hash.clone()),
+            Self::Bytes(bytes, _) => Some(hash_bytes(bytes)),
+            Self::Absent => None,
+        }
+    }
+
+    fn executable(&self) -> Option<bool> {
+        match self {
+            Self::Blob(entry) => Some(entry.executable),
+            Self::Bytes(_, x) => *x,
             Self::Absent => None,
         }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Change {
     target: Target,
     before: Option<String>,
     after: Option<String>,
     mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    executable: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,7 +121,8 @@ pub struct Transaction<'a> {
     path: &'a Path,
     command: &'static str,
     changes: BTreeMap<Target, Content>,
-    moved: Option<(String, String)>,
+    moved: BTreeMap<String, String>,
+    allowed_inputs: BTreeMap<Target, Vec<Option<IndexEntry>>>,
 }
 
 impl<'a> Transaction<'a> {
@@ -87,14 +131,15 @@ impl<'a> Transaction<'a> {
             path,
             command,
             changes: BTreeMap::new(),
-            moved: None,
+            moved: BTreeMap::new(),
+            allowed_inputs: BTreeMap::new(),
         }
     }
 
     pub fn metadata(&mut self, name: &str, bytes: impl AsRef<[u8]>) {
         self.changes.insert(
             Target::Metadata(name.into()),
-            Content::Bytes(bytes.as_ref().to_vec()),
+            Content::Bytes(bytes.as_ref().to_vec(), None),
         );
     }
 
@@ -108,22 +153,49 @@ impl<'a> Transaction<'a> {
             .insert(Target::Metadata(name.into()), Content::Absent);
     }
 
-    pub fn file(&mut self, path: &str, blob: Option<&String>) {
+    pub fn file(&mut self, path: &str, blob: Option<&IndexEntry>) {
         self.changes.insert(
             Target::File(path.into()),
             blob.cloned().map_or(Content::Absent, Content::Blob),
         );
     }
 
-    pub fn bytes(&mut self, path: &str, bytes: Vec<u8>) {
-        self.changes
-            .insert(Target::File(path.into()), Content::Bytes(bytes));
+    /// Recheck content and executability when capturing the undo image.
+    /// Editors do not participate in the repository lock. None requires
+    /// that the destination is still absent.
+    pub fn expect_file(&mut self, path: &str, expected: Option<IndexEntry>) {
+        self.allowed_inputs
+            .insert(Target::File(path.into()), vec![expected]);
     }
 
-    pub fn move_file(&mut self, from: &str, to: &str, data: Vec<u8>) {
+    pub fn remove_tracked(&mut self, path: &str, expected: Option<&IndexEntry>) {
+        if let Some(entry) = expected {
+            self.expect_file(path, Some(entry.clone()));
+        }
+        self.file(path, None);
+    }
+
+    pub fn bytes(&mut self, path: &str, bytes: Vec<u8>) {
+        let target = Target::File(path.into());
+        let executable = self.changes.get(&target).and_then(Content::executable);
+        self.changes
+            .insert(target, Content::Bytes(bytes, executable));
+    }
+
+    pub fn move_file(&mut self, from: &str, to: &str, data: Vec<u8>, executable: bool) {
+        self.expect_file(
+            from,
+            Some(IndexEntry {
+                blob_hash: hash_bytes(&data),
+                executable,
+            }),
+        );
         self.file(from, None);
-        self.bytes(to, data);
-        self.moved = Some((from.into(), to.into()));
+        self.changes.insert(
+            Target::File(to.into()),
+            Content::Bytes(data, Some(executable)),
+        );
+        self.moved.insert(to.into(), from.into());
     }
 
     pub fn index(&mut self, index: &Index) -> Result<()> {
@@ -134,19 +206,73 @@ impl<'a> Transaction<'a> {
 
     /// Replace a tracked snapshot. Conflict markers may override individual
     /// worktree writes afterwards without changing their staged versions.
-    pub fn tree(&mut self, files: &BTreeMap<String, String>) -> Result<Index> {
-        let mut next = Index::new();
+    pub fn tree(&mut self, files: &Files) -> Result<Index> {
+        let next = Index {
+            entries: files.clone(),
+        };
         for path in Index::load(self.path)?.entries.keys() {
             if !files.contains_key(path) {
                 self.file(path, None);
             }
         }
-        for (path, hash) in files {
-            self.file(path, Some(hash));
-            next.add(path.clone(), hash.clone());
+        for (path, entry) in files {
+            self.file(path, Some(entry));
         }
         self.index(&next)?;
         Ok(next)
+    }
+
+    /// Undo only the difference between the operation's output and its target.
+    /// Never infer ownership from today's index: `add .` can include unrelated
+    /// files, and a staged edit can differ from both HEAD and the working file.
+    pub fn restore_operation(
+        &mut self,
+        expected: &Files,
+        markers: &BTreeMap<String, Vec<u8>>,
+        target: &Files,
+    ) -> Result<()> {
+        let raw = read_index_bytes(self.path)?.context("Missing index during recovery")?;
+        let mut index = parse_index_bytes(&raw)?;
+        index.validate()?;
+        self.allowed_inputs.insert(
+            Target::Metadata("index".into()),
+            vec![Some(IndexEntry {
+                blob_hash: hash_bytes(&raw),
+                executable: false,
+            })],
+        );
+        let paths: BTreeSet<_> = expected.keys().chain(target.keys()).collect();
+        for path in paths {
+            let before = expected.get(path);
+            let after = target.get(path);
+            if before == after && !markers.contains_key(path) {
+                continue;
+            }
+            // The user may have staged the generated conflict file verbatim
+            // or already restored the target. Neither represents new content.
+            let mut allowed = vec![before.cloned(), after.cloned()];
+            if let Some(bytes) = markers.get(path) {
+                allowed.push(Some(IndexEntry {
+                    blob_hash: hash_bytes(bytes),
+                    executable: before.is_some_and(|e| e.executable),
+                }));
+            }
+            let staged = index.entries.get(path).cloned();
+            ensure!(
+                allowed.contains(&staged),
+                "Cannot {}: staged changes in '{path}' would be lost. Save them before retrying.",
+                self.command
+            );
+            self.allowed_inputs
+                .insert(Target::File(path.clone()), allowed);
+            self.file(path, after);
+            if let Some(entry) = after {
+                index.entries.insert(path.clone(), entry.clone());
+            } else {
+                index.remove(path);
+            }
+        }
+        self.index(&index)
     }
 
     fn prepare(&self, repo: &Repository) -> Result<Journal> {
@@ -175,57 +301,72 @@ impl<'a> Transaction<'a> {
         };
         for (target, content) in &self.changes {
             let path = target.path(repo)?;
-            if let Content::Blob(hash) = content {
-                crate::objects::verify(&repo.rusty_dir, "blobs", hash)?;
+            if let Content::Blob(entry) = content {
+                crate::objects::verify(&repo.rusty_dir, "blobs", &entry.blob_hash)?;
             }
-            let (before, mode) = match current(&path)? {
-                Some(bytes) => {
-                    let hash = hash_bytes(&bytes);
-                    if content.digest().as_ref() == Some(&hash) {
+            // A tracked subtree will disappear as its last file is removed.
+            // Back up each child separately, never recursively delete a directory.
+            let original = if let Some((root, name)) = target.subtree(repo)
+                && path.is_dir()
+                && !matches!(content, Content::Absent)
+            {
+                let children = worktree::list_files_under(root, name)?;
+                ensure!(
+                    !children.is_empty()
+                        && children.into_iter().all(|child| matches!(
+                            self.changes.get(&target.sibling(child)),
+                            Some(Content::Absent)
+                        )),
+                    "Cannot replace untracked directory contents at '{name}'"
+                );
+                None
+            } else {
+                current(&path)?.map(|bytes| (hash_bytes(&bytes), bytes))
+            };
+            let mode = if original.is_some() && matches!(target, Target::File(_)) {
+                worktree::file_mode(&fs::symlink_metadata(&path)?)
+            } else {
+                None
+            };
+            let executable = content.executable();
+            if let Some(allowed) = self.allowed_inputs.get(target) {
+                let observed = original.as_ref().map(|(hash, _)| hash);
+                ensure!(
+                    allowed.iter().any(|entry| {
+                        entry.as_ref().map(|e| &e.blob_hash) == observed
+                            && mode.is_none_or(|m| {
+                                entry
+                                    .as_ref()
+                                    .is_some_and(|e| e.executable == (m & 0o100 != 0))
+                            })
+                    }),
+                    "Cannot {}: local changes in '{}' would be lost. Save them before retrying.",
+                    self.command,
+                    path.display()
+                );
+            }
+            let before = match original {
+                Some((hash, bytes)) => {
+                    if content.digest().as_ref() == Some(&hash)
+                        && executable
+                            .zip(mode)
+                            .is_none_or(|(x, m)| x == (m & 0o100 != 0))
+                    {
                         continue;
                     }
-                    let mode = if let Target::File(name) = target {
-                        match worktree::inspect_path(&repo.root, name)? {
-                            PathState::File {
-                                mode,
-                                hash: observed,
-                            } if observed == hash => mode,
-                            _ => bail!("File changed during planning: {name}"),
-                        }
-                    } else {
-                        None
-                    };
                     write_bytes_atomic(&backup.path().join(&hash), &bytes)?;
-                    (Some(hash), mode)
+                    Some(hash)
                 }
                 None if matches!(content, Content::Absent) => continue,
-                None => (None, None),
+                None => None,
             };
             journal.changes.push(Change {
                 target: target.clone(),
                 before,
                 after: content.digest(),
                 mode,
+                executable,
             });
-        }
-        // Preserve the original file permissions and reject edits during planning.
-        if let Some((from, to)) = &self.moved {
-            let source = journal
-                .changes
-                .iter()
-                .find(|c| c.target == Target::File(from.clone()))
-                .context("Move source disappeared")?;
-            let (before, mode) = (source.before.clone(), source.mode);
-            let destination = journal
-                .changes
-                .iter_mut()
-                .find(|c| c.target == Target::File(to.clone()))
-                .context("Move destination appeared")?;
-            ensure!(
-                destination.before.is_none() && destination.after == before,
-                "Move paths changed during planning"
-            );
-            destination.mode = mode;
         }
         // Remove tracked files before creating descendants; publish metadata last.
         journal
@@ -246,14 +387,19 @@ impl<'a> Transaction<'a> {
         for change in &journal.changes {
             let path = change.target.path(repo)?;
             ensure!(
-                current(&path)?.as_deref().map(hash_bytes) == change.before,
+                current(&path)?.as_deref().map(hash_bytes) == change.before
+                    && (change.before.is_none()
+                        || change.mode.is_none()
+                        || worktree::file_mode(&fs::symlink_metadata(&path)?) == change.mode),
                 "Destination changed during {}: {}",
                 self.command,
                 path.display()
             );
             let bytes = match &self.changes[&change.target] {
-                Content::Blob(hash) => Some(worktree::read_blob(&repo.rusty_dir, hash)?),
-                Content::Bytes(bytes) => Some(bytes.clone()),
+                Content::Blob(entry) => {
+                    Some(worktree::read_blob(&repo.rusty_dir, &entry.blob_hash)?)
+                }
+                Content::Bytes(bytes, _) => Some(bytes.clone()),
                 Content::Absent => None,
             };
             ensure!(
@@ -261,7 +407,22 @@ impl<'a> Transaction<'a> {
                 "Content changed during {}",
                 self.command
             );
-            replace(repo, change, bytes.as_deref())?;
+            // Keep destination permissions in the rollback journal, but apply
+            // the source's permissions when moving a file.
+            if let Target::File(to) = &change.target
+                && let Some(from) = self.moved.get(to)
+            {
+                let mut moved = change.clone();
+                moved.mode = journal
+                    .changes
+                    .iter()
+                    .find(|c| c.target == Target::File(from.clone()))
+                    .context("Missing move source")?
+                    .mode;
+                replace(repo, &moved, bytes.as_deref(), change.executable)?;
+            } else {
+                replace(repo, change, bytes.as_deref(), change.executable)?;
+            }
         }
         Ok(())
     }
@@ -296,8 +457,19 @@ impl<'a> Transaction<'a> {
             }
             let path = safe_join(&repo.rusty_dir, "ledger/refs.jsonl")?;
             fs::create_dir_all(path.parent().unwrap())?;
-            let value = fs::read_to_string(change.target.path(repo)?)?;
-            let event = format!("{} {name}: {}", self.command, value.trim());
+            // Use the committed ref update. Reading a removed ref would fail
+            // and suppress subsequent events, e.g. the destination of a rename.
+            let value = match &self.changes[&change.target] {
+                Content::Bytes(bytes, _) => std::str::from_utf8(bytes)?.trim(),
+                Content::Absent => "(deleted)",
+                Content::Blob(_) => unreachable!("refs are metadata"),
+            };
+            let mut event = format!("{} {name}: {value}", self.command);
+            // A symbolic target may move or disappear before reflog lookup.
+            if name == "HEAD" && value.starts_with("ref: ") {
+                let id = repo.head_commit()?;
+                event.push_str(&format!(" [{}]", id.as_deref().unwrap_or("unborn")));
+            }
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos();
@@ -327,20 +499,40 @@ fn current(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn replace(repo: &Repository, change: &Change, bytes: Option<&[u8]>) -> Result<()> {
+fn replace(
+    repo: &Repository,
+    change: &Change,
+    bytes: Option<&[u8]>,
+    executable: Option<bool>,
+) -> Result<()> {
     let path = change.target.path(repo)?;
     match (&change.target, bytes) {
-        (Target::File(name), Some(data)) => {
-            worktree::write_bytes_to_worktree(&repo.root, name, data, "transaction", change.mode)
-        }
+        (Target::File(name), Some(data)) => worktree::write_bytes_to_worktree(
+            &repo.root,
+            name,
+            data,
+            "transaction",
+            change.mode,
+            executable,
+        ),
         (Target::Metadata(_), Some(data)) => write_bytes_atomic(&path, data),
         (_, None) => {
             fs::remove_file(&path)?;
             if let Some(parent) = path.parent() {
                 fsync_dir_best_effort(parent);
             }
-            if let Target::File(name) = &change.target {
-                worktree::prune_empty_parents(&repo.root, name);
+            match &change.target {
+                Target::File(name) => worktree::prune_empty_parents(&repo.root, name),
+                Target::Metadata(name) if name.starts_with("refs/remotes/") => {
+                    worktree::prune_empty_parents(
+                        &repo.rusty_dir.join("refs/remotes"),
+                        &name["refs/remotes/".len()..],
+                    );
+                }
+                Target::Metadata(name) if name.starts_with("refs/heads/") => {
+                    super::refs::prune_empty_ref_dirs(repo, &path);
+                }
+                _ => {}
             }
             Ok(())
         }
@@ -370,8 +562,14 @@ impl Journal {
         let mut seen = BTreeSet::new();
         for change in &journal.changes {
             change.target.path(repo)?;
+            let mode_change = matches!(change.target, Target::File(_))
+                && change.before.is_some()
+                && change
+                    .executable
+                    .zip(change.mode)
+                    .is_some_and(|(x, m)| x != (m & 0o100 != 0));
             ensure!(
-                seen.insert(&change.target) && change.before != change.after,
+                seen.insert(&change.target) && (change.before != change.after || mode_change),
                 "Duplicate or invalid journal entry"
             );
             ensure!(change.mode.is_none_or(|m| m <= 0o7777), "Invalid file mode");
@@ -402,7 +600,24 @@ impl Journal {
         for change in &self.changes {
             self.original(repo, change)?;
             let path = change.target.path(repo)?;
-            if let Target::File(name) = &change.target
+            if let Some((root, name)) = change.target.subtree(repo)
+                && path.is_dir()
+                && change.before.is_none()
+            {
+                let prefix = format!("{name}/");
+                ensure!(
+                    self.changes.iter().any(
+                        |c| matches!(c.target.subtree(repo),Some((r,p)) if r == root && p.starts_with(&prefix))
+                            && c.after.is_none()
+                            && c.before.is_some()
+                    ),
+                    "Unexpected directory at {name}"
+                );
+                // The replacement file hasn't been written, or was already
+                // undone. Descendant changes are verified individually.
+                continue;
+            }
+            if let Some((root, name)) = change.target.subtree(repo)
                 && path.is_dir()
                 && change.after.is_none()
             {
@@ -410,16 +625,18 @@ impl Journal {
                 let children: BTreeSet<_> = self
                     .changes
                     .iter()
-                    .filter_map(|c| match &c.target {
-                        Target::File(p) if p.starts_with(&prefix) && c.before.is_none() => {
-                            Some(p.as_str())
+                    .filter_map(|c| match c.target.subtree(repo) {
+                        Some((r, p))
+                            if r == root && p.starts_with(&prefix) && c.before.is_none() =>
+                        {
+                            Some(p)
                         }
                         _ => None,
                     })
                     .collect();
                 ensure!(
                     !children.is_empty()
-                        && worktree::list_files_under(&repo.root, name)?
+                        && worktree::list_files_under(root, name)?
                             .iter()
                             .all(|p| children.contains(p.as_str())),
                     "Unexpected directory contents at {name}"
@@ -428,18 +645,28 @@ impl Journal {
                 continue;
             }
             let hash = current(&path)?.as_deref().map(hash_bytes);
-            if hash == change.before {
+            let mode = if hash.is_some() && matches!(change.target, Target::File(_)) {
+                worktree::file_mode(&fs::symlink_metadata(&path)?)
+            } else {
+                None
+            };
+            if hash == change.before && (hash.is_none() || mode == change.mode) {
                 continue;
             }
+            let mode_matches = match (change.mode, change.executable, mode) {
+                (Some(old), Some(x), Some(now)) => worktree::tracked_mode(old, x) == now,
+                (None, Some(x), Some(now)) => x == (now & 0o100 != 0),
+                _ => true,
+            };
             ensure!(
-                hash == change.after,
+                hash == change.after && mode_matches,
                 "Intervening edit at {}; leaving journal and files intact",
                 path.display()
             );
             restore.push(change);
         }
         for change in restore.into_iter().rev() {
-            replace(repo, change, self.original(repo, change)?.as_deref())?;
+            replace(repo, change, self.original(repo, change)?.as_deref(), None)?;
         }
         self.finish(repo)
     }
@@ -500,6 +727,224 @@ mod tests {
         fs::write(path.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(dir.path().join("old"), b"before").unwrap();
         (dir, Repository::from_path(&path).unwrap())
+    }
+
+    #[test]
+    fn reflog_keeps_both_sides_of_a_branch_move_and_deletion() {
+        let (_dir, repo) = fixture();
+        let _lock = repo.lock().unwrap();
+        let path = &repo.rusty_dir;
+        let tip = "b".repeat(64);
+        write_bytes_atomic(&path.join("refs/heads/old"), tip.as_bytes()).unwrap();
+        let mut tx = Transaction::new(path, "branch rename");
+        tx.remove("refs/heads/old");
+        tx.metadata("refs/heads/new", &tip);
+        tx.commit().unwrap();
+        let mut tx = Transaction::new(path, "branch delete");
+        tx.remove("refs/heads/new");
+        tx.commit().unwrap();
+        let log = fs::read_to_string(path.join("ledger/refs.jsonl")).unwrap();
+        let events: Vec<_> = log
+            .lines()
+            .map(|line| serde_json::from_str::<(u128, String)>(line).unwrap().1)
+            .collect();
+        assert_eq!(
+            events,
+            [
+                "branch rename refs/heads/old: (deleted)".to_string(),
+                format!("branch rename refs/heads/new: {tip}"),
+                "branch delete refs/heads/new: (deleted)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn interrupted_tracking_ref_swaps_restore_both_shapes() {
+        let parent = "refs/remotes/team/release";
+        let child = "refs/remotes/team/release/v1";
+        for (old, new) in [(parent, child), (child, parent)] {
+            for count in 0..=2 {
+                let (_dir, repo) = fixture();
+                let lock = repo.lock().unwrap();
+                let p = &repo.rusty_dir;
+                write_bytes_atomic(&p.join(old), b"old").unwrap();
+                let mut tx = Transaction::new(p, "fetch refs");
+                tx.remove(old);
+                tx.metadata(new, "new");
+                let mut journal = tx.prepare(&repo).unwrap();
+                journal.changes.truncate(count);
+                tx.apply(&repo, &journal).unwrap();
+                drop(lock);
+                recover(&repo).unwrap();
+                assert_eq!(fs::read(p.join(old)).unwrap(), b"old");
+                assert!(!p.join(new).is_file());
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_branch_rename_restores_source_head_and_nested_directories() {
+        for count in 1..=3 {
+            let (_dir, repo) = fixture();
+            let lock = repo.lock().unwrap();
+            let p = &repo.rusty_dir;
+            let tip = "b".repeat(64);
+            write_bytes_atomic(&p.join("refs/heads/team/old"), tip.as_bytes()).unwrap();
+            fs::write(p.join("HEAD"), "ref: refs/heads/team/old\n").unwrap();
+            let mut tx = Transaction::new(p, "branch rename");
+            tx.remove("refs/heads/team/old");
+            tx.metadata("refs/heads/group/new", &tip);
+            tx.metadata("HEAD", "ref: refs/heads/group/new\n");
+            let mut journal = tx.prepare(&repo).unwrap();
+            journal.changes.truncate(count);
+            tx.apply(&repo, &journal).unwrap();
+            drop(lock);
+            recover(&repo).unwrap();
+            assert_eq!(
+                repo.current_branch_name().unwrap().as_deref(),
+                Some("team/old")
+            );
+            assert_eq!(repo.head_commit().unwrap(), Some(tip));
+            assert!(!p.join("refs/heads/group").exists());
+            assert!(!p.join("ledger/refs.jsonl").exists());
+        }
+    }
+
+    #[test]
+    fn checkout_does_not_overwrite_an_untracked_file_created_after_validation() {
+        let (_dir, repo) = fixture();
+        let _lock = repo.lock().unwrap();
+        let p = &repo.rusty_dir;
+        let mut tx = Transaction::new(p, "checkout");
+        tx.expect_file("new", None);
+        tx.bytes("new", b"incoming".to_vec());
+        tx.metadata("HEAD", "ref: refs/heads/topic\n");
+        fs::write(repo.root.join("new"), "private").unwrap();
+        assert!(
+            tx.commit()
+                .unwrap_err()
+                .to_string()
+                .contains("local changes")
+        );
+        assert_eq!(fs::read(repo.root.join("new")).unwrap(), b"private");
+        assert_eq!(repo.current_branch_name().unwrap().as_deref(), Some("main"));
+        assert!(!p.join(ACTIVE).exists());
+    }
+
+    #[test]
+    fn rm_rejects_edits_between_selection_and_backup() {
+        let (_dir, repo) = fixture();
+        let _lock = repo.lock().unwrap();
+        let p = &repo.rusty_dir;
+        let mut index = Index::new();
+        index.add("old".into(), hash_bytes(b"before"));
+        index.save(p).unwrap();
+        let mut tx = Transaction::new(p, "rm");
+        tx.remove_tracked("old", index.entries.get("old"));
+        tx.index(&Index::new()).unwrap();
+        fs::write(repo.root.join("old"), "edited").unwrap();
+        assert!(
+            tx.commit()
+                .unwrap_err()
+                .to_string()
+                .contains("local changes")
+        );
+        assert_eq!(fs::read(repo.root.join("old")).unwrap(), b"edited");
+        assert_eq!(Index::load(p).unwrap().entries, index.entries);
+        assert!(!p.join(ACTIVE).exists());
+    }
+
+    #[test]
+    fn recovery_rechecks_index_and_worktree_before_journaling() {
+        for edit_index in [true, false] {
+            let (_dir, repo) = fixture();
+            let path = &repo.rusty_dir;
+            let _lock = repo.lock().unwrap();
+            let mut index = Index::new();
+            index.add("old".into(), hash_bytes(b"before"));
+            index.save(path).unwrap();
+            let expected = index.entries.clone();
+            let mut tx = Transaction::new(path, "merge abort");
+            tx.restore_operation(&expected, &BTreeMap::new(), &Files::new())
+                .unwrap();
+            tx.remove("MERGE_HEAD");
+            fs::write(path.join("MERGE_HEAD"), "pending").unwrap();
+            if edit_index {
+                index.add("draft".into(), hash_bytes(b"new"));
+                index.save(path).unwrap();
+            } else {
+                fs::write(repo.root.join("old"), "edited").unwrap();
+            }
+            let before = fs::read(path.join("index")).unwrap();
+            assert!(
+                tx.commit()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("local changes")
+            );
+            assert_eq!(fs::read(path.join("index")).unwrap(), before);
+            assert_eq!(
+                fs::read_to_string(repo.root.join("old")).unwrap(),
+                if edit_index { "before" } else { "edited" }
+            );
+            assert!(path.join("MERGE_HEAD").exists());
+            assert!(!path.join(ACTIVE).exists());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn recover_interrupted_mode_only_checkout() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, repo) = fixture();
+        let file = repo.root.join("old");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        let path = &repo.rusty_dir;
+        let blob_hash = crate::objects::publish(path, "blobs", b"before").unwrap();
+        let lock = repo.lock().unwrap();
+        let mut tx = Transaction::new(path, "checkout");
+        tx.file(
+            "old",
+            Some(&IndexEntry {
+                blob_hash,
+                executable: true,
+            }),
+        );
+        let journal = tx.prepare(&repo).unwrap();
+        tx.apply(&repo, &journal).unwrap();
+        drop(lock);
+        let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(), 0o750);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(recover(&repo).is_err());
+        assert_eq!(mode(), 0o700);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
+        recover(&repo).unwrap();
+        assert_eq!(mode(), 0o640);
+        assert_eq!(fs::read(file).unwrap(), b"before");
+    }
+
+    #[test]
+    fn recover_directory_to_file_at_every_write_boundary() {
+        for count in 0..=3 {
+            let (_dir, repo) = fixture();
+            let p = &repo.rusty_dir;
+            let lock = repo.lock().unwrap();
+            fs::create_dir_all(repo.root.join("dir/sub")).unwrap();
+            fs::write(repo.root.join("dir/a"), "a").unwrap();
+            fs::write(repo.root.join("dir/sub/b"), "b").unwrap();
+            let mut tx = Transaction::new(p, "checkout");
+            tx.file("dir/a", None);
+            tx.file("dir/sub/b", None);
+            tx.bytes("dir", b"replacement".to_vec());
+            let mut journal = tx.prepare(&repo).unwrap();
+            journal.changes.truncate(count);
+            tx.apply(&repo, &journal).unwrap();
+            drop(lock);
+            recover(&repo).unwrap();
+            assert_eq!(fs::read(repo.root.join("dir/a")).unwrap(), b"a");
+            assert_eq!(fs::read(repo.root.join("dir/sub/b")).unwrap(), b"b");
+        }
     }
 
     #[test]
@@ -575,7 +1020,13 @@ mod tests {
         let stash = serde_json::json!({"schema_version":1,"stashes":[{"message":"saved","worktree_files":{"old":hash}}]});
         fs::write(path.join("stashes.json"), stash.to_string()).unwrap();
         let mut tx = Transaction::new(path, "stash pop");
-        tx.file("old", Some(&hash));
+        tx.file(
+            "old",
+            Some(&IndexEntry {
+                blob_hash: hash.clone(),
+                executable: false,
+            }),
+        );
         tx.json(
             "stashes.json",
             &serde_json::json!({"schema_version":1,"stashes":[]}),

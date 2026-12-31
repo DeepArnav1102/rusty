@@ -161,6 +161,18 @@ fn graph_commands_report_unavailable_without_feature() {
         &["graph", "remove", "src/lib.rs"],
         &["graph", "hook"],
         &["graph", "query", "overview"],
+        &["graph", "query", "impact", "--staged"],
+        &[
+            "graph",
+            "query",
+            "callchain",
+            "--from",
+            "a",
+            "--to",
+            "b",
+            "--module",
+            "src",
+        ],
         &["graph", "export"],
         &["graph", "bench"],
     ];
@@ -179,6 +191,17 @@ fn graph_commands_report_unavailable_without_feature() {
 
 // ---------------------------------------------------------------------------
 // Graph-backed tests. Require the `knowledge-graph` feature.
+#[path = "codegraph/diagnostics.rs"]
+mod diagnostics;
+#[cfg(feature = "knowledge-graph")]
+#[path = "codegraph/impact.rs"]
+mod impact;
+#[path = "codegraph/paths.rs"]
+mod paths;
+#[cfg(feature = "knowledge-graph")]
+#[path = "codegraph/snapshots.rs"]
+mod snapshots;
+
 #[cfg(feature = "knowledge-graph")]
 mod graph_tests {
     use super::*;
@@ -731,6 +754,17 @@ mod graph_tests {
             !repo.path().join(".rusty").join("MERGE_HEAD").is_file(),
             "CLI strict override must block before mutation"
         );
+        assert_rusty_ok(repo.path(), &["branch", "-u", "feature"], "track feature");
+        let out = run_rusty_output(repo.path(), &["pull", "--semantic-check", "strict"]);
+        assert_rusty_err_output(&out, "pull --semantic-check strict");
+        assert!(!repo.path().join(".rusty/MERGE_HEAD").exists());
+        set_kg_config(repo.path(), Some(r#"{"semantic_check":"strict"}"#));
+        assert_rusty_ok(
+            repo.path(),
+            &["pull", "--semantic-check", "off"],
+            "pull override",
+        );
+        assert!(repo.path().join(".rusty/MERGE_HEAD").is_file());
     }
 
     #[test]
@@ -798,6 +832,35 @@ mod graph_tests {
             stdout.contains("nodes") && stdout.contains("edges"),
             "expected node/edge counts, got: {stdout}"
         );
+        let plain = graph_status(repo.path());
+        assert_eq!(plain["available"], true);
+        assert_eq!(plain["enabled"], true);
+        assert_eq!(plain["active"], true);
+        assert_eq!(plain["stale"], false);
+        assert!(plain.get("stats").is_none());
+        let out = run_rusty_output(repo.path(), &["graph", "status", "--stats", "--json"]);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let stats = Engine::open_readonly(
+            repo.path(),
+            EngineConfig {
+                store_dir: STORE_DIR.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .stats()
+        .unwrap();
+        assert!(stats.total_nodes > 0 && stats.total_files > 0);
+        assert_eq!(
+            report.as_object_mut().unwrap().remove("stats").unwrap(),
+            serde_json::to_value(stats).unwrap()
+        );
+        assert_eq!(report, plain);
     }
 
     #[test]
@@ -923,6 +986,21 @@ mod graph_tests {
             .strip_suffix("\nlib.rs:2\n")
             .unwrap();
         let args = ["--snapshot", token, "--expand", "lib.rs:2"];
+        let locations = callers(&["--tests", "locations", "--format", "json"]);
+        assert!(locations.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&locations.stdout).unwrap();
+        assert_eq!(value["query"], "callers");
+        assert_eq!(value["report"]["snapshot"], token);
+        assert_eq!(
+            value["report"]["test_locations"],
+            serde_json::json!([{"file_path":"lib.rs","start_line":2}])
+        );
+        assert_eq!(value["report"]["direct_callers"], serde_json::json!([]));
+        assert!(!String::from_utf8_lossy(&locations.stdout).contains("verify"));
+        let expanded = callers(&[&args[..], &["-f", "json"]].concat());
+        let value: serde_json::Value = serde_json::from_slice(&expanded.stdout).unwrap();
+        assert_eq!(value["report"]["direct_callers"][0]["name"], "verify");
+        assert_eq!(value["report"]["snapshot"], serde_json::Value::Null);
         let detail = callers(&args);
         assert!(detail.status.success(), "{detail:?}");
         assert_eq!(detail.stdout, b"lib.rs:2 verify\n");
@@ -937,6 +1015,166 @@ mod graph_tests {
         let stale = callers(&args);
         assert!(!stale.status.success() && stale.stdout.is_empty());
         assert!(String::from_utf8_lossy(&stale.stderr).contains("stale"));
+        let stale = callers(&[&args[..], &["-f", "json"]].concat());
+        assert!(!stale.status.success() && stale.stdout.is_empty());
+    }
+
+    #[test]
+    fn graph_query_callers_formats_order_limits_and_empty_results() {
+        let dir = init_repo();
+        let repo = dir.path();
+        write_file(
+            repo,
+            "src/lib.rs",
+            "fn save() {}\nfn alpha() { save(); }\nfn beta() { save(); }\n",
+        );
+        assert_rusty_ok(repo, &["graph", "index"], "index");
+        let run = |args: &[&str]| {
+            run_rusty_output(repo, &[&["graph", "query", "callers"][..], args].concat())
+        };
+        let plain = run(&["save"]);
+        assert!(plain.status.success());
+        assert_eq!(plain.stdout, run(&["save", "--format", "compact"]).stdout);
+        let json = |args: &[&str]| {
+            let out = run(&[args, &["--format", "json"]].concat());
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, run(&[args, &["-f", "json"]].concat()).stdout);
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(v.get("schema_version").is_some());
+            assert_eq!(v["query"], "callers");
+            v["report"].clone()
+        };
+        let report = json(&["save"]);
+        assert_eq!(report["root"]["name"], "save");
+        assert_eq!(report["direct_callers"][0]["name"], "alpha");
+        assert_eq!(report["direct_callers"][1]["name"], "beta");
+        assert_eq!(report["truncated"], false);
+        let limited = json(&["save", "--max-nodes", "2"]);
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(limited["direct_callers"].as_array().unwrap().len(), 1);
+        assert_eq!(json(&["alpha"])["direct_callers"], serde_json::json!([]));
+        assert!(!run(&["save", "-f", "dot"]).status.success());
+    }
+
+    #[test]
+    fn graph_query_symbol_filters_intersect_and_preserve_ambiguity() {
+        let dir = init_repo();
+        let repo = dir.path();
+        for path in ["src/api/a.rs", "src/api/b.rs", "src/api_extra/a.rs"] {
+            write_file(repo, path, "pub fn save() {}\n");
+        }
+        write_file(repo, "scripts/a.py", "def save():\n    pass\n");
+        assert_rusty_ok(repo, &["graph", "index"], "index");
+        let run = |args: &[&str]| {
+            run_rusty_output(
+                repo,
+                &[&["graph", "query", "symbol", "save"][..], args].concat(),
+            )
+        };
+        let span = |args: &[&str]| {
+            let out = run(&[args, &["--field", "span"]].concat());
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert!(span(&["--language", "Python"]).starts_with("scripts/a.py:"));
+        assert!(span(&["--module", "src/api/a"]).starts_with("src/api/a.rs:"));
+        assert!(
+            span(&[
+                "--lang",
+                "rust",
+                "--module",
+                "src/api",
+                "--file",
+                "src/api/b.rs"
+            ])
+            .starts_with("src/api/b.rs:")
+        );
+        let ambiguous = run(&["--module", "src/api"]);
+        assert!(!ambiguous.status.success());
+        let msg = String::from_utf8_lossy(&ambiguous.stderr);
+        assert!(
+            msg.contains("matches 2 symbols") && !msg.contains("api_extra"),
+            "{msg}"
+        );
+        assert_eq!(ambiguous.stderr, run(&["--module", "src/api"]).stderr);
+        let none = run(&["--file", "scripts/a.py", "--language", "rust"]);
+        assert!(
+            !none.status.success()
+                && String::from_utf8_lossy(&none.stderr).contains("no symbol matched")
+        );
+        for args in [
+            &["--pick", "uri", "--file", "src/api/a.rs"][..],
+            &["--module", "../src"],
+            &["--file", "/src/api/a.rs"],
+            &["-f", "mermaid"],
+        ] {
+            let out = run(args);
+            assert!(!out.status.success() && out.stdout.is_empty(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn graph_query_overview_formats_and_inventory_pagination() {
+        let dir = init_repo();
+        let repo = dir.path();
+        write_file(
+            repo,
+            "Cargo.toml",
+            "[package]\nname='app'\nversion='0.1.0'\n",
+        );
+        write_file(repo, "src/main.rs", "fn main() {}\n");
+        write_file(repo, "src/bin/tool.rs", "fn main() {}\n");
+        assert_rusty_ok(repo, &["graph", "index"], "index");
+        let run = |args: &[&str]| {
+            run_rusty_output(repo, &[&["graph", "query", "overview"][..], args].concat())
+        };
+        let help = String::from_utf8(run(&["--help"]).stdout).unwrap();
+        assert!(
+            help.contains("Inventory: compact (default), llm, json"),
+            "{help}"
+        );
+        for format in ["json", "llm", "compact", "markdown", "mermaid", "dot"] {
+            let full = run(&["-f", format]);
+            assert!(
+                full.status.success() && !full.stdout.is_empty(),
+                "{format}: {full:?}"
+            );
+            let inv = run(&["--view", "inventory", "-f", format]);
+            if matches!(format, "json" | "llm" | "compact") {
+                assert!(inv.status.success() && !inv.stdout.is_empty());
+            } else {
+                assert!(!inv.status.success() && inv.stdout.is_empty());
+                assert!(
+                    String::from_utf8_lossy(&inv.stderr).contains("expected compact, llm or json")
+                );
+            }
+        }
+        let page = |offset: &str| {
+            let out = run(&[
+                "--view",
+                "inventory",
+                "--offset",
+                offset,
+                "--max-entries",
+                "1",
+                "--format",
+                "json",
+            ]);
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            v["report"].clone()
+        };
+        assert_eq!(page("0")["next_offset"], 1);
+        assert_eq!(page("0")["entrypoints"][0]["file_path"], "src/bin/tool.rs");
+        assert_eq!(page("1")["entrypoints"][0]["file_path"], "src/main.rs");
+        assert_eq!(page("1")["next_offset"], serde_json::Value::Null);
+        assert_eq!(page("2")["entrypoints"], serde_json::json!([]));
+        for limit in ["0", "201"] {
+            assert!(
+                !run(&["--view", "inventory", "--max-entries", limit])
+                    .status
+                    .success()
+            );
+        }
     }
 
     #[test]
@@ -1745,7 +1983,7 @@ mod graph_tests {
             "hook must not have updated the graph while the store was locked"
         );
 
-        let status = run_rusty_output(repo.path(), &["graph", "status", "--json"]);
+        let status = run_rusty_output(repo.path(), &["graph", "status", "--json", "--stats"]);
         assert!(
             status.status.success(),
             "status failed: {}",
@@ -1754,6 +1992,7 @@ mod graph_tests {
         let json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
         assert_eq!(json["active"], true);
         assert_eq!(json["stale"], true);
+        assert!(json["stats"]["total_nodes"].as_u64().unwrap() > 0);
         assert_eq!(json["head"], second_head.as_str());
         assert_eq!(json["last_commit"], first.as_str());
 

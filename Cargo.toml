@@ -11,7 +11,6 @@ default = ["knowledge-graph"]
 knowledge-graph = ["dep:kg"]
 
 [dependencies]
-diffy = "0.5"
 anyhow = "1.0.104"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4.3"
@@ -22,10 +21,12 @@ serde_json = "1"
 walkdir = "2.5.0"
 ignore = "0.4.35"
 globset = "0.4"
+regex = "1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 reqwest = { version = "0.13.5", features = ["blocking", "json"] }
 dirs = "6"
+fs2 = "0.4"
 ratatui = "0.30.2"
 crossterm = "0.29.0"
 libc = "0.2"

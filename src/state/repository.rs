@@ -20,6 +20,16 @@ impl Repository {
         let mut current_dir = env::current_dir()?;
 
         loop {
+            if crate::repository::bare_layout(&current_dir) {
+                anyhow::ensure!(
+                    fs::read(crate::path_check::safe_join(&current_dir, "rusty-bare")?)?
+                        == crate::repository::FORMAT
+                        && fs::read(crate::path_check::safe_join(&current_dir, "format")?)?
+                            == crate::repository::FORMAT,
+                    "Unsupported bare repository format"
+                );
+                return Self::from_path(&current_dir);
+            }
             let rusty_dir = current_dir.join(".rusty");
 
             if rusty_dir.is_symlink() {
@@ -55,10 +65,14 @@ impl Repository {
             anyhow::bail!("Repository metadata directory cannot be a symlink");
         }
         let canonical_rusty = rusty_dir.canonicalize()?;
-        let canonical_root = canonical_rusty
-            .parent()
-            .context("Cannot find repository parent root directory")?
-            .to_path_buf();
+        let canonical_root = if crate::repository::bare_layout(&canonical_rusty) {
+            canonical_rusty.clone()
+        } else {
+            canonical_rusty
+                .parent()
+                .context("Cannot find repository parent root directory")?
+                .to_path_buf()
+        };
         let lock_path = canonical_rusty.join("lock");
 
         Ok(Self {

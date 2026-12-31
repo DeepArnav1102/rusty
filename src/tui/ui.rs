@@ -2025,7 +2025,7 @@ fn draw_confirm_logout_modal(f: &mut Frame, _app: &App) {
 
     let text = vec![
         Line::from(Span::styled(
-            "Clear cached credentials from ~/.rusty/credentials.json?",
+            "Remove the most recently saved login?",
             Style::default().fg(Theme::TEXT_PRIMARY),
         )),
         Line::from(""),

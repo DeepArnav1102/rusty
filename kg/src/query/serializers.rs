@@ -333,7 +333,7 @@ struct JsonEnvelope<'a, T> {
     report: T,
 }
 
-fn json_envelope<T: serde::Serialize>(query: &str, report: T, compact: bool) -> String {
+pub(crate) fn json_envelope<T: serde::Serialize>(query: &str, report: T, compact: bool) -> String {
     let envelope = JsonEnvelope {
         schema_version: JSON_SCHEMA_VERSION,
         query,

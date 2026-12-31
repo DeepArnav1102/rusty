@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use reqwest::Method;
@@ -8,61 +8,180 @@ use std::fs;
 use std::path::Path;
 
 use crate::auth::RemoteClient;
+use crate::cli::RemoteCommands as Command;
+use crate::path_check::safe_join;
+use crate::state::transaction::Transaction;
 
 const WIRE_ENCODING: &str = "base64";
 
-// ============================================================
-// ADD REMOTE
-// ============================================================
-
 pub fn add_remote(repo_path: &Path, name: &str, url: &str) -> Result<()> {
-    let _guard = crate::state::lock::begin(repo_path, crate::state::lock::Mutation::Normal)?;
-    let config_path = crate::path_check::safe_join(repo_path, "config")?;
-
-    let mut config = if config_path.exists() {
-        let data = fs::read_to_string(&config_path)?;
-
-        if data.trim().is_empty() {
-            json!({
-                "remotes": {}
-            })
-        } else {
-            serde_json::from_str(&data)?
-        }
-    } else {
-        json!({
-            "remotes": {}
-        })
-    };
-
-    config["remotes"][name] = json!(url.trim_end_matches('/'));
-
-    let data = serde_json::to_string_pretty(&config)?;
-    crate::state::index::write_bytes_atomic(&config_path, data.as_bytes())?;
-
-    println!("Added remote '{}' -> {}", name, url);
-
-    Ok(())
+    run(
+        repo_path,
+        Some(Command::Add {
+            name: name.into(),
+            url: url.into(),
+        }),
+        false,
+    )
 }
 
-// ============================================================
-// GET REMOTE URL
-// ============================================================
+pub(crate) fn validate_name(name: &str) -> Result<()> {
+    crate::path_check::validate_component(name).context("Invalid remote name")?;
+    crate::repository::check_ref_name(name).context("Invalid remote name")
+}
+
+pub(crate) fn normalized(url: &str) -> Result<&str> {
+    ensure!(!url.chars().any(char::is_whitespace), "Invalid remote URL");
+    crate::auth::authenticated_url(url)?;
+    Ok(url.trim_end_matches('/'))
+}
+
+pub(crate) fn tracking(p: &Path, name: &str) -> Result<Vec<String>> {
+    validate_name(name)?;
+    let dir = safe_join(p, &format!("refs/remotes/{name}"))?;
+    let mut names = Vec::new();
+    if dir.try_exists()? {
+        ensure!(dir.is_dir(), "Invalid tracking directory");
+        for entry in walkdir::WalkDir::new(&dir).min_depth(1) {
+            let entry = entry?;
+            if entry.file_type().is_dir() {
+                continue;
+            }
+            ensure!(entry.file_type().is_file(), "Unsafe tracking ref");
+            let branch = entry
+                .path()
+                .strip_prefix(&dir)?
+                .to_str()
+                .context("Invalid tracking ref")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            crate::repository::check_ref_name(&branch)?;
+            names.push(branch);
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+pub(crate) fn run(p: &Path, command: Option<Command>, verbose: bool) -> Result<()> {
+    let command = command.unwrap_or(Command::List);
+    let writing = !matches!(
+        command,
+        Command::List | Command::Show { .. } | Command::GetUrl { .. }
+    );
+    let _guard = writing
+        .then(|| crate::repository::write_lock(p))
+        .transpose()?;
+    let effective = crate::config::effective(p)?;
+    crate::config::validate(&effective)?;
+    let remotes = &effective["remotes"];
+    match &command {
+        Command::List => {
+            for (name, url) in remotes.as_object().into_iter().flatten() {
+                validate_name(name)?;
+                if verbose {
+                    println!(
+                        "{name}\t{}",
+                        normalized(url.as_str().context("Invalid remote URL")?)?
+                    );
+                } else {
+                    println!("{name}");
+                }
+            }
+            return Ok(());
+        }
+        Command::GetUrl { name } | Command::Show { name } => {
+            let url = get_remote(p, name)?;
+            if matches!(command, Command::Show { .. }) {
+                println!("Remote: {name}\nURL: {url}\nTracking branches:");
+                for branch in tracking(p, name)? {
+                    println!("  {name}/{branch}");
+                }
+            } else {
+                println!("{url}");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let mut config = crate::config::read(&safe_join(p, "config")?)?;
+    crate::config::validate(&config)?;
+    let mut tx = Transaction::new(p, "remote");
+    let require_local = |name: &str| -> Result<()> {
+        validate_name(name)?;
+        ensure!(remotes.get(name).is_some(), "Remote '{name}' not found");
+        ensure!(
+            config["remotes"].get(name).is_some(),
+            "Remote '{name}' is global; use config --global"
+        );
+        Ok(())
+    };
+    match command {
+        Command::Add { name, url } => {
+            validate_name(&name)?;
+            ensure!(
+                remotes.get(&name).is_none(),
+                "Remote '{name}' already exists; use remote set-url"
+            );
+            config["remotes"][&name] = json!(normalized(&url)?);
+        }
+        Command::SetUrl { name, url } => {
+            require_local(&name)?;
+            config["remotes"][&name] = json!(normalized(&url)?);
+        }
+        Command::Rename { .. } | Command::Remove { .. } => {
+            let (name, new) = match command {
+                Command::Rename { name, new } => (name, Some(new)),
+                Command::Remove { name } => (name, None),
+                _ => unreachable!(),
+            };
+            require_local(&name)?;
+            let entries = config["remotes"]
+                .as_object_mut()
+                .context("Invalid remotes")?;
+            let url = entries.remove(&name).context("Missing remote")?;
+            if let Some(new) = &new {
+                validate_name(new)?;
+                ensure!(
+                    remotes.get(new).is_none() && tracking(p, new)?.is_empty(),
+                    "Remote '{new}' already exists or has tracking refs"
+                );
+                entries.insert(new.clone(), url);
+            }
+            let branches = tracking(p, &name)?;
+            for branch in &branches {
+                let old = format!("refs/remotes/{name}/{branch}");
+                if let Some(new) = &new {
+                    tx.metadata(
+                        &format!("refs/remotes/{new}/{branch}"),
+                        fs::read(safe_join(p, &old)?)?,
+                    );
+                }
+                tx.remove(&old);
+            }
+            let mut nav = crate::branch::Navigation::load(p)?;
+            nav.change_remote(p, &name, new.as_deref(), &branches)?;
+            nav.save(&mut tx)?;
+        }
+        _ => unreachable!(),
+    }
+    crate::config::validate(&config)?;
+    tx.json("config", &config)?;
+    tx.commit()
+}
 
 pub fn get_remote(repo_path: &Path, name: &str) -> Result<String> {
-    let config_path = crate::path_check::safe_join(repo_path, "config")?;
-
-    let data = fs::read_to_string(config_path)?;
-    let config: serde_json::Value = serde_json::from_str(&data)?;
+    validate_name(name)?;
+    let config = crate::config::effective(repo_path)?;
+    crate::config::validate(&config)?;
 
     let url = config["remotes"][name].as_str().ok_or_else(|| {
         anyhow::anyhow!(
-            "Remote '{}' not found. Run `rusty remote add origin <URL>` first.",
+            "Remote '{0}' not found. Run `rusty remote add {0} <URL>` first.",
             name
         )
     })?;
 
-    Ok(url.to_string())
+    Ok(normalized(url)?.to_string())
 }
 
 // ============================================================
@@ -152,12 +271,10 @@ pub fn update_ref(
     commit_hash: &str,
     creds: &RemoteClient,
 ) -> Result<()> {
-    let clean_branch = branch_ref.strip_prefix("refs/heads/").unwrap_or(branch_ref);
-
     let url = format!("{}/refs", origin.trim_end_matches('/'));
 
     let body = json!({
-        "branch": clean_branch,
+        "branch": branch_ref,
         "commitHash": commit_hash
     });
 
@@ -221,7 +338,16 @@ pub fn get_ref(origin: &str, branch: &str, creds: &RemoteClient) -> Result<Strin
 // GET ALL REMOTE BRANCH REFERENCES
 // ============================================================
 
+pub(crate) struct Advertisement {
+    pub branches: BTreeMap<String, String>,
+    pub compare_and_swap: bool,
+}
+
 pub fn get_all_refs(origin: &str, creds: &RemoteClient) -> Result<BTreeMap<String, String>> {
+    Ok(advertisement(origin, creds)?.branches)
+}
+
+pub(crate) fn advertisement(origin: &str, creds: &RemoteClient) -> Result<Advertisement> {
     let url = format!("{}/refs", origin.trim_end_matches('/'));
 
     let response = creds
@@ -239,6 +365,8 @@ pub fn get_all_refs(origin: &str, creds: &RemoteClient) -> Result<BTreeMap<Strin
     #[derive(serde::Deserialize)]
     struct RefList {
         branches: Vec<Branch>,
+        #[serde(default)]
+        capabilities: Vec<String>,
     }
     #[derive(serde::Deserialize)]
     struct Branch {
@@ -249,7 +377,7 @@ pub fn get_all_refs(origin: &str, creds: &RemoteClient) -> Result<BTreeMap<Strin
     let data: RefList = response.json().context("Malformed remote branch list")?;
     let mut refs = BTreeMap::new();
     for Branch { branch, hash } in data.branches {
-        crate::state::refs::validate_branch_ref(&format!("refs/heads/{branch}"))?;
+        crate::repository::check_ref_name(&branch)?;
         crate::path_check::validate_object_hash(&hash)?;
         if branch.trim() != branch || refs.insert(branch, hash).is_some() {
             anyhow::bail!("Invalid or duplicate remote branch");
@@ -263,7 +391,45 @@ pub fn get_all_refs(origin: &str, creds: &RemoteClient) -> Result<BTreeMap<Strin
             anyhow::bail!("Conflicting remote branch paths: {name}");
         }
     }
-    Ok(refs)
+    Ok(Advertisement {
+        branches: refs,
+        compare_and_swap: data.capabilities.iter().any(|s| s == "ref-cas-v1"),
+    })
+}
+
+/// Separate endpoint: a legacy /refs handler may silently ignore an expected tip.
+pub(crate) fn compare_and_swap(
+    origin: &str,
+    branch: &str,
+    expected: Option<&str>,
+    new: Option<&str>,
+    creds: &RemoteClient,
+) -> Result<()> {
+    let url = format!("{origin}/refs/compare-and-swap");
+    let body = json!({"branch":branch,"expectedCommitHash":expected,"commitHash":new});
+    let response = creds
+        .request(Method::POST, &url, 30)?
+        .json(&body)
+        .send()
+        .context("Remote update outcome unknown; fetch before retrying")?;
+    let status = response.status();
+    if matches!(status.as_u16(), 409 | 412) {
+        anyhow::bail!("Stale lease: remote branch changed during push ({status})");
+    }
+    ensure!(
+        status.is_success(),
+        "Atomic remote update rejected ({status})"
+    );
+    let ack: serde_json::Value = response
+        .json()
+        .context("Unconfirmed atomic update; fetch before retrying")?;
+    ensure!(
+        ack["updated"] == true
+            && ack["branch"] == branch
+            && ack.get("commitHash") == body.get("commitHash"),
+        "Unconfirmed atomic update; fetch before retrying"
+    );
+    Ok(())
 }
 
 // ============================================================

@@ -157,6 +157,7 @@ mod tests {
         let entries = files
             .iter()
             .map(|(name, hash)| TreeEntry {
+                executable: false,
                 name: (*name).to_string(),
                 object_hash: crate::objects::hash_bytes(hash.as_bytes()),
                 object_type: "blob".to_string(),
@@ -282,11 +283,13 @@ mod tests {
         let tree = Tree {
             entries: vec![
                 TreeEntry {
+                    executable: false,
                     name: "good.rs".to_string(),
                     object_hash: good_hash,
                     object_type: "blob".to_string(),
                 },
                 TreeEntry {
+                    executable: false,
                     name: "bad.rs".to_string(),
                     object_hash: bad_hash,
                     object_type: "blob".to_string(),

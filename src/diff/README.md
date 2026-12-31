@@ -17,6 +17,7 @@ This module implements `rusty diff`: revision and tree resolution, ignore-aware 
 ## Revisions, Pathspecs & Ignore Rules
 
 - **Defaults:** `rusty diff` compares `HEAD` → `worktree` (including non-ignored untracked files); `rusty diff --cached` compares `HEAD` → `index`.
+- **Executable changes:** modes are `100644` (ordinary) or `100755` (executable), based on the tracked execute bit. A mode-only change produces `old mode` and `new mode` headers with no hunks, even under `-w`. `--stat` shows the transition and `--numstat` reports zero added and deleted lines.
 - **Explicit sides:** `rusty diff <a> <b>` accepts revisions, `tree:<64-hex-id>`, `index`, or `worktree`.
 - **Pathspecs (`-- <path>...`):** literal paths match a file or whole directory component (`src` matches `src/lib.rs`, never `src2/lib.rs`). Quoted globs use `/` separators (`*` within one component, `**` across directories). Either side of a detected rename can match.
 - **Ignore behavior:** worktree diffs use `IgnoreConfig` and `IgnoreEngine::discover` for untracked paths while preserving tracked files in `HEAD` or `index` even inside ignored directories.
@@ -38,6 +39,7 @@ This module implements `rusty diff`: revision and tree resolution, ignore-aware 
 - **Binary detection:** checks the full buffer on either side for NUL bytes or invalid UTF-8. Binary files retain their actual operation (`Added`, `Modified`, `Deleted`, `Renamed`) in `files[].status` and populate a non-null `binary` summary with sizes and hashes.
 - **Line endings:** inclusive LF splitting preserves whether each line ended with LF (`terminated: true` in JSON, `\ No newline at end of file` in unified patches). CR in CRLF remains in `content`.
 - **JSON v2 migration:** check `binary != null` rather than comparing `status` to `"Binary"`, and append `\n` to `hunks[].lines[].content` only when `terminated` is `true`.
+- **Modes in JSON v2:** `files[].old_mode` and `files[].new_mode` are optional strings. Both appear when executability changes. Added files have only `new_mode`, deleted files only `old_mode`. Unchanged modes are omitted.
 
 ## Semantic Diff (`--semantic`)
 

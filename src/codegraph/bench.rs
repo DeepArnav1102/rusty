@@ -3374,8 +3374,7 @@ fn stage_files(root: &Path, repo_path: &Path, paths: &[String]) -> Result<()> {
     let mut index = crate::index::Index::load(repo_path)?;
     for path in paths {
         let full = root.join(path);
-        let hash = crate::objects::hash_objects(&full, repo_path)?;
-        index.add(path.clone(), hash);
+        index.stage_file(path, &full, repo_path, false)?;
     }
     index.save(repo_path)?;
     Ok(())

@@ -119,7 +119,7 @@ pub fn write_ref_value(repo: &Repository, ref_name: &str, commit: Option<&str>) 
 }
 
 /// Remove empty directories left behind after deleting a nested branch ref.
-fn prune_empty_ref_dirs(repo: &Repository, ref_file: &Path) {
+pub(super) fn prune_empty_ref_dirs(repo: &Repository, ref_file: &Path) {
     let stop = repo.rusty_dir.join("refs").join("heads");
     let mut current = ref_file.parent();
 

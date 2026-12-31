@@ -535,6 +535,7 @@ pub fn apply_plan_worktree(repo: &Repository, journal: &OperationJournal) -> Res
             new_blob,
             &journal.operation_id,
             mode,
+            Some(journal.plan.executables.contains(&change.path)),
         )?;
     }
 
@@ -565,7 +566,7 @@ pub fn build_planned_index(op_dir: &Path, journal: &OperationJournal) -> Result<
     };
 
     match &journal.plan.index_update {
-        Some(update) => update.apply_to(base),
+        Some(update) => update.apply_to(base, &journal.plan.executables),
         None => Ok(base),
     }
 }
@@ -589,6 +590,15 @@ pub fn finalize_journal(
         )?;
     }
 
+    let op_dir = operation_dir(repo, &journal.operation_id)?;
+    if matches!(status, "completed" | "rolled_forward")
+        && journal.plan.destinations.move_ref
+        && let Some(update) = &journal.plan.ref_update
+        && update.from_commit.as_deref() != Some(update.to_commit.as_str())
+    {
+        crate::reset::history::persist_journal_snapshot(repo, journal, &op_dir)?;
+    }
+
     let active = active_journal_path(repo);
     match fs::remove_file(&active) {
         Ok(()) => {}
@@ -601,7 +611,6 @@ pub fn finalize_journal(
     }
     fsync_dir_best_effort(&operations_dir(repo));
 
-    let op_dir = operation_dir(repo, &journal.operation_id)?;
     match fs::remove_dir_all(&op_dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1084,6 +1093,7 @@ mod tests {
         let old_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: old_blob.clone(),
                 object_type: "blob".to_string(),
@@ -1092,6 +1102,7 @@ mod tests {
         let new_tree = write_tree(
             &rusty_dir,
             vec![TreeEntry {
+                executable: false,
                 name: "file.txt".to_string(),
                 object_hash: new_blob.clone(),
                 object_type: "blob".to_string(),
@@ -1121,6 +1132,7 @@ mod tests {
 
     fn plan_for(fixture: &Fixture, with_index: bool, with_worktree: bool) -> ResetPlan {
         ResetPlan {
+            executables: Default::default(),
             operation_id: "op-test-1".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -1321,6 +1333,7 @@ mod tests {
         index.save(&fixture.repo.rusty_dir).unwrap();
 
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "op-dir-to-file-rollback".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {
@@ -1376,6 +1389,7 @@ mod tests {
         let fixture = fixture();
         let nested = write_blob(&fixture.repo.rusty_dir, b"nested");
         let plan = ResetPlan {
+            executables: Default::default(),
             operation_id: "op-file-to-dir-rollback".to_string(),
             target_commit: fixture.new_commit.clone(),
             destinations: ResetDestinations {

@@ -1,28 +1,23 @@
-use crate::{
-    checkout,
-    path_check::safe_join,
-    repository::{check_ref_name, resolve, write_lock},
-    state::transaction::Transaction,
-};
-use anyhow::{Result, ensure};
+use crate::checkout::{Target, change_head};
+use anyhow::{Context, Result};
 use std::path::Path;
 
-/// Switch branches, preserving staged and unstaged edits when branching from HEAD.
-pub fn switch(p: &Path, branch: &str, create: bool) -> Result<()> {
-    if !create {
-        return checkout::checkout(p, branch);
-    }
-    let _lock = write_lock(p)?;
-    check_ref_name(branch)?;
-    let name = format!("refs/heads/{branch}");
-    ensure!(
-        !safe_join(p, &name)?.try_exists()?,
-        "Branch already exists: {branch}"
-    );
-    let mut tx = Transaction::new(p, "switch");
-    tx.metadata(&name, resolve(p, "HEAD")?);
-    tx.metadata("HEAD", format!("ref: {name}\n"));
-    tx.commit()?;
-    println!("Switched to branch '{branch}'");
-    Ok(())
+/// Unlike checkout, switch only detaches when explicitly requested.
+pub fn switch(
+    p: &Path,
+    orphan: Option<&str>,
+    create: Option<&str>,
+    detach: bool,
+    target: Option<&str>,
+) -> Result<()> {
+    let request = if let Some(name) = orphan {
+        Target::Orphan(name)
+    } else if let Some(name) = create {
+        Target::Create(name, target.unwrap_or("HEAD"))
+    } else if detach {
+        Target::Detach(target.unwrap_or("HEAD"))
+    } else {
+        Target::Branch(target.context("Expected a branch")?)
+    };
+    change_head(p, "switch", request)
 }

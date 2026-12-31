@@ -2,9 +2,8 @@ use crate::commit::get_commit;
 use crate::ignore::{IgnoreConfig, IgnoreEngine};
 use crate::index::Index;
 use crate::merge::MergeState;
-use crate::objects;
 use crate::repository::get_head_commit;
-use crate::tree::load_tree_files;
+use crate::tree::load_tree_entries;
 use anyhow::{Context, Result};
 use crossterm::style::Stylize;
 use std::collections::BTreeMap;
@@ -12,7 +11,7 @@ use std::fs;
 use std::io::IsTerminal;
 use std::path::Path;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct StatusReport {
     pub staged_new: Vec<String>,
     pub staged_modified: Vec<String>,
@@ -24,25 +23,205 @@ pub struct StatusReport {
     pub ignored: Vec<String>,
 }
 
-pub fn check_status(repo_path: &Path, include_ignored: bool) -> Result<()> {
-    let report = collect_status(repo_path, include_ignored)?;
+fn short_report(report: &StatusReport, merge: Option<&MergeState>) {
+    let mut codes = BTreeMap::new();
+    for (paths, column, code) in [
+        (&report.staged_new, 0, 'A'),
+        (&report.staged_modified, 0, 'M'),
+        (&report.staged_deleted, 0, 'D'),
+        (&report.unstaged_modified, 1, 'M'),
+        (&report.unstaged_deleted, 1, 'D'),
+    ] {
+        for path in paths {
+            codes.entry(path).or_insert([' '; 2])[column] = code;
+        }
+    }
+    if let Some(state) = merge {
+        for c in &state.conflicts {
+            codes.insert(&c.path, ['U', 'U']);
+        }
+    }
+    for (path, [a, b]) in codes {
+        println!("{a}{b} {path}");
+    }
+    for path in &report.untracked {
+        println!("?? {path}");
+    }
+    for path in &report.ignored {
+        println!("!! {path}");
+    }
+    for path in &report.tracked_ignored {
+        println!("I  {path}");
+    }
+}
+
+pub fn check_status(
+    repo_path: &Path,
+    include_ignored: bool,
+    short: bool,
+    branch: bool,
+    json: bool,
+) -> Result<()> {
+    let mut report = collect_status(repo_path, include_ignored)?;
 
     // ── Merge state banner ─────────────────────────────────────────────
-    if let Some(state) = MergeState::load(repo_path)? {
-        println!("You are currently merging.");
-        println!("  MERGE_HEAD: {}", short_hash(&state.merge_head));
+    let merge = MergeState::load(repo_path)?;
+    let rebase = crate::rebase::RebaseState::load(repo_path)?;
+    let bisect = crate::path_check::safe_join(repo_path, "BISECT_STATE")?;
+    let action = if let Some(pending) = crate::cherry_pick::Pending::load(repo_path)? {
+        Some(pending.action())
+    } else if rebase.is_some() {
+        Some("rebase")
+    } else if bisect.try_exists()? {
+        Some("bisect")
+    } else {
+        None
+    };
+    let mut operation = action.or(merge.as_ref().map(|_| "merge")).map(|kind| {
+        serde_json::json!({
+            "kind":kind,
+            "conflicts":merge.as_ref().map(|s|&s.conflicts),
+            "target":merge.as_ref().map(|s|&s.merge_head)
+        })
+    });
+    let mut progress = String::new();
+    if let Some(op) = &mut operation {
+        if let Some(s) = rebase {
+            let done = s.replayed_commits.saturating_add(s.skipped_commits);
+            let total = done
+                .saturating_add(s.remaining.len())
+                .saturating_add(usize::from(s.current_commit.is_some()));
+            op["completed"] = done.into();
+            op["total"] = total.into();
+            progress = format!("rebase in progress: {done}/{total} completed");
+            if let Some(state) = &merge {
+                progress.push_str(&format!(" (replaying {})", short_hash(&state.merge_head)));
+            }
+        } else if action == Some("bisect") {
+            let s: crate::bisect::BisectState = serde_json::from_slice(&fs::read(bisect)?)?;
+            progress = match s.candidates.as_slice() {
+                [] => format!(
+                    "bisect in progress: testing {}\nRun `rusty bisect good`, `rusty bisect bad` or `rusty bisect skip` after testing.\nUse `rusty bisect reset` to stop.",
+                    s.testing
+                ),
+                [id] => format!("bisect finished: first bad commit {id}; run `rusty bisect reset`"),
+                ids => format!(
+                    "bisect inconclusive: {} possible first bad commits; see `rusty bisect log` or run `rusty bisect reset`",
+                    ids.len()
+                ),
+            };
+            op["finished"] = (!s.candidates.is_empty()).into();
+            op["candidates"] = s.candidates.into();
+            op["testing"] = s.testing.into();
+            op["bad"] = s.bad.into();
+            op["good"] = s.good.into();
+        }
+    }
+    if branch || json {
+        let symbolic = crate::state::Repository::from_path(repo_path)?.current_symbolic_ref()?;
+        let name = symbolic
+            .as_deref()
+            .and_then(|s| s.strip_prefix("refs/heads/"));
+        let head = get_head_commit(repo_path)?;
+        let mut upstream = None;
+        let (mut ahead, mut behind) = (0, 0);
+        if let (Some(branch), Some(head)) = (symbolic.as_deref(), &head)
+            && let Some(target) =
+                crate::branch::Navigation::load(repo_path)?.upstream(repo_path, branch)?
+        {
+            let path = crate::path_check::safe_join(repo_path, &target)?;
+            upstream = Some(crate::branch::short_upstream(&target).to_string());
+            if path.is_file() {
+                let local = crate::merge::collect_ancestors(repo_path, head)?;
+                let remote =
+                    crate::merge::collect_ancestors(repo_path, fs::read_to_string(path)?.trim())?;
+                ahead = local.difference(&remote).count();
+                behind = remote.difference(&local).count();
+            }
+        }
+        if json {
+            let mut result = serde_json::to_value(&report)?;
+            result["branch"] = name.into();
+            result["head"] = head.into();
+            result["upstream"] = upstream.into();
+            result["ahead"] = ahead.into();
+            result["behind"] = behind.into();
+            result["operation"] = operation.into();
+            println!("{result}");
+            return Ok(());
+        }
+        let tracking = upstream
+            .map(|u| format!("...{u} [ahead {ahead}, behind {behind}]"))
+            .unwrap_or_default();
+        println!(
+            "{} {}{tracking}",
+            if short { "##" } else { "On branch" },
+            name.unwrap_or("HEAD (detached)")
+        );
+    }
+    // Conflict paths have their own section (UU in short output). Keep the
+    // underlying index/disk comparisons available in the JSON report above.
+    if let Some(state) = &merge
+        && state.has_unresolved_conflicts()
+    {
+        let unmerged: std::collections::HashSet<_> =
+            state.conflicts.iter().map(|c| c.path.as_str()).collect();
+        for paths in [
+            &mut report.staged_new,
+            &mut report.staged_modified,
+            &mut report.staged_deleted,
+            &mut report.unstaged_modified,
+            &mut report.unstaged_deleted,
+            &mut report.untracked,
+            &mut report.ignored,
+            &mut report.tracked_ignored,
+        ] {
+            paths.retain(|path| !unmerged.contains(path.as_str()));
+        }
+    }
+    if short {
+        short_report(&report, merge.as_ref());
+        return Ok(());
+    }
+    if !progress.is_empty() {
+        println!("{progress}");
+    }
+    if let Some(state) = &merge {
+        if let Some(action) = action {
+            if progress.is_empty() {
+                println!("{action} in progress: {}", short_hash(&state.merge_head));
+            }
+        } else {
+            println!("You are currently merging.");
+            println!("  MERGE_HEAD: {}", short_hash(&state.merge_head));
+        }
         println!();
 
+        let kind = action.unwrap_or("merge");
         if state.conflicts.is_empty() {
-            println!("All merge conflicts resolved.");
-            println!("Run 'rusty commit' to complete the merge.");
+            println!("All {kind} conflicts resolved.");
         } else {
             println!("Unmerged paths:");
             for conflict in &state.conflicts {
                 println!("  {}: {}", conflict.kind, conflict.path);
             }
+            println!(
+                "Use 'rusty add <path>' for resolved files or 'rusty rm <path>' for deletions."
+            );
+        }
+        match action {
+            Some(name) => println!(
+                "Run 'rusty {name} --continue' to resume or 'rusty {name} --abort' to cancel."
+            ),
+            None => println!(
+                "Run 'rusty commit' to complete the merge or 'rusty merge --abort' to cancel."
+            ),
         }
         println!();
+    } else if action == Some("rebase") {
+        // A blocked destination can stop replay between commits without
+        // creating MERGE_STATE. There is no conflicted commit to skip.
+        println!("Run 'rusty rebase --continue' to retry or 'rusty rebase --abort' to cancel.");
     }
 
     // Show detached HEAD notice if applicable.
@@ -134,7 +313,7 @@ pub fn check_status(repo_path: &Path, include_ignored: bool) -> Result<()> {
         println!();
     }
 
-    if !has_changes && !crate::merge::is_merge_in_progress(repo_path) {
+    if !has_changes && merge.is_none() && !crate::merge::is_merge_in_progress(repo_path) {
         println!("Working tree is clean");
     }
 
@@ -153,10 +332,10 @@ pub fn collect_status(repo_path: &Path, include_ignored: bool) -> Result<StatusR
 
     // 1. Get HEAD files (if any)
     let head_commit = get_head_commit(repo_path)?;
-    let head_files: BTreeMap<String, String> = match &head_commit {
+    let head_files = match &head_commit {
         Some(commit_hash) => {
             let commit = get_commit(repo_path, commit_hash)?;
-            load_tree_files(repo_path, &commit.tree)?
+            load_tree_entries(repo_path, &commit.tree)?
         }
         None => BTreeMap::new(),
     };
@@ -166,8 +345,8 @@ pub fn collect_status(repo_path: &Path, include_ignored: bool) -> Result<StatusR
     // 2. Staged changes: HEAD vs Index
     for (path, entry) in &index.entries {
         match head_files.get(path) {
-            Some(head_hash) => {
-                if &entry.blob_hash != head_hash {
+            Some(head_entry) => {
+                if entry != head_entry {
                     report.staged_modified.push(path.clone());
                 }
             }
@@ -190,11 +369,10 @@ pub fn collect_status(repo_path: &Path, include_ignored: bool) -> Result<StatusR
             continue;
         }
 
-        let disk_hash = objects::hash_file(&disk_path)?;
-        if disk_hash != entry.blob_hash {
+        if !entry.matches_disk(&disk_path)? {
             report.unstaged_modified.push(path.clone());
         }
-        if ignore.explain(path, false).ignored {
+        if include_ignored && ignore.explain(path, false).ignored {
             report.tracked_ignored.push(path.clone());
         }
     }

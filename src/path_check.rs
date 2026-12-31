@@ -178,6 +178,12 @@ pub fn safe_join(repo_root: &Path, rel: &str) -> Result<PathBuf> {
             Ok(meta) if meta.file_type().is_symlink() => {
                 bail!("unsafe path \"{}\": traverses a symlink", joined.display());
             }
+            Ok(meta) if meta.is_dir() && crate::repository::bare_layout(&current) => {
+                bail!(
+                    "unsafe path \"{}\": crosses a bare repository",
+                    joined.display()
+                );
+            }
             Ok(_) => {}
             Err(e)
                 if matches!(
