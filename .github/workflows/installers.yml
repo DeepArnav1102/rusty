@@ -2,6 +2,7 @@ name: Native installers
 on:
   workflow_dispatch:
   push:
+    branches: [testing]
     tags: ['v*']
 permissions:
   contents: read
