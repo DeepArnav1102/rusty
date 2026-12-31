@@ -1,5 +1,7 @@
 use super::*;
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "knowledge-graph")]
+use serde_json::json;
 
 fn edit(root: &Path, op: &str, args: &[&str], success: bool) -> Value {
     let out = run_rusty_output(root, &[&["graph", op, "--json"][..], args].concat());

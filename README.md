@@ -131,11 +131,11 @@ rusty graph export --format mermaid > graph.mmd
 - **Sync with a remote server:**
 
   ```bash
-  rusty remote add origin http://localhost:3000/repos/alice/demo
-  rusty login --server http://localhost:3000
-  rusty push
+  rusty login
+  rusty remote add origin https://rustygoobackend.onrender.com/api/v1/repos/alice/demo
+  rusty push -u origin main
   rusty pull
-  rusty clone http://localhost:3000/repos/alice/demo demo-copy
+  rusty clone https://rustygoobackend.onrender.com/api/v1/repos/alice/demo demo-copy
   ```
 
 ---
@@ -307,6 +307,17 @@ Resolve and stage files, then run `rusty commit` for a merge or `rusty <operatio
 `push --tags` and `fetch --tags` transfer only tags and their reachable objects. They require a server with the [tag endpoint](src/README.md#wire-encoding--sync-rules). They add missing tags and refuse conflicting definitions. Fetching preserves signatures; use `tag -v` to verify them locally.
 
 ### Authentication and accounts
+
+`rusty login` and the TUI default to `https://rustygoobackend.onrender.com`. For another deployment, set `RUSTY_SERVER` or pass `--server` to override it for one login, e.g. `rusty login --server http://localhost:3000` for local development. Rusty appends `/api/v1/auth/cli/login` to the server URL.
+
+For RustyGoo, create the repository on the website first. Use a PAT with `repo:read` for clone, fetch and pull, plus `repo:write` for push. Copy the full repository URL from RustyGoo, including `/api/v1/repos/OWNER/REPO`. Login leaves existing remotes unchanged. Check them with `rusty remote -v` and use `rusty remote set-url origin <URL>` to change one. The URL must use the same scheme, host and port as your login.
+
+If your RustyGoo remote still points to `api.rustygoo.publicvm.com`, sign in on the new host and update the remote, replacing `alice/demo` with your owner and repository:
+
+```bash
+rusty login
+rusty remote set-url origin https://rustygoobackend.onrender.com/api/v1/repos/alice/demo
+```
 
 ```bash
 rusty login --server https://example.org --email alice@example.org

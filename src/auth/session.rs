@@ -1,4 +1,4 @@
-use super::{Credentials, DEFAULT_SERVER, authenticated_url, client, profiles};
+use super::{Credentials, authenticated_url, client, default_server, profiles};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -29,11 +29,10 @@ fn token_input() -> Result<String> {
     io::stderr().flush()?;
     let mut token = String::new();
     loop {
-        if let Event::Key(key) = event::read()?
-            && key.kind != KeyEventKind::Release
-        {
-            match key.code {
-                KeyCode::Enter => return Ok(token),
+        match event::read()? {
+            Event::Paste(text) => token.push_str(&text),
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Enter => return Ok(token.trim().into()),
                 KeyCode::Backspace => {
                     token.pop();
                 }
@@ -43,7 +42,8 @@ fn token_input() -> Result<String> {
                 }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => token.push(c),
                 _ => {}
-            }
+            },
+            _ => {}
         }
     }
 }
@@ -72,7 +72,9 @@ fn verify(mut creds: Credentials) -> Result<Credentials> {
         if status == reqwest::StatusCode::NOT_FOUND {
             continue;
         }
-        ensure!(status.is_success(), "Authentication failed ({status})");
+        if !status.is_success() {
+            return Err(creds.http_error(&response, "Authentication failed"));
+        }
         // Never print server error bodies: they can contain the submitted token.
         let data: Value = response.json().context("Invalid authentication response")?;
         let user = data.pointer("/data/user").or_else(|| data.get("user"));
@@ -115,6 +117,14 @@ fn verify(mut creds: Credentials) -> Result<Credentials> {
 }
 
 pub(crate) fn login_and_save(server: &str, email: String, token: String) -> Result<Credentials> {
+    ensure!(
+        !token.is_empty(),
+        "No personal access token received. Paste the token at the hidden prompt, then press Enter."
+    );
+    ensure!(
+        !token.chars().any(char::is_whitespace),
+        "Invalid token: paste only the personal access token, without spaces or line breaks."
+    );
     let creds = verify(Credentials {
         server: server.trim_end_matches('/').into(),
         email,
@@ -141,10 +151,12 @@ pub fn login(server: Option<String>, email: Option<String>, token_stdin: bool) -
         );
         return Ok(());
     }
-    let server = server
-        .or_else(|| env::var("RUSTY_SERVER").ok())
-        .unwrap_or_else(|| DEFAULT_SERVER.into());
-    authenticated_url(&server)?;
+    let implicit_server = server.is_none();
+    let server = server.unwrap_or_else(default_server);
+    let url = authenticated_url(&server)?;
+    if implicit_server && !token_stdin {
+        eprintln!("Server: {}", url.origin().ascii_serialization());
+    }
     let email = match email.or_else(|| env::var("RUSTY_EMAIL").ok()) {
         Some(email) => email,
         None if token_stdin => bail!("--token-stdin requires --email or RUSTY_EMAIL"),

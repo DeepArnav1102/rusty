@@ -1297,35 +1297,36 @@ fn draw_remote_screen(f: &mut Frame, app: &App, area: Rect) {
         area.height.saturating_sub(2),
     );
 
-    let mut lines = Vec::new();
-    lines.push(Line::from(vec![
-        Span::styled(
-            "Configured Upstream: ",
-            Style::default().fg(Theme::TEXT_MUTED),
-        ),
-        Span::styled(
-            app.repo
-                .remote_origin
-                .as_deref()
-                .unwrap_or("No origin configured"),
-            Style::default()
-                .fg(Theme::ACCENT_CYAN)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ]));
-    lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled(
-            "[R] Add/Update Remote",
-            Style::default().fg(Theme::ACCENT_BLUE),
-        ),
-        Span::raw("   "),
-        Span::styled("[F] Fetch", Style::default().fg(Theme::ACCENT_GREEN)),
-        Span::raw("   "),
-        Span::styled("[P] Push", Style::default().fg(Theme::ACCENT_PURPLE)),
-        Span::raw("   "),
-        Span::styled("[U] Pull", Style::default().fg(Theme::ACCENT_YELLOW)),
-    ]));
+    let lines = vec![
+        Line::from(vec![
+            Span::styled(
+                "Configured Upstream: ",
+                Style::default().fg(Theme::TEXT_MUTED),
+            ),
+            Span::styled(
+                app.repo
+                    .remote_origin
+                    .as_deref()
+                    .unwrap_or("No origin configured"),
+                Style::default()
+                    .fg(Theme::ACCENT_CYAN)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                "[R] Add/Update Remote",
+                Style::default().fg(Theme::ACCENT_BLUE),
+            ),
+            Span::raw("   "),
+            Span::styled("[F] Fetch", Style::default().fg(Theme::ACCENT_GREEN)),
+            Span::raw("   "),
+            Span::styled("[P] Push", Style::default().fg(Theme::ACCENT_PURPLE)),
+            Span::raw("   "),
+            Span::styled("[U] Pull", Style::default().fg(Theme::ACCENT_YELLOW)),
+        ]),
+    ];
 
     f.render_widget(Paragraph::new(lines), inner);
 }
@@ -1845,7 +1846,7 @@ fn draw_remote_add_modal(f: &mut Frame, app: &App) {
     render_input_box(
         f,
         inner[1],
-        "Remote URL (e.g. http://localhost:3000)",
+        "Remote URL (…/api/v1/repos/OWNER/REPO)",
         &app.remote_url,
         app.cursor_pos,
         app.remote_field == RemoteField::Url,

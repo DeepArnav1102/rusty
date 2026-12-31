@@ -572,7 +572,10 @@ pub enum Commands {
     Rm(RmArgs),
     /// Authenticate with a server and save the account credentials
     Login {
-        #[arg(short, long, visible_alias = "s")]
+        #[arg(short, long, visible_alias = "s", help = format!(
+            "Server URL without /api/v1 (defaults to RUSTY_SERVER or {})",
+            crate::auth::DEFAULT_SERVER
+        ))]
         server: Option<String>,
         #[arg(long)]
         email: Option<String>,

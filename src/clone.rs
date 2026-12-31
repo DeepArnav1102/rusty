@@ -8,7 +8,9 @@ use crate::{auth, branch, checkout, fetch, remote, repository, state::transactio
 
 #[derive(clap::Args, Debug)]
 pub struct Options {
+    /// Repository URL, including the owner and repository name on RustyGoo
     url: String,
+    /// New directory to create (defaults to the final URL component)
     directory: Option<PathBuf>,
     /// Select the initial local branch, including nested names
     #[arg(short, long)]
@@ -42,7 +44,7 @@ pub fn run(options: Options) -> Result<()> {
     };
     ensure!(
         !target.is_symlink() && !target.try_exists()?,
-        "destination path '{}' already exists",
+        "destination path '{}' already exists. Choose a new directory with `rusty clone <URL> <DIRECTORY>`.",
         target.display()
     );
     if let Some(branch) = &options.branch {

@@ -151,6 +151,22 @@ fn existing_destination_and_invalid_options_are_never_mutated() {
 }
 
 #[test]
+fn hosted_clone_uses_repository_name_and_accepts_a_different_destination() {
+    let r = Repo::new();
+    let (origin, handle) = server(vec![(200, json!({"branches":[]})); 2]);
+    r.remote(&origin, &origin);
+    let url = format!("{origin}/api/v1/repos/alice/rusty/");
+    r.run(&["clone", &url]);
+    assert!(r.root.join("rusty/.rusty/config").is_file());
+    r.put("rusty/keep", b"original");
+    r.refuse(&["clone", &url], "rusty clone <URL> <DIRECTORY>");
+    r.run(&["clone", &url, "rusty-copy"]);
+    assert_eq!(r.read("rusty/keep"), b"original");
+    assert!(r.root.join("rusty-copy/.rusty/config").is_file());
+    assert_eq!(handle.join().unwrap().len(), 2);
+}
+
+#[test]
 fn empty_remote_keeps_an_unborn_main() {
     let mut r = Repo::new();
     r.run(&[

@@ -43,6 +43,50 @@ fn account(r: &Repo, extra: &[&str]) -> Value {
 }
 
 #[test]
+fn login_shows_the_hosted_default_before_prompting_for_credentials() {
+    let r = Repo::new();
+    let out = cli(&r).arg("login").stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Server: https://rustygoobackend.onrender.com\nEmail: "),
+        "{stderr}"
+    );
+    assert!(!r.home.join(".rusty/credentials.json").exists());
+}
+
+#[test]
+fn server_override_alone_supports_saved_login_and_rustygoo_repo_paths() {
+    let r = Repo::new();
+    let (url, handle) = server(vec![
+        (
+            200,
+            json!({"success":true, "data":{"user":{"username":"alice"}}}),
+        ),
+        (200, json!({"success":true, "branches":[]})),
+    ]);
+    let mut child = cli(&r)
+        .env("RUSTY_SERVER", &url)
+        .args(["login", "--email", "alice@example.org", "--token-stdin"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "git_pat_example").unwrap();
+    ok(child.wait_with_output().unwrap());
+    r.run(&[
+        "remote",
+        "add",
+        "origin",
+        &format!("{url}/api/v1/repos/alice/demo"),
+    ]);
+    r.run(&["fetch"]);
+    let requests = handle.join().unwrap();
+    assert!(requests[0].starts_with("post /api/v1/auth/cli/login "));
+    assert!(requests[1].starts_with("get /api/v1/repos/alice/demo/refs "));
+    assert!(requests[1].contains("authorization: bearer git_pat_example"));
+}
+
+#[test]
 fn fallback_only_on_two_not_found_responses_and_private_storage() {
     let r = Repo::new();
     let (url, handle) = server(vec![
@@ -86,11 +130,11 @@ fn rejection_preserves_existing_session_and_never_prints_server_body() {
     ok(login(&r, &url, "one@example.org", "stored-token"));
     let path = r.home.join(".rusty/credentials.json");
     let before = fs::read(&path).unwrap();
-    assert!(
-        !login(&r, &url, "one@example.org", "rejected-token")
-            .status
-            .success()
-    );
+    let rejected = login(&r, &url, "one@example.org", "rejected-token");
+    assert!(!rejected.status.success());
+    let message = String::from_utf8_lossy(&rejected.stderr);
+    assert!(message.contains("401 Unauthorized") && message.contains("account email"));
+    assert!(message.contains("request ID: test-request-123"));
     assert!(
         !login(&r, &url, "one@example.org", "unverified-token")
             .status
@@ -237,7 +281,7 @@ fn terminal_hides_pat_and_restores_echo_on_success_and_cancel() {
         os::fd::{AsRawFd, FromRawFd},
     };
     let r = Repo::new();
-    let (url, handle) = server(vec![(200, json!({"success":true}))]);
+    let (url, handle) = server(vec![(200, json!({"success":true})); 2]);
     let mut master = -1;
     let mut slave = -1;
     // SAFETY: openpty initializes the two output descriptors on success;
@@ -263,7 +307,13 @@ fn terminal_hides_pat_and_restores_echo_on_success_and_cancel() {
             settings.assume_init().c_lflag & libc::ECHO != 0
         }
     };
-    for input in ["\x03", "interactive-secret\r"] {
+    for (input, error) in [
+        ("\x03", Some("Login cancelled")),
+        ("\r", Some("No personal access token received")),
+        ("two words\r", Some("without spaces")),
+        ("  interactive-secret \r", None),
+        ("\x1b[200~ git_pat_pasted\n\x1b[201~\r", None),
+    ] {
         assert!(echo());
         let mut child = cli(&r)
             .args(["login", "--server", &url, "--email", "one@example.org"])
@@ -281,15 +331,20 @@ fn terminal_hides_pat_and_restores_echo_on_success_and_cancel() {
         assert!(!echo());
         master.write_all(input.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
-        assert_eq!(
-            out.status.success(),
-            input != "\x03",
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), error.is_none(), "{stderr}");
+        if let Some(error) = error {
+            assert!(stderr.contains(error), "{stderr}");
+        }
+        for stream in [&out.stdout, &out.stderr] {
+            let text = String::from_utf8_lossy(stream);
+            assert!(!text.contains("git_pat_pasted") && !text.contains("interactive-secret"));
+        }
         assert!(echo());
     }
-    assert!(handle.join().unwrap()[0].contains("interactive-secret"));
+    let requests = handle.join().unwrap();
+    assert!(requests[0].contains("\"pat\":\"interactive-secret\""));
+    assert!(requests[1].contains("\"pat\":\"git_pat_pasted\""));
 }
 
 #[test]

@@ -309,7 +309,7 @@ impl App {
 
             auth_email: String::new(),
             auth_token: String::new(),
-            auth_server: "http://localhost:3000".to_string(),
+            auth_server: auth::default_server(),
             auth_field: AuthField::Email,
             auth_error: None,
 
@@ -321,7 +321,7 @@ impl App {
             input_rm_path: String::new(),
 
             remote_name: "origin".to_string(),
-            remote_url: "http://localhost:3000".to_string(),
+            remote_url: String::new(),
             remote_field: RemoteField::Name,
 
             selected_branch_idx: 0,
@@ -536,7 +536,12 @@ impl App {
             }
             NavSection::Remote => {
                 self.remote_name = "origin".to_string();
-                self.remote_url = "http://localhost:3000".to_string();
+                let server = self
+                    .creds
+                    .as_ref()
+                    .map(|c| c.server.clone())
+                    .unwrap_or_else(auth::default_server);
+                self.remote_url = format!("{}/api/v1/repos/", server.trim_end_matches('/'));
                 self.remote_field = RemoteField::Name;
                 self.cursor_pos = self.remote_name.chars().count();
                 self.active_modal = ActiveModal::PromptRemoteAdd;
@@ -564,7 +569,7 @@ impl App {
     // Backend Execution Handlers
     pub fn run_init(&mut self) {
         self.log_cmd("rusty init");
-        let (res, out) = capture_stdout(|| crate::repository::init());
+        let (res, out) = capture_stdout(crate::repository::init);
         if !out.trim().is_empty() {
             self.log_plain(out.trim());
         }
@@ -886,6 +891,10 @@ impl App {
             self.log_error("Remote name and URL cannot be empty.");
             return;
         }
+        if url.trim_end_matches('/').ends_with("/api/v1/repos") {
+            self.log_error("Complete the repository URL with OWNER/REPO.");
+            return;
+        }
 
         self.log_cmd(&format!("rusty remote add {} {}", name, url));
         let (res, out) = capture_stdout(|| crate::remote::add_remote(&repo_path, name, url));
@@ -995,7 +1004,7 @@ impl App {
         let email = self.auth_email.trim().to_string();
         let token = self.auth_token.trim().to_string();
         let server = if self.auth_server.trim().is_empty() {
-            "http://localhost:3000".to_string()
+            auth::default_server()
         } else {
             self.auth_server.trim().trim_end_matches('/').to_string()
         };
@@ -1253,10 +1262,8 @@ fn handle_main_keys(app: &mut App, code: KeyCode, _modifiers: KeyModifiers) {
         KeyCode::PageDown => {
             app.output_scroll = app.output_scroll.saturating_sub(5);
         }
-        KeyCode::Esc => {
-            if app.current_view != NavSection::Dashboard {
-                app.select_nav_section(NavSection::Dashboard);
-            }
+        KeyCode::Esc if app.current_view != NavSection::Dashboard => {
+            app.select_nav_section(NavSection::Dashboard);
         }
         _ => {}
     }
