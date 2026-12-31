@@ -1269,36 +1269,46 @@ pub enum StashCommands {
 
 #[derive(Subcommand, Debug)]
 pub enum RemoteCommands {
+    /// List configured remotes
     List,
-    Add {
-        name: String,
-        url: String,
-    },
+    /// Add a named remote URL
+    Add { name: String, url: String },
+    /// Remove a remote, its tracking refs and related upstreams
     #[command(alias = "rm")]
-    Remove {
-        name: String,
-    },
-    Rename {
-        name: String,
-        new: String,
-    },
-    SetUrl {
-        name: String,
-        url: String,
-    },
-    GetUrl {
-        name: String,
-    },
+    Remove { name: String },
+    /// Rename a remote and migrate its tracking refs and upstreams
+    Rename { name: String, new: String },
+    /// Update the URL of an existing remote
+    SetUrl { name: String, url: String },
+    /// Print the configured URL for a remote
+    GetUrl { name: String },
     /// Show the URL and locally cached remote branches
-    Show {
-        name: String,
-    },
+    Show { name: String },
 }
 
 #[cfg(test)]
 mod tests {
     use super::Cli;
-    use clap::CommandFactory;
+    use clap::{Command, CommandFactory};
+
+    fn assert_descriptions(cmd: &Command, path: &str) {
+        for sub in cmd.get_subcommands() {
+            if sub.get_name() == "help" {
+                continue;
+            }
+            let full = if path.is_empty() {
+                sub.get_name().to_string()
+            } else {
+                format!("{path} {}", sub.get_name())
+            };
+            assert!(
+                sub.get_about()
+                    .is_some_and(|text| !text.to_string().trim().is_empty()),
+                "Missing description for {full}"
+            );
+            assert_descriptions(sub, &full);
+        }
+    }
 
     #[test]
     fn all_subcommands_have_consistent_flags() {
@@ -1307,13 +1317,6 @@ mod tests {
 
     #[test]
     fn every_top_level_command_has_a_description() {
-        for cmd in Cli::command().get_subcommands() {
-            assert!(
-                cmd.get_about()
-                    .is_some_and(|text| !text.to_string().trim().is_empty()),
-                "Missing description for {}",
-                cmd.get_name()
-            );
-        }
+        assert_descriptions(&Cli::command(), "");
     }
 }

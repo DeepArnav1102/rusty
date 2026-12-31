@@ -37,7 +37,7 @@ pub fn resolve_revision(repo_path: &Path, rev_str: &str) -> Result<ResolvedRevis
 
     // Resolve base to (commit_id, Option<ref_name>)
     let (mut current_commit_id, mut initial_ref_name, mut annotation) =
-        resolve_base_commit(repo_path, &base_spec)?;
+        resolve_base_commit(repo_path, &base_spec, true)?;
 
     // If modifiers were applied, initial_ref_name is no longer the exact ref target
     if !modifiers.is_empty() {
@@ -175,11 +175,14 @@ type BaseRevision = (String, Option<String>, Option<crate::tag::Annotation>);
 // A command may resolve the same base repeatedly (e.g. topic and topic~1).
 // Deduplicate diagnostics only; always resolve the current ref contents.
 pub(crate) fn warn_ambiguous(repo: &Path, base: &str, selected: &str, alternatives: &[String]) {
-    let others: Vec<_> = alternatives
+    let mut others: Vec<String> = alternatives
         .iter()
         .filter(|name| safe_join(repo, name).is_ok_and(|path| path.is_file()))
-        .map(String::as_str)
+        .cloned()
         .collect();
+    if is_valid_hex(base) && base.len() >= 4 && find_commit_by_hash_or_prefix(repo, base).is_ok() {
+        others.push(format!("commit {base}"));
+    }
     if others.is_empty() {
         return;
     }
@@ -196,7 +199,7 @@ pub(crate) fn warn_ambiguous(repo: &Path, base: &str, selected: &str, alternativ
     }
 }
 
-fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<BaseRevision> {
+fn resolve_base_commit(repo_path: &Path, base: &str, warn: bool) -> Result<BaseRevision> {
     if matches!(
         base,
         "@{u}" | "@{upstream}" | "HEAD@{u}" | "HEAD@{upstream}"
@@ -263,7 +266,9 @@ fn resolve_base_commit(repo_path: &Path, base: &str) -> Result<BaseRevision> {
                 return Ok((tag.target, None, tag.annotation));
             }
             validate_object_hash(&hash)?;
-            warn_ambiguous(repo_path, base, &name, remaining.as_slice());
+            if warn {
+                warn_ambiguous(repo_path, base, &name, remaining.as_slice());
+            }
             return Ok((hash, name.starts_with("refs/heads/").then_some(name), None));
         }
     }
@@ -288,7 +293,8 @@ fn is_valid_hex(s: &str) -> bool {
 pub fn abbreviate(p: &Path, id: &str) -> Result<String> {
     for len in 7..=id.len() {
         let prefix = &id[..len];
-        if resolve_base_commit(p, prefix).is_ok_and(|(hash, name, _)| hash == id && name.is_none())
+        if resolve_base_commit(p, prefix, false)
+            .is_ok_and(|(hash, name, _)| hash == id && name.is_none())
         {
             return Ok(prefix.to_owned());
         }

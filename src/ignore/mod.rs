@@ -393,7 +393,7 @@ pub fn repo_relative(repo_root: &Path, raw: &str) -> Result<String> {
         std::env::current_dir()?.join(input)
     };
 
-    let absolute = canonicalize_best_effort(&absolute)?;
+    let absolute = crate::path_check::canonicalize_best_effort(&absolute)?;
     let relative = absolute
         .strip_prefix(repo_root)
         .with_context(|| format!("path is outside the repository: {raw}"))?;
@@ -415,33 +415,6 @@ pub fn repo_relative(repo_root: &Path, raw: &str) -> Result<String> {
     Ok(components.join("/"))
 }
 
-/// Canonicalize the deepest existing ancestor and re-append the missing tail,
-/// so paths that do not exist yet still resolve inside the repository.
-fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return Ok(path.canonicalize()?);
-    }
-
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let mut current = path;
-    loop {
-        if let Some(name) = current.file_name() {
-            tail.push(name.to_os_string());
-        }
-        match current.parent() {
-            Some(parent) if parent.exists() => {
-                let mut resolved = parent.canonicalize()?;
-                for part in tail.iter().rev() {
-                    resolved.push(part);
-                }
-                return Ok(resolved);
-            }
-            Some(parent) => current = parent,
-            None => return Ok(path.to_path_buf()),
-        }
-    }
-}
-
 /// Implementation of `rusty check-ignore`. Returns true when any path matched.
 pub fn check_ignore(
     repo_path: &Path,
@@ -449,6 +422,19 @@ pub fn check_ignore(
     verbose: bool,
     json: bool,
     non_matching: bool,
+) -> Result<bool> {
+    let mut stdout = std::io::stdout().lock();
+    check_ignore_to(repo_path, paths, verbose, json, non_matching, &mut stdout)
+}
+
+/// Write `rusty check-ignore` results to any writer. Returns true when any path matched.
+pub fn check_ignore_to(
+    repo_path: &Path,
+    paths: &[String],
+    verbose: bool,
+    json: bool,
+    non_matching: bool,
+    out: &mut impl std::io::Write,
 ) -> Result<bool> {
     let repo_root = repo_path
         .parent()
@@ -470,7 +456,7 @@ pub fn check_ignore(
         if json {
             rows.push(serde_json::json!({"path":raw,"ignored":decision.ignored,"source":decision.source,"pattern":decision.pattern}));
         } else if !decision.ignored {
-            println!("::\t{raw}");
+            writeln!(out, "::\t{raw}")?;
         } else if verbose {
             let source = decision
                 .source
@@ -478,14 +464,38 @@ pub fn check_ignore(
                 .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "internal".to_string());
             let pattern = decision.pattern.unwrap_or_default();
-            println!("{source}:{pattern}\t{raw}");
+            writeln!(out, "{source}:{pattern}\t{raw}")?;
         } else {
-            println!("{raw}");
+            writeln!(out, "{raw}")?;
         }
     }
 
     if json {
-        println!("{}", serde_json::to_string(&rows)?);
+        writeln!(out, "{}", serde_json::to_string(&rows)?)?;
     }
     Ok(any_ignored)
+}
+
+#[cfg(test)]
+mod writer_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn check_ignore_to_writes_json_to_custom_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let rusty = dir.path().join(".rusty");
+        fs::create_dir_all(&rusty).unwrap();
+        fs::write(dir.path().join(".rustyignore"), "*.log\n").unwrap();
+        let paths = vec![
+            dir.path().join("app.log").to_string_lossy().into_owned(),
+            dir.path().join("main.rs").to_string_lossy().into_owned(),
+        ];
+        let mut buf = Vec::new();
+        let matched = check_ignore_to(&rusty, &paths, false, true, true, &mut buf).unwrap();
+        assert!(matched);
+        let parsed: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(parsed[0]["ignored"], true);
+        assert_eq!(parsed[1]["ignored"], false);
+    }
 }

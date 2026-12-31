@@ -466,8 +466,6 @@ pub(crate) fn merge_locked(
     );
     let strategy = options.strategy.unwrap_or_default();
     if ff && !options.no_ff && !options.squash && strategy == Strategy::ThreeWay {
-        println!("Fast-forwarding...");
-
         let target_files = load_tree_entries(repo_path, &target_commit.tree)?;
 
         if options.dry_run {
@@ -481,6 +479,8 @@ pub(crate) fn merge_locked(
             .preview(&ours);
             return Ok(());
         }
+
+        println!("Fast-forwarding...");
 
         let mut tx = Transaction::new(repo_path, "merge fast-forward");
         let saved = crate::stash::checkout_with_autostash(
