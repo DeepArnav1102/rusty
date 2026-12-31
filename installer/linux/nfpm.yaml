@@ -1,0 +1,30 @@
+name: rusty-setup
+arch: amd64
+platform: linux
+version: ${RUSTY_VERSION}
+release: "1"
+maintainer: Rusty <DeepArnav1102@users.noreply.github.com>
+homepage: https://github.com/DeepArnav1102/rusty
+description: Open Rusty Setup from Applications to install or remove Rusty.
+license: LicenseRef-Rusty
+contents:
+  - src: data/usr/lib/rusty-setup/
+    dst: /usr/lib/rusty-setup/
+    type: tree
+  - src: data/usr/share/applications/rusty-setup.desktop
+    dst: /usr/share/applications/rusty-setup.desktop
+overrides:
+  archlinux:
+    depends:
+      - python
+      - python-gobject
+      - gtk3
+      - glibc>=2.39
+      - gcc-libs
+  rpm:
+    depends:
+      - python3
+      - python3-gobject
+      - gtk3
+      - glibc >= 2.39
+      - libgcc

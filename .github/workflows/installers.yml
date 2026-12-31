@@ -41,9 +41,11 @@ jobs:
         run: |
           dpkg-deb --info target/setup/out/*.deb
           dpkg-deb --extract target/setup/out/*.deb target/extracted
+          tar --zstd -tf target/setup/out/*.pkg.tar.zst | grep 'usr/lib/rusty-setup/setup.py'
           python installer/linux/test_setup.py
           sudo apt-get update
-          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb xauth
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 xvfb xauth rpm
+          rpm -qpl target/setup/out/*.rpm | grep '/usr/lib/rusty-setup/setup.py'
           timeout 60 xvfb-run -a /usr/bin/python3 installer/linux/test_wizard.py
       - uses: actions/upload-artifact@v4
         with:
@@ -84,6 +86,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           assets=()
           for file in "Rusty-Setup-$version-x64.exe" "Rusty-Setup-$version-amd64.deb" \
+                      "rusty-setup-$version-1-x86_64.pkg.tar.zst" "rusty-setup-$version-1.x86_64.rpm" \
                       "Rusty-$version-arm64.pkg" "Rusty-$version-x86_64.pkg" \
                       "Uninstall-Rusty-$version-arm64.pkg" "Uninstall-Rusty-$version-x86_64.pkg"; do
             test -s "$file"

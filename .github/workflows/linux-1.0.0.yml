@@ -1,0 +1,37 @@
+name: Add Arch and Fedora packages to Rusty 1.0.0
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/linux-1.0.0.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Repackage the verified 1.0.0 installer
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/DeepArnav1102/rusty/releases/download/1.0.0/Rusty-Setup-1.0.0-amd64.deb -o original.deb
+          echo '146bf710ee8d40497717180009a714ca9d1d92f9bf555e9e9cc6dc481b53b823  original.deb' | sha256sum -c -
+          mkdir -p target/setup/data
+          dpkg-deb -x original.deb target/setup/data
+          bash installer/linux/packages.sh 1.0.0
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools
+          for package in target/setup/out/*; do
+            extracted=$(mktemp -d)
+            bsdtar -xf "$package" -C "$extracted"
+            diff -qr target/setup/data/usr "$extracted/usr"
+          done
+      - name: Add the new assets without replacing existing files
+        working-directory: target/setup/out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for file in *.rpm *.pkg.tar.zst; do sha256sum "$file" > "$file.sha256"; done
+          gh release upload 1.0.0 --repo "$GITHUB_REPOSITORY" ./*
