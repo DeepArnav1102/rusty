@@ -4,6 +4,21 @@ Release from a clean, reviewed commit. The [root workflow](.github/workflows/ci.
 checks pushes and pull requests, can be dispatched manually and runs weekly
 to catch new advisories. It does not publish artifacts.
 
+## V1 CLI milestone complete — 2027-01-01
+
+The V1 audit covers the 44 top-level commands in the default build at
+`06ed73a` (excluding generated help). It includes `rev-parse`, `gc` and
+`prune`. The following standalone commands are deferred beyond V1:
+
+- `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `rev-list`
+- `apply`, `archive`, `describe`, `shortlog`, `maintenance`
+- `worktree`, `bundle`, `rerere`, `sparse-checkout`
+
+This milestone records the CLI scope. Package versions, release tags and
+publication follow the release policy below. Remote tests use loopback
+servers; verify atomic push support on the target server before relying
+on it. Follow the [installer checklist](installer/exe.md) before distribution.
+
 ## Supported builds
 
 The release target is Linux x86-64. Test Rust **1.88.0** (the minimum) and

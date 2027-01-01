@@ -63,6 +63,10 @@ impl Repo {
         fs::write(path, data).unwrap();
     }
 
+    #[allow(
+        dead_code,
+        reason = "Only some integration test binaries read worktree files"
+    )]
     pub fn read(&self, path: &str) -> Vec<u8> {
         fs::read(self.root.join(path)).unwrap()
     }
@@ -72,6 +76,10 @@ impl Repo {
         self.run(&["add", path]);
     }
 
+    #[allow(
+        dead_code,
+        reason = "Only some integration test binaries need the branch fixture"
+    )]
     pub fn base(&self) {
         self.stage("keep", "base");
         self.stage("file", "base");

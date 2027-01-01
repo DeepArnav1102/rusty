@@ -182,7 +182,7 @@ fn server(responses: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Vec<
                 String::new()
             };
             let body = body.to_string();
-            write!(stream, "HTTP/1.1 {status} Test\r\n{location}Content-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{body}", body.len()).unwrap();
+            write!(stream, "HTTP/1.1 {status} Test\r\n{location}X-Request-Id: test-request-123\r\nContent-Length: {}\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{body}", body.len()).unwrap();
         }
         requests
     });

@@ -48,6 +48,13 @@ use std::path::{Path, PathBuf};
 /// The harness either builds its own temporary synthetic fixture or, when
 /// [`BenchOptions::repo`] is set, indexes that repository into an isolated
 /// temporary store. It never mutates the repository it is invoked from.
+#[cfg_attr(
+    not(feature = "knowledge-graph"),
+    expect(
+        dead_code,
+        reason = "The disabled benchmark stub accepts the same CLI options"
+    )
+)]
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
     pub json: bool,

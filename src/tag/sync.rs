@@ -34,11 +34,9 @@ impl Remote {
         let client = auth::require_auth(&origin)?.connect()?;
         let url = format!("{}/tags", origin.trim_end_matches('/'));
         let response = client.request(Method::GET, &url, 30)?.send()?;
-        ensure!(
-            response.status().is_success(),
-            "Cannot list remote tags ({})",
-            response.status()
-        );
+        if !response.status().is_success() {
+            return Err(client.http_error(&response, "Cannot list remote tags"));
+        }
         let data: Advertisement = response.json().context("Invalid remote tag list")?;
         let mut tags = BTreeMap::new();
         for NamedTag { name, tag } in data.tags {
@@ -108,12 +106,13 @@ pub(crate) fn push(p: &Path, name: &str, dry_run: bool) -> Result<()> {
         .client
         .request(Method::POST, &remote.url, 30)?
         .json(&Advertisement { tags })
-        .send()?;
-    ensure!(
-        response.status().is_success(),
-        "Remote rejected tag creation ({})",
-        response.status()
-    );
+        .send()
+        .context("Tag publication outcome unknown; fetch --tags before retrying")?;
+    if !response.status().is_success() {
+        return Err(remote
+            .client
+            .http_error(&response, "Remote rejected tag creation"));
+    }
     println!("Published {count} tag(s)");
     Ok(())
 }

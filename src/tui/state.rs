@@ -131,17 +131,17 @@ pub fn load_repo_details() -> RepoDetails {
     let head_path = repo_path.join("HEAD");
     let mut current_branch = "main".to_string();
     let mut is_detached = false;
-    if head_path.exists() {
-        if let Ok(content) = fs::read_to_string(&head_path) {
-            let content = content.trim();
-            if let Some(b) = content.strip_prefix("ref: refs/heads/") {
-                current_branch = b.trim().to_string();
-            } else if let Some(b) = content.strip_prefix("ref: ") {
-                current_branch = b.trim().to_string();
-            } else if !content.is_empty() {
-                is_detached = true;
-                current_branch = format!("detached:{}", &content[..8.min(content.len())]);
-            }
+    if head_path.exists()
+        && let Ok(content) = fs::read_to_string(&head_path)
+    {
+        let content = content.trim();
+        if let Some(b) = content.strip_prefix("ref: refs/heads/") {
+            current_branch = b.trim().to_string();
+        } else if let Some(b) = content.strip_prefix("ref: ") {
+            current_branch = b.trim().to_string();
+        } else if !content.is_empty() {
+            is_detached = true;
+            current_branch = format!("detached:{}", &content[..8.min(content.len())]);
         }
     }
 
@@ -386,10 +386,10 @@ fn collect_refs(root: &Path, current: &Path, names: &mut Vec<String>) -> Result<
         let path = entry.path();
         if path.is_dir() {
             collect_refs(root, &path, names)?;
-        } else if path.is_file() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                names.push(rel.to_string_lossy().replace('\\', "/"));
-            }
+        } else if path.is_file()
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            names.push(rel.to_string_lossy().replace('\\', "/"));
         }
     }
     Ok(())
