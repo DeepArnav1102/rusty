@@ -123,6 +123,7 @@ impl KgConfig {
     }
 
     /// Return the resolved enforcement policy for hooks and checks.
+    #[cfg(any(test, feature = "knowledge-graph"))]
     pub fn policy(&self) -> Policy {
         Policy {
             enabled: self.enabled,
@@ -226,6 +227,7 @@ fn validate_store_setting(repo: Option<&Path>, path: &Path) -> Result<()> {
 }
 
 /// Resolved enforcement policy for knowledge-graph hooks and checks.
+#[cfg(any(test, feature = "knowledge-graph"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     pub enabled: bool,

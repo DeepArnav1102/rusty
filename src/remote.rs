@@ -211,23 +211,7 @@ pub fn send_object(
         .context("Could not reach remote")?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body_str = response.text().unwrap_or_default();
-
-        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-            anyhow::bail!(
-                "Authentication failed. Run `rusty login` to authenticate with your website email and PAT token.\nServer: {}",
-                body_str
-            );
-        }
-
-        anyhow::bail!(
-            "Failed to send {} {}: ({}) {}",
-            object_type,
-            hash,
-            status,
-            body_str
-        );
+        return Err(creds.http_error(&response, &format!("Failed to send {object_type} {hash}")));
     }
 
     Ok(())
@@ -248,11 +232,9 @@ pub fn object_exists(origin: &str, hash: &str, creds: &RemoteClient) -> Result<b
     if response.status().as_u16() == 404 {
         return Ok(false);
     }
-    anyhow::ensure!(
-        response.status().is_success(),
-        "Object check failed ({})",
-        response.status()
-    );
+    if !response.status().is_success() {
+        return Err(creds.http_error(&response, "Object check failed"));
+    }
 
     let data: serde_json::Value = response.json()?;
 
@@ -282,24 +264,14 @@ pub fn update_ref(
         .request(Method::POST, &url, 30)?
         .json(&body)
         .send()
-        .context("Could not reach remote")?;
+        .context("Remote update outcome unknown; fetch before retrying")?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body_str = response.text().unwrap_or_default();
-
-        if status == reqwest::StatusCode::CONFLICT || status == reqwest::StatusCode::BAD_REQUEST {
-            anyhow::bail!(
-                "Updates were rejected because the remote contains work that you do not have locally. Run 'rusty pull' first.\nServer: {}",
-                body_str
-            );
-        }
-
-        anyhow::bail!(
-            "Failed to update remote branch reference ({}): {}",
-            status,
-            body_str
-        );
+        let message = match response.status().as_u16() {
+            409 | 412 => "Update rejected; fetch and review the remote changes",
+            _ => "Remote branch update rejected",
+        };
+        return Err(creds.http_error(&response, message));
     }
 
     Ok(())
@@ -319,10 +291,7 @@ pub fn get_ref(origin: &str, branch: &str, creds: &RemoteClient) -> Result<Strin
         .context("Could not reach remote")?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-
-        anyhow::bail!("Failed to get remote ref {} ({}): {}", branch, status, body);
+        return Err(creds.http_error(&response, "Failed to get remote ref"));
     }
 
     let data: serde_json::Value = response.json()?;
@@ -356,10 +325,7 @@ pub(crate) fn advertisement(origin: &str, creds: &RemoteClient) -> Result<Advert
         .context("Could not reach remote")?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-
-        anyhow::bail!("Could not fetch remote branches ({}): {}", status, body);
+        return Err(creds.http_error(&response, "Could not fetch remote branches"));
     }
 
     #[derive(serde::Deserialize)]
@@ -414,12 +380,11 @@ pub(crate) fn compare_and_swap(
         .context("Remote update outcome unknown; fetch before retrying")?;
     let status = response.status();
     if matches!(status.as_u16(), 409 | 412) {
-        anyhow::bail!("Stale lease: remote branch changed during push ({status})");
+        return Err(creds.http_error(&response, "Stale lease: remote branch changed during push"));
     }
-    ensure!(
-        status.is_success(),
-        "Atomic remote update rejected ({status})"
-    );
+    if !status.is_success() {
+        return Err(creds.http_error(&response, "Atomic remote update rejected"));
+    }
     let ack: serde_json::Value = response
         .json()
         .context("Unconfirmed atomic update; fetch before retrying")?;
@@ -445,10 +410,7 @@ fn get_object(origin: &str, hash: &str, creds: &RemoteClient) -> Result<FetchedO
         .context("Could not reach remote")?;
 
     if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-
-        anyhow::bail!("Failed to fetch object {} ({}): {}", hash, status, body);
+        return Err(creds.http_error(&response, &format!("Failed to fetch object {hash}")));
     }
 
     let data: FetchedObject = response.json()?;
@@ -565,16 +527,17 @@ struct FetchedObject {
 
 impl FetchedObject {
     fn bytes(&self) -> Result<Vec<u8>> {
-        match self.encoding.as_deref() {
+        let decoded = match self.encoding.as_deref() {
+            // RustyGoo marks text produced by web merges explicitly.
+            Some("utf8") => self.data.as_bytes().to_vec(),
             None if crate::objects::hash_bytes(self.data.as_bytes()) == self.hash => {
                 return Ok(self.data.as_bytes().to_vec());
             }
-            None | Some(WIRE_ENCODING) => {}
+            None | Some(WIRE_ENCODING) => BASE64
+                .decode(&self.data)
+                .with_context(|| format!("Object {} from remote is not valid base64", self.hash))?,
             Some(other) => anyhow::bail!("Unsupported object encoding: {other}"),
-        }
-        let decoded = BASE64
-            .decode(&self.data)
-            .with_context(|| format!("Object {} from remote is not valid base64", self.hash))?;
+        };
         if crate::objects::hash_bytes(&decoded) == self.hash {
             return Ok(decoded);
         }
@@ -688,6 +651,16 @@ mod tests {
         let obj = fetched_object(hash, String::from_utf8(text.clone()).unwrap(), None);
 
         assert_eq!(obj.bytes().unwrap(), text);
+    }
+
+    #[test]
+    fn verifies_web_merge_utf8_without_base64_fallback() {
+        let text = "merged ✓\n";
+        let hash = sha256_hex(text.as_bytes());
+        let obj = fetched_object(hash.clone(), text.into(), Some("utf8"));
+        assert_eq!(obj.bytes().unwrap(), text.as_bytes());
+        let mislabeled = fetched_object(hash, BASE64.encode(text), Some("utf8"));
+        assert!(mislabeled.bytes().is_err());
     }
 
     #[test]

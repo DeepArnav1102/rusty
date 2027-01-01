@@ -971,12 +971,11 @@ mod tests {
         let e = engine(dir.path(), &config);
         assert_eq!(e.store().last_commit().unwrap(), Some(b));
         assert!(
-            e.query()
+            !e.query()
                 .callchain("caller", "later", Default::default())
                 .unwrap()
                 .paths
-                .len()
-                > 0
+                .is_empty()
         );
     }
 

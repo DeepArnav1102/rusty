@@ -1335,7 +1335,7 @@ fn measure_hook_batch(
             .iter()
             .map(|&index| {
                 let (variant_a, variant_b) = &variants[index];
-                let content = if (phase + step + index) % 2 == 0 {
+                let content = if (phase + step + index).is_multiple_of(2) {
                     variant_a.clone()
                 } else {
                     variant_b.clone()
@@ -1597,7 +1597,7 @@ fn worker_f1_index(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOutp
     let store_verified = store.verify().is_ok();
     let paths = fixture_paths(spec.files);
 
-    let selected_count = spec.files.min(8).max(1);
+    let selected_count = spec.files.clamp(1, 8);
     let mut nodes_equivalent = true;
     let mut edges_equivalent = true;
     for index in 0..selected_count {
@@ -2099,7 +2099,7 @@ fn worker_token_bench(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerO
                 oracle_files,
                 oracle_raw_bytes,
                 oracle_raw_tokens,
-                oracle_raw_read_ms: oracle_raw_read_ms.clone(),
+                oracle_raw_read_ms,
                 token_savings_pct,
                 token_ratio,
             });
@@ -2512,7 +2512,7 @@ fn worker_repo_bench(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOu
                 oracle_unique_files: oracle_unique_files.len(),
                 oracle_raw_bytes,
                 oracle_raw_tokens,
-                oracle_raw_read_ms: oracle_raw_read_ms.clone(),
+                oracle_raw_read_ms,
                 token_savings_pct,
                 token_ratio,
             });
@@ -2528,9 +2528,7 @@ fn worker_repo_bench(spec: &WorkloadSpec, capture_peak: bool) -> Result<WorkerOu
         let cold_open_query_render_ms = measure_repo_cold_task_format(
             repo,
             &config,
-            &item.task,
-            &item.targets,
-            item.format,
+            &item,
             &render_opts,
             spec.iterations,
             spec.warmup,
@@ -2959,13 +2957,14 @@ fn measure_repo_warm_task_format(
 fn measure_repo_cold_task_format(
     repo: &Path,
     config: &EngineConfig,
-    task: &str,
-    targets: &[RepoTaskTarget],
-    format: OutputFormat,
+    item: &PendingRepoEntry,
     render_opts: &RenderOptions,
     iterations: usize,
     warmup: usize,
 ) -> Result<Latency> {
+    let task = item.task.as_str();
+    let targets = item.targets.as_slice();
+    let format = item.format;
     let cold_warmup = warmup.min(1);
     for _ in 0..cold_warmup {
         for target in targets {
@@ -3052,7 +3051,7 @@ fn benchmark_parse_cache(
     iterations: usize,
     warmup: usize,
 ) -> Result<ParseCacheBenchmark> {
-    let cache_files = files_count.min(64).max(1);
+    let cache_files = files_count.clamp(1, 64);
     let root = tempfile::tempdir()?;
     let blob_dir = root.path().join("objects").join("blobs");
     fs::create_dir_all(&blob_dir)?;
@@ -3267,7 +3266,7 @@ impl MergeFixture {
         stage_files(dir.path(), &repo_path, &base_paths)?;
         let base = crate::commit::create_commit(&repo_path, "bench base".to_string())?;
 
-        let changed = files.min(10).max(1);
+        let changed = files.clamp(1, 10);
         let ours_paths: Vec<String> = (0..changed)
             .map(|index| format!("src/rust/mod_{index}.rs"))
             .collect();
@@ -4182,8 +4181,8 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["schema_version"], BENCH_SCHEMA_VERSION);
         assert_eq!(json["fixture_files"], options.files);
-        assert_eq!(json["encoding"]["compressed_records"].is_number(), true);
-        assert_eq!(json["isolated_peak_rss"]["hook"].is_null(), true);
+        assert!(json["encoding"]["compressed_records"].is_number());
+        assert!(json["isolated_peak_rss"]["hook"].is_null());
         assert_eq!(json["query_store_backed"], true);
         assert_eq!(json["export_bytes_equal"], true);
         assert_eq!(json["f3_graph_equal"], true);
@@ -4316,10 +4315,10 @@ mod tests {
         changed_sampling["f3_rebuild_chunked_ms"]["samples"] = 42.into();
         assert!(compare_baseline(&changed_sampling, &report, 100.0, &[]).is_err());
         baseline["hook_1_file_ms"]["p95_ms"] = serde_json::json!(0.0);
-        if let Some(entries) = baseline["token_queries"]["entries"].as_array_mut() {
-            if let Some(first) = entries.first_mut() {
-                first["estimated_tokens"] = serde_json::json!(1);
-            }
+        if let Some(entries) = baseline["token_queries"]["entries"].as_array_mut()
+            && let Some(first) = entries.first_mut()
+        {
+            first["estimated_tokens"] = serde_json::json!(1);
         }
         let failed = compare_baseline(&baseline, &report, 5.0, &[]).unwrap();
         assert!(!failed.passed);

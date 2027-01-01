@@ -59,9 +59,10 @@ elif sys.platform == "darwin":
             run("spctl", "--assess", "--type", "install", pkg)
 elif sys.platform == "linux" and os.uname().machine == "x86_64":
     run("bash", "installer/linux/build.sh", version)
+    run("bash", "installer/linux/packages.sh", version)
     if os.getenv("GPG_KEY"):
-        for deb in out.glob("*.deb"):
-            run("gpg", "--local-user", os.environ["GPG_KEY"], "--armor", "--detach-sign", deb)
+        for package in list(out.iterdir()):
+            run("gpg", "--local-user", os.environ["GPG_KEY"], "--armor", "--detach-sign", package)
 else:
     sys.exit("Unsupported build platform")
 for artifact in list(out.iterdir()):

@@ -28,6 +28,7 @@ fn run_rusty_output(repo: &Path, args: &[&str]) -> std::process::Output {
     run_rusty(repo, args).output().expect("failed to run rusty")
 }
 
+#[cfg(feature = "knowledge-graph")]
 fn run_rusty_output_with_env(
     repo: &Path,
     args: &[&str],
@@ -104,6 +105,7 @@ fn checkout(repo: &Path, branch: &str) {
 }
 
 /// Writes `.rusty/config` with an optional `kg` object.
+#[cfg(feature = "knowledge-graph")]
 fn set_kg_config(repo: &Path, kg: Option<&str>) {
     let config = match kg {
         Some(kg_json) => format!("{{\n    \"remotes\": {{}},\n    \"kg\": {kg_json}\n}}\n"),

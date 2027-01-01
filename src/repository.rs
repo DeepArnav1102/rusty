@@ -235,12 +235,24 @@ pub(crate) fn current_branch_ref(p: &Path) -> Result<String> {
 pub(crate) fn relative_path(repo: &Repository, raw: &str) -> Result<String> {
     use std::path::Component;
 
-    let absolute = std::env::current_dir()?.join(raw);
-    let relative = absolute
+    let cwd = std::env::current_dir()?;
+    // Windows canonical roots use verbatim prefixes and may expand short
+    // names. Resolve the working directory before comparing it to the root.
+    // Keep the input separate: joining onto a verbatim path folds `..`
+    // before the directory and symlink checks below can inspect it.
+    #[cfg(windows)]
+    let cwd = cwd.canonicalize()?;
+    let input = Path::new(raw);
+    let (base, tail) = if input.is_absolute() {
+        (input, Path::new(""))
+    } else {
+        (cwd.as_path(), input)
+    };
+    let relative = base
         .strip_prefix(&repo.root)
         .with_context(|| format!("path is outside the repository: {raw}"))?;
     let mut parts = Vec::new();
-    for component in relative.components() {
+    for component in relative.components().chain(tail.components()) {
         match component {
             Component::Normal(s) => parts.push(s.to_str().context("Non UTF-8 path")?),
             Component::CurDir => {}
